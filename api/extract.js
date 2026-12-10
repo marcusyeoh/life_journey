@@ -181,10 +181,11 @@ function proxyGemini(apiKey, clientPayload, clientRes) {
       const options = {
         hostname: 'generativelanguage.googleapis.com',
         port: 443,
-        path: `/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        path: `/v1beta/models/${model}:generateContent`,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
           'Content-Length': Buffer.byteLength(geminiPayload)
         }
       };
@@ -206,10 +207,13 @@ function proxyGemini(apiKey, clientPayload, clientRes) {
             const geminiResult = JSON.parse(data);
             let innerJson = '{}';
 
-            if (geminiResult.candidates && geminiResult.candidates[0] &&
-                geminiResult.candidates[0].content && geminiResult.candidates[0].content.parts &&
-                geminiResult.candidates[0].content.parts[0]) {
-              innerJson = geminiResult.candidates[0].content.parts[0].text;
+            const parts = geminiResult.candidates?.[0]?.content?.parts || [];
+            const textPart = parts
+              .filter(p => !p.thought && typeof p.text === 'string')
+              .map(p => p.text)
+              .join('');
+            if (textPart) {
+              innerJson = textPart;
             }
 
             const formattedOpenAIResponse = {

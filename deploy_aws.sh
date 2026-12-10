@@ -20,6 +20,7 @@ rsync -az --delete \
 if [ -f .env ]; then
   echo "2/3 Uploading .env to AWS EC2..."
   scp -i "$SSH_KEY" -o StrictHostKeyChecking=no .env "$EC2_USER@$EC2_HOST:$REMOTE_DIR/.env"
+  ssh -i "$SSH_KEY" -o StrictHostKeyChecking=no "$EC2_USER@$EC2_HOST" "chmod 600 $REMOTE_DIR/.env"
 fi
 
 echo "3/3 Starting/restarting PM2 service life_journey (Port 8082)..."

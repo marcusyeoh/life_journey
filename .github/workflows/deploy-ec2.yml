@@ -23,9 +23,19 @@ jobs:
       - name: Write .env file
         env:
           ENV_FILE: ${{ secrets.ENV_FILE }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           if [ -n "$ENV_FILE" ]; then
             printf "%s\n" "$ENV_FILE" > .env
+          fi
+          if [ -n "$GEMINI_API_KEY" ]; then
+            touch .env
+            grep -v '^GEMINI_API_KEY=' .env > .env.tmp || true
+            mv .env.tmp .env
+            printf "GEMINI_API_KEY=%s\n" "$GEMINI_API_KEY" >> .env
+          fi
+          if [ -f .env ]; then
+            chmod 600 .env
           fi
 
       - name: Configure SSH Key
@@ -54,6 +64,7 @@ jobs:
             ./ "$EC2_USER@$EC2_HOST:/home/admin/life_journey/"
           if [ -f .env ]; then
             scp -i ~/.ssh/id_rsa -o StrictHostKeyChecking=no .env "$EC2_USER@$EC2_HOST:/home/admin/life_journey/.env"
+            ssh -i ~/.ssh/id_rsa -o StrictHostKeyChecking=no "$EC2_USER@$EC2_HOST" "chmod 600 /home/admin/life_journey/.env"
           fi
 
       - name: Restart PM2 Service on EC2
