@@ -1974,7 +1974,7 @@
     });
   }
 
-  function renderRecentJobs(jobs, activeJobId, queueLength) {
+  function renderRecentJobs(jobs, activeJobId, queueLength, storageMode) {
     state.jobs = Array.isArray(jobs) ? jobs : [];
 
     if (activeJobId || queueLength > 0) {
@@ -1982,7 +1982,15 @@
         ? `Analyzing · ${queueLength} in queue`
         : 'Analysis Running · Live';
     } else {
-      el.queueStatusText.textContent = 'Engine Ready · 24h Retention';
+      el.queueStatusText.textContent = storageMode === 'r2'
+        ? 'Engine Ready · Cloud R2'
+        : 'Engine Ready · Local Disk';
+    }
+    const retentionKicker = document.getElementById('recent-retention-kicker');
+    if (retentionKicker) {
+      retentionKicker.textContent = storageMode === 'r2'
+        ? 'HISTORY · CLOUD R2 · MANUAL DELETE'
+        : 'HISTORY · SAVED UNTIL DELETED';
     }
 
     if (state.jobs.length === 0) {
@@ -2147,7 +2155,7 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       const jobs = Array.isArray(data.jobs) ? data.jobs : [];
-      renderRecentJobs(jobs, data.activeJobId, data.queueLength || 0);
+      renderRecentJobs(jobs, data.activeJobId, data.queueLength || 0, data.storageMode || 'local');
 
       if (reconnectActive && !state.activeJobId && !state.activeXhr) {
         const running = jobs.find((j) => j.status === 'processing' || j.status === 'queued');

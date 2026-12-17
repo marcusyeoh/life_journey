@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { URL } = require('url');
+const r2 = require('./r2-storage');
 
 const PORT = Number(process.env.PORT) || 8082;
 
@@ -94,8 +95,9 @@ const ANALYTICS_MAX_QUEUE_DEPTH = 5;
 const ANALYTICS_JOB_MAX_TIMEOUT_MS = 45 * 60 * 1000;
 const ANALYTICS_JOB_STALL_TIMEOUT_MS = 4 * 60 * 1000;
 const ANALYTICS_JOB_TRANSCODE_STALL_MS = 8 * 60 * 1000;
-const ANALYTICS_RETENTION_MS = 24 * 60 * 60 * 1000;
-const ANALYTICS_MAX_KEPT_FINISHED = 10;
+const ANALYTICS_RETENTION_MS = 0; // Kept indefinitely until manually deleted
+const ANALYTICS_MAX_KEPT_FINISHED = 100;
+const ANALYTICS_SYNC_EXTRA_FILES = ['summary.json', 'detections_cache.json', 'dupr_pass1.json'];
 const ANALYTICS_UPLOAD_WINDOW_MS = 15 * 60 * 1000;
 const ANALYTICS_UPLOAD_MAX_REQUESTS = 10;
 const ANALYTICS_JOB_ID_RE = /^[a-zA-Z0-9_-]{6,64}$/;
@@ -131,8 +133,12 @@ const duprRateLimits = new Map();
 const analyticsJobs = new Map();
 const analyticsQueue = [];
 const activeDuprJobs = new Map();
+const r2SyncLocks = new Map();
 let activeAnalyticsJob = null;
 let duprRunnerPromise = null;
+let r2IndexSyncTimer = null;
+let r2IndexSyncInFlight = Promise.resolve();
+let r2HydrationPromise = null;
 
 function loadDuprRunner() {
   if (!duprRunnerPromise) {
@@ -194,15 +200,78 @@ function ensureAnalyticsDirs() {
   fs.mkdirSync(ANALYTICS_JOBS_DIR, { recursive: true });
 }
 
-function saveAnalyticsIndex() {
+function buildSerializedAnalyticsIndex() {
+  const list = Array.from(analyticsJobs.values()).sort(
+    (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
+  );
+  return JSON.stringify({ jobs: list }, null, 2);
+}
+
+function scheduleR2IndexSync() {
+  if (!r2.isEnabled()) return;
+  if (r2IndexSyncTimer) clearTimeout(r2IndexSyncTimer);
+  r2IndexSyncTimer = setTimeout(() => {
+    r2IndexSyncTimer = null;
+    const payload = buildSerializedAnalyticsIndex();
+    r2IndexSyncInFlight = r2IndexSyncInFlight
+      .then(() => r2.putBuffer(r2.objectKey('jobs.json'), payload, 'application/json; charset=utf-8'))
+      .catch((err) => {
+        console.warn('R2 jobs.json sync failed:', err.message);
+      });
+  }, 250);
+  if (typeof r2IndexSyncTimer.unref === 'function') {
+    r2IndexSyncTimer.unref();
+  }
+}
+
+function normalizeLoadedJobRecord(job) {
+  if (!job || typeof job.id !== 'string' || !ANALYTICS_JOB_ID_RE.test(job.id)) return null;
+  let dirty = false;
+  if (!job.analysisMode) {
+    job.analysisMode = 'full';
+    dirty = true;
+  }
+  if (!job.duprStatus) {
+    job.duprStatus = 'idle';
+    dirty = true;
+  }
+  if (DUPR_ACTIVE_STATES.has(job.duprStatus)) {
+    job.duprStatus = 'failed';
+    job.duprStageLabel = 'Rating failed';
+    job.duprError = job.duprError || 'Server restarted before AI DUPR rating completed.';
+    dirty = true;
+  }
+  if (
+    job.status === 'queued' ||
+    job.status === 'processing' ||
+    job.status === 'uploading' ||
+    job.status === 'uploaded'
+  ) {
+    job.status = 'failed';
+    job.stage = 'failed';
+    job.error =
+      job.error ||
+      (job.analysisMode === 'dupr_only'
+        ? 'Server restarted before AI DUPR rating completed.'
+        : 'Server restarted before analysis completed.');
+    job.completedAt = job.completedAt || new Date().toISOString();
+    if (job.analysisMode !== 'dupr_only') {
+      cleanupRawInput(path.join(ANALYTICS_JOBS_DIR, job.id));
+    }
+    dirty = true;
+  }
+  return { job, dirty };
+}
+
+function saveAnalyticsIndex({ syncR2 = true } = {}) {
   try {
     ensureAnalyticsDirs();
-    const list = Array.from(analyticsJobs.values()).sort(
-      (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
-    );
     const tmpPath = `${ANALYTICS_INDEX_PATH}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify({ jobs: list }, null, 2), 'utf8');
+    fs.writeFileSync(tmpPath, buildSerializedAnalyticsIndex(), 'utf8');
     fs.renameSync(tmpPath, ANALYTICS_INDEX_PATH);
+    if (syncR2) {
+      scheduleR2IndexSync();
+    }
   } catch (err) {
     console.error('Failed to save analytics jobs index:', err.message);
   }
@@ -260,10 +329,15 @@ function pruneAnalyticsJobs() {
   let changed = false;
   for (const job of finished) {
     const createdMs = Date.parse(job.createdAt) || 0;
-    const isExpired = now - createdMs > ANALYTICS_RETENTION_MS;
+    const isExpired = ANALYTICS_RETENTION_MS > 0 && now - createdMs > ANALYTICS_RETENTION_MS;
     if (isExpired || keptCount >= ANALYTICS_MAX_KEPT_FINISHED) {
       analyticsJobs.delete(job.id);
       removeJobDir(job.id);
+      if (r2.isEnabled()) {
+        r2.deletePrefix(`${r2.objectKey(job.id)}/`).catch((err) => {
+          console.warn(`R2 prune deletePrefix(${job.id}) failed:`, err.message);
+        });
+      }
       changed = true;
     } else {
       keptCount += 1;
@@ -275,6 +349,196 @@ function pruneAnalyticsJobs() {
   }
 }
 
+async function syncJobArtifactsToR2(job, { purgeLocal = true } = {}) {
+  if (!r2.isEnabled() || !job || !ANALYTICS_JOB_ID_RE.test(job.id)) {
+    return false;
+  }
+  const jobId = job.id;
+  if (r2SyncLocks.has(jobId)) {
+    return r2SyncLocks.get(jobId);
+  }
+
+  const run = (async () => {
+    const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
+    if (!fs.existsSync(jobDir)) return false;
+
+    const entries = fs.readdirSync(jobDir);
+    const uploadQueue = [];
+
+    // 1. Video file (composite overlay takes precedence over raw input)
+    const compositeName = 'Main_overlay.mp4';
+    const rawInputPath = findJobInputPath(jobDir, job.ext);
+    const rawInputName = rawInputPath ? path.basename(rawInputPath) : null;
+
+    if (entries.includes(compositeName)) {
+      uploadQueue.push({
+        name: compositeName,
+        filePath: path.join(jobDir, compositeName),
+        contentType: 'video/mp4',
+        isVideo: true,
+      });
+    } else if (rawInputName) {
+      const ext = path.extname(rawInputName).toLowerCase();
+      uploadQueue.push({
+        name: rawInputName,
+        filePath: rawInputPath,
+        contentType: MIME_TYPES[ext] || 'video/mp4',
+        isVideo: true,
+      });
+    }
+
+    // 2. Dashboard assets & metadata/cache files
+    for (const assetName of Object.keys(ANALYTICS_ALLOWED_ASSETS)) {
+      if (entries.includes(assetName)) {
+        uploadQueue.push({
+          name: assetName,
+          filePath: path.join(jobDir, assetName),
+          contentType: ANALYTICS_ALLOWED_ASSETS[assetName],
+          isVideo: false,
+        });
+      }
+    }
+    for (const extraName of ANALYTICS_SYNC_EXTRA_FILES) {
+      if (entries.includes(extraName)) {
+        uploadQueue.push({
+          name: extraName,
+          filePath: path.join(jobDir, extraName),
+          contentType: 'application/json; charset=utf-8',
+          isVideo: false,
+        });
+      }
+    }
+
+    if (uploadQueue.length === 0) return false;
+
+    const uploadedNames = [];
+    let syncedVideoName = job.r2VideoFile || null;
+
+    for (const item of uploadQueue) {
+      const key = r2.objectKey(jobId, item.name);
+      await r2.putFile(key, item.filePath, item.contentType);
+      uploadedNames.push(item.name);
+      if (item.isVideo) {
+        syncedVideoName = item.name;
+      }
+    }
+
+    // Clean up obsolete raw input in R2 if composite Main_overlay.mp4 is now uploaded
+    if (
+      syncedVideoName === compositeName &&
+      Array.isArray(job.r2Files)
+    ) {
+      for (const oldName of job.r2Files) {
+        if (/^input\./i.test(oldName)) {
+          r2.deleteObject(r2.objectKey(jobId, oldName)).catch(() => {});
+        }
+      }
+    }
+
+    const mergedFiles = new Set([
+      ...(Array.isArray(job.r2Files) ? job.r2Files.filter((n) => !(syncedVideoName === compositeName && /^input\./i.test(n))) : []),
+      ...uploadedNames,
+    ]);
+    job.r2Synced = true;
+    job.r2VideoFile = syncedVideoName;
+    job.r2Files = Array.from(mergedFiles).sort();
+    saveAnalyticsIndex();
+
+    if (
+      purgeLocal &&
+      (!activeAnalyticsJob || activeAnalyticsJob.jobId !== jobId) &&
+      !activeDuprJobs.has(jobId) &&
+      !DUPR_ACTIVE_STATES.has(job.duprStatus)
+    ) {
+      removeJobDir(jobId);
+    }
+    return true;
+  })()
+    .catch((err) => {
+      console.warn(`R2 job sync (${jobId}) failed:`, err.message);
+      return false;
+    })
+    .finally(() => {
+      r2SyncLocks.delete(jobId);
+    });
+
+  r2SyncLocks.set(jobId, run);
+  return run;
+}
+
+async function ensureJobFileLocal(job, filename) {
+  if (!job || !filename) return null;
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, job.id);
+  const localPath = path.join(jobDir, filename);
+  if (fs.existsSync(localPath)) return localPath;
+  if (!r2.isEnabled()) return null;
+  try {
+    const ok = await r2.downloadToFile(r2.objectKey(job.id, filename), localPath);
+    return ok ? localPath : null;
+  } catch (err) {
+    console.warn(`R2 hydrate file failed (${job.id}/${filename}):`, err.message);
+    return null;
+  }
+}
+
+async function ensureDuprReportLocal(job) {
+  if (!job) return null;
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, job.id);
+  const localReport = readDuprReportFile(jobDir);
+  if (localReport) return localReport;
+  if (!r2.isEnabled()) return null;
+  try {
+    const buf = await r2.getBuffer(r2.objectKey(job.id, 'dupr_report.json'));
+    if (!buf) return null;
+    return JSON.parse(buf.toString('utf8'));
+  } catch (err) {
+    console.warn(`R2 read dupr_report.json (${job.id}) failed:`, err.message);
+    return null;
+  }
+}
+
+async function hydrateAnalyticsIndexFromR2() {
+  if (!r2.isEnabled()) return;
+  try {
+    const buf = await r2.getBuffer(r2.objectKey('jobs.json'));
+    if (!buf) {
+      // Seed initial empty/local jobs index up to R2
+      if (analyticsJobs.size > 0) {
+        scheduleR2IndexSync();
+      }
+      return;
+    }
+    const parsed = JSON.parse(buf.toString('utf8'));
+    const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.jobs) ? parsed.jobs : []);
+    let addedOrFixed = false;
+    for (const rawJob of list) {
+      const res = normalizeLoadedJobRecord(rawJob);
+      if (!res) continue;
+      const { job, dirty } = res;
+      if (!analyticsJobs.has(job.id)) {
+        analyticsJobs.set(job.id, job);
+        addedOrFixed = true;
+      } else if (dirty) {
+        addedOrFixed = true;
+      }
+    }
+    if (addedOrFixed) {
+      saveAnalyticsIndex({ syncR2: false });
+    }
+    pruneAnalyticsJobs();
+  } catch (err) {
+    console.warn('Failed to hydrate analytics jobs index from R2:', err.message);
+  }
+}
+
+function ensureAnalyticsHydrated() {
+  if (!r2.isEnabled()) return Promise.resolve();
+  if (!r2HydrationPromise) {
+    r2HydrationPromise = hydrateAnalyticsIndexFromR2();
+  }
+  return r2HydrationPromise;
+}
+
 function initAnalyticsStore() {
   ensureAnalyticsDirs();
   try {
@@ -283,45 +547,25 @@ function initAnalyticsStore() {
       const parsed = JSON.parse(raw);
       const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.jobs) ? parsed.jobs : []);
       let dirty = false;
-      for (const job of list) {
-        if (!job || typeof job.id !== 'string' || !ANALYTICS_JOB_ID_RE.test(job.id)) continue;
-        if (!job.analysisMode) job.analysisMode = 'full';
-        if (!job.duprStatus) job.duprStatus = 'idle';
-        if (DUPR_ACTIVE_STATES.has(job.duprStatus)) {
-          job.duprStatus = 'failed';
-          job.duprStageLabel = 'Rating failed';
-          job.duprError = job.duprError || 'Server restarted before AI DUPR rating completed.';
-          dirty = true;
-        }
-        if (
-          job.status === 'queued' ||
-          job.status === 'processing' ||
-          job.status === 'uploading' ||
-          job.status === 'uploaded'
-        ) {
-          job.status = 'failed';
-          job.stage = 'failed';
-          job.error =
-            job.error ||
-            (job.analysisMode === 'dupr_only'
-              ? 'Server restarted before AI DUPR rating completed.'
-              : 'Server restarted before analysis completed.');
-          job.completedAt = job.completedAt || new Date().toISOString();
-          if (job.analysisMode !== 'dupr_only') {
-            cleanupRawInput(path.join(ANALYTICS_JOBS_DIR, job.id));
-          }
-          dirty = true;
-        }
-        analyticsJobs.set(job.id, job);
+      for (const rawJob of list) {
+        const res = normalizeLoadedJobRecord(rawJob);
+        if (!res) continue;
+        if (res.dirty) dirty = true;
+        analyticsJobs.set(res.job.id, res.job);
       }
       if (dirty) {
-        saveAnalyticsIndex();
+        saveAnalyticsIndex({ syncR2: false });
       }
     }
   } catch (err) {
     console.warn('Failed to load analytics jobs index:', err.message);
   }
   pruneAnalyticsJobs();
+  if (r2.isEnabled()) {
+    const status = r2.getStatus();
+    console.log(`☁️ Cloudflare R2 analytics persistence enabled (bucket=${status.bucket}, prefix=${status.prefix || '/'})`);
+    ensureAnalyticsHydrated();
+  }
 }
 
 function readDuprReportFile(jobDir) {
@@ -342,23 +586,30 @@ function findDuprVideoSource(jobDir, ext) {
   return null;
 }
 
-function serializeAnalyticsJob(job, { includeDuprReport = false } = {}) {
+function serializeAnalyticsJob(job, { includeDuprReport = false, preloadedDuprReport = null } = {}) {
   const qIdx = analyticsQueue.indexOf(job.id);
   const queuePosition = qIdx >= 0 ? qIdx + 1 : 0;
   const hasManualCorners = Array.isArray(job.courtCorners) && job.courtCorners.length === 4;
   const jobDir = path.join(ANALYTICS_JOBS_DIR, job.id);
-  const canRecalibrate = job.status === 'completed'
-    && fs.existsSync(path.join(jobDir, 'detections_cache.json'))
-    && fs.existsSync(path.join(jobDir, 'reference_frame.jpg'));
+  const r2Files = Array.isArray(job.r2Files) ? job.r2Files : [];
+  const hasLocalRecal =
+    fs.existsSync(path.join(jobDir, 'detections_cache.json')) &&
+    fs.existsSync(path.join(jobDir, 'reference_frame.jpg'));
+  const hasR2Recal =
+    r2.isEnabled() &&
+    r2Files.includes('detections_cache.json') &&
+    r2Files.includes('reference_frame.jpg');
+  const canRecalibrate = job.status === 'completed' && (hasLocalRecal || hasR2Recal);
   const duprStatus = job.duprStatus || 'idle';
-  const canDuprRate = Boolean(findDuprVideoSource(jobDir, job.ext));
+  const canDuprRate = Boolean(findDuprVideoSource(jobDir, job.ext) || (r2.isEnabled() && job.r2VideoFile));
   const duprReport = includeDuprReport && duprStatus === 'completed'
-    ? readDuprReportFile(jobDir)
+    ? (preloadedDuprReport || readDuprReportFile(jobDir))
     : null;
 
   return {
     id: job.id,
     analysisMode: job.analysisMode || 'full',
+    storage: job.r2Synced ? 'r2' : 'local',
     status: job.status,
     stage: job.stage || job.status,
     percent: typeof job.percent === 'number' ? job.percent : 0,
@@ -631,6 +882,9 @@ function processNextAnalyticsJob() {
 
     saveAnalyticsIndex();
     pruneAnalyticsJobs();
+    if (job.status === 'completed' && r2.isEnabled()) {
+      syncJobArtifactsToR2(job, { purgeLocal: true });
+    }
     processNextAnalyticsJob();
   };
 
@@ -853,6 +1107,9 @@ function handleCreateAnalyticsJob(req, res, parsedUrl) {
       analyticsJobs.set(jobId, job);
       if (isDuprOnly && deferStart) {
         saveAnalyticsIndex();
+        if (r2.isEnabled()) {
+          syncJobArtifactsToR2(job, { purgeLocal: false });
+        }
         sendJson(res, 201, { job: serializeAnalyticsJob(job) });
         return;
       }
@@ -866,7 +1123,8 @@ function handleCreateAnalyticsJob(req, res, parsedUrl) {
   });
 }
 
-function handleListAnalyticsJobs(req, res) {
+async function handleListAnalyticsJobs(req, res) {
+  await ensureAnalyticsHydrated();
   const jobs = Array.from(analyticsJobs.values())
     .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))
     .map((job) => serializeAnalyticsJob(job, { includeDuprReport: false }));
@@ -874,19 +1132,26 @@ function handleListAnalyticsJobs(req, res) {
     jobs,
     activeJobId: activeAnalyticsJob ? activeAnalyticsJob.jobId : null,
     activeDuprCount: activeDuprJobs.size,
-    queueLength: analyticsQueue.length
+    queueLength: analyticsQueue.length,
+    storageMode: r2.isEnabled() ? 'r2' : 'local',
+    retentionLabel: r2.isEnabled() ? 'Cloud R2 · Manual Delete' : 'Saved Until Deleted'
   });
 }
 
-function handleGetAnalyticsJob(req, res, jobId) {
+async function handleGetAnalyticsJob(req, res, jobId) {
+  await ensureAnalyticsHydrated();
   const job = analyticsJobs.get(jobId);
   if (!job) {
     return sendJson(res, 404, { error: 'Analytics job not found.' });
   }
-  sendJson(res, 200, { job: serializeAnalyticsJob(job, { includeDuprReport: true }) });
+  const preloadedDuprReport = job.duprStatus === 'completed'
+    ? await ensureDuprReportLocal(job)
+    : null;
+  sendJson(res, 200, { job: serializeAnalyticsJob(job, { includeDuprReport: true, preloadedDuprReport }) });
 }
 
-function handleDeleteAnalyticsJob(req, res, jobId) {
+async function handleDeleteAnalyticsJob(req, res, jobId) {
+  await ensureAnalyticsHydrated();
   const job = analyticsJobs.get(jobId);
   if (!job) {
     return sendJson(res, 404, { error: 'Analytics job not found.' });
@@ -924,10 +1189,16 @@ function handleDeleteAnalyticsJob(req, res, jobId) {
   analyticsJobs.delete(jobId);
   removeJobDir(jobId);
   saveAnalyticsIndex();
+  if (r2.isEnabled()) {
+    r2.deletePrefix(`${r2.objectKey(jobId)}/`).catch((err) => {
+      console.warn(`R2 deletePrefix(${jobId}) failed:`, err.message);
+    });
+  }
   sendJson(res, 200, { ok: true });
 }
 
-function handleStreamAnalyticsVideo(req, res, jobId, parsedUrl) {
+async function handleStreamAnalyticsVideo(req, res, jobId, parsedUrl) {
+  await ensureAnalyticsHydrated();
   const job = analyticsJobs.get(jobId);
   if (!job) {
     return sendJson(res, 404, { error: 'Analytics job not found.' });
@@ -937,6 +1208,42 @@ function handleStreamAnalyticsVideo(req, res, jobId, parsedUrl) {
   const compositePath = path.join(jobDir, 'Main_overlay.mp4');
   const videoPath = fs.existsSync(compositePath) ? compositePath : findJobInputPath(jobDir, job.ext);
   if (!videoPath) {
+    if (r2.isEnabled() && job.r2VideoFile) {
+      const r2Key = r2.objectKey(jobId, job.r2VideoFile);
+      const isCompositeR2 = job.r2VideoFile === 'Main_overlay.mp4';
+      const r2Ext = path.extname(job.r2VideoFile).toLowerCase();
+      const r2ContentType = MIME_TYPES[r2Ext] || 'video/mp4';
+
+      if (parsedUrl.searchParams.get('download') === '1') {
+        const baseName = path.basename(job.filename || 'pickleball', path.extname(job.filename || ''));
+        const safeDownloadName = baseName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'pickleball';
+        const suffix = isCompositeR2 ? '-analytics.mp4' : (r2Ext || '.mp4');
+        const signedUrl = r2.presignGetUrl(r2Key, {
+          expiresSec: 900,
+          downloadFilename: `${safeDownloadName}${suffix}`,
+          contentType: r2ContentType,
+        });
+        res.writeHead(302, {
+          Location: signedUrl,
+          'Cache-Control': 'no-store',
+        });
+        res.end();
+        return;
+      }
+
+      try {
+        const ok = await r2.proxyObject(r2Key, req, res, { contentType: r2ContentType });
+        if (!ok && !res.headersSent) {
+          return sendJson(res, 404, { error: 'Video file not found in cloud storage.' });
+        }
+        return;
+      } catch (err) {
+        if (!res.headersSent) {
+          return sendJson(res, 502, { error: `Failed streaming video from cloud storage: ${err.message}` });
+        }
+        return;
+      }
+    }
     return sendJson(res, 404, { error: 'Video file not found.' });
   }
   const isComposite = videoPath === compositePath;
@@ -1033,7 +1340,8 @@ function handleStreamAnalyticsVideo(req, res, jobId, parsedUrl) {
   });
 }
 
-function handleServeAnalyticsAsset(req, res, jobId, assetName, parsedUrl) {
+async function handleServeAnalyticsAsset(req, res, jobId, assetName, parsedUrl) {
+  await ensureAnalyticsHydrated();
   if (!Object.prototype.hasOwnProperty.call(ANALYTICS_ALLOWED_ASSETS, assetName)) {
     return sendJson(res, 404, { error: 'Asset not found.' });
   }
@@ -1043,8 +1351,29 @@ function handleServeAnalyticsAsset(req, res, jobId, assetName, parsedUrl) {
   }
 
   const assetPath = path.join(ANALYTICS_JOBS_DIR, jobId, assetName);
-  fs.stat(assetPath, (err, stats) => {
+  fs.stat(assetPath, async (err, stats) => {
     if (err || !stats.isFile()) {
+      const r2Files = Array.isArray(job.r2Files) ? job.r2Files : [];
+      if (r2.isEnabled() && (job.r2Synced || r2Files.includes(assetName))) {
+        const downloadFilename = parsedUrl && parsedUrl.searchParams.get('download') === '1'
+          ? assetName
+          : null;
+        try {
+          const ok = await r2.proxyObject(r2.objectKey(jobId, assetName), req, res, {
+            contentType: ANALYTICS_ALLOWED_ASSETS[assetName],
+            downloadFilename,
+          });
+          if (!ok && !res.headersSent) {
+            return sendJson(res, 404, { error: 'Asset file not found.' });
+          }
+          return;
+        } catch (proxyErr) {
+          if (!res.headersSent) {
+            return sendJson(res, 502, { error: `Failed reading asset from cloud storage: ${proxyErr.message}` });
+          }
+          return;
+        }
+      }
       return sendJson(res, 404, { error: 'Asset file not found.' });
     }
     const headers = {
@@ -1066,7 +1395,8 @@ function handleServeAnalyticsAsset(req, res, jobId, assetName, parsedUrl) {
   });
 }
 
-function handleRecalibrateAnalyticsJob(req, res, jobId) {
+async function handleRecalibrateAnalyticsJob(req, res, jobId) {
+  await ensureAnalyticsHydrated();
   const job = analyticsJobs.get(jobId);
   if (!job) {
     return sendJson(res, 404, { error: 'Analytics job not found.' });
@@ -1076,7 +1406,10 @@ function handleRecalibrateAnalyticsJob(req, res, jobId) {
   }
 
   const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
-  if (!fs.existsSync(path.join(jobDir, 'detections_cache.json'))) {
+  const r2Files = Array.isArray(job.r2Files) ? job.r2Files : [];
+  const hasLocalRecal = fs.existsSync(path.join(jobDir, 'detections_cache.json'));
+  const hasR2Recal = r2.isEnabled() && r2Files.includes('detections_cache.json');
+  if (!hasLocalRecal && !hasR2Recal) {
     return sendJson(res, 400, { error: 'This older job does not have cached detections for instant recalibration.' });
   }
 
@@ -1097,7 +1430,7 @@ function handleRecalibrateAnalyticsJob(req, res, jobId) {
     chunks.push(chunk);
   });
 
-  req.on('end', () => {
+  req.on('end', async () => {
     if (aborted) return;
     let body;
     try {
@@ -1110,6 +1443,15 @@ function handleRecalibrateAnalyticsJob(req, res, jobId) {
     if (!parsed.valid || !parsed.corners) {
       return sendJson(res, 400, { error: parsed.error || 'courtCorners must contain 4 valid corners.' });
     }
+
+    // Hydrate recalibration dependencies from R2 if purged locally
+    const cachePath = await ensureJobFileLocal(job, 'detections_cache.json');
+    if (!cachePath) {
+      return sendJson(res, 404, { error: 'Cached detections could not be loaded from storage.' });
+    }
+    await ensureJobFileLocal(job, 'reference_frame.jpg');
+    await ensureJobFileLocal(job, 'summary.json');
+    await ensureJobFileLocal(job, 'telemetry.json');
 
     const pythonBin = resolveAnalyticsPython();
     const scriptPath = path.join(ROOT_DIR, 'analytics_engine', 'recalibrate.py');
@@ -1165,6 +1507,9 @@ function handleRecalibrateAnalyticsJob(req, res, jobId) {
         job.summary = updatedSummary;
         job.courtCorners = parsed.corners;
         saveAnalyticsIndex();
+        if (r2.isEnabled()) {
+          syncJobArtifactsToR2(job, { purgeLocal: true });
+        }
         return sendJson(res, 200, { job: serializeAnalyticsJob(job) });
       } catch (readErr) {
         return sendJson(res, 500, { error: `Recalibrated summary unreadable: ${readErr.message}` });
@@ -1197,7 +1542,8 @@ function buildDuprSummary(finalReport, qualityTier) {
   };
 }
 
-function handleDuprRateJob(req, res, jobId) {
+async function handleDuprRateJob(req, res, jobId) {
+  await ensureAnalyticsHydrated();
   if (checkRateLimit(duprRateLimits, req, ANALYTICS_UPLOAD_WINDOW_MS, ANALYTICS_UPLOAD_MAX_REQUESTS)) {
     return sendJson(res, 429, { error: 'Too many AI DUPR rating requests. Please wait a few minutes.' });
   }
@@ -1214,9 +1560,10 @@ function handleDuprRateJob(req, res, jobId) {
   }
 
   const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
-  const videoSource = findDuprVideoSource(jobDir, job.ext);
-  if (!videoSource) {
-    return sendJson(res, 404, { error: 'Video file is no longer available on disk for AI DUPR rating.' });
+  const localVideoSource = findDuprVideoSource(jobDir, job.ext);
+  const r2VideoName = r2.isEnabled() ? job.r2VideoFile : null;
+  if (!localVideoSource && !r2VideoName) {
+    return sendJson(res, 404, { error: 'Video file is no longer available for AI DUPR rating.' });
   }
 
   const chunks = [];
@@ -1274,6 +1621,21 @@ function handleDuprRateJob(req, res, jobId) {
 
     (async () => {
       try {
+        let videoSource = findDuprVideoSource(jobDir, job.ext);
+        if (!videoSource && r2VideoName) {
+          job.duprStageLabel = 'Fetching match video from Cloud R2...';
+          saveAnalyticsIndex({ syncR2: false });
+          videoSource = await ensureJobFileLocal(job, r2VideoName);
+        }
+        if (!videoSource) {
+          throw new Error('Video file could not be retrieved from storage.');
+        }
+
+        const r2Files = Array.isArray(job.r2Files) ? job.r2Files : [];
+        if (r2.isEnabled() && r2Files.includes('dupr_pass1.json')) {
+          await ensureJobFileLocal(job, 'dupr_pass1.json');
+        }
+
         const runner = await loadDuprRunner();
         const pass1CachePath = path.join(jobDir, 'dupr_pass1.json');
         const result = await runner.runVideoRatingPipeline({
@@ -1353,6 +1715,9 @@ function handleDuprRateJob(req, res, jobId) {
         pruneAnalyticsJobs();
       } finally {
         activeDuprJobs.delete(jobId);
+        if (r2.isEnabled() && analyticsJobs.has(jobId) && (job.status === 'completed' || job.duprStatus === 'completed')) {
+          syncJobArtifactsToR2(job, { purgeLocal: true });
+        }
       }
     })();
   });
@@ -1476,7 +1841,12 @@ const server = http.createServer((req, res) => {
   }
 
   if (pathname.startsWith('/api/analytics')) {
-    handleAnalyticsRoutes(req, res, parsedUrl);
+    Promise.resolve(handleAnalyticsRoutes(req, res, parsedUrl)).catch((err) => {
+      console.error('Analytics route error:', err);
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: err?.message || 'Internal analytics error.' });
+      }
+    });
     return;
   }
 
