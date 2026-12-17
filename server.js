@@ -9,6 +9,7 @@ const { URL } = require('url');
 const r2 = require('./r2-storage');
 
 const PORT = Number(process.env.PORT) || 8082;
+const SERVER_STARTED_AT = new Date().toISOString();
 
 // Robust crash protection process listeners
 process.on('uncaughtException', (err) => {
@@ -1173,7 +1174,9 @@ async function handleListAnalyticsJobs(req, res) {
     activeDuprCount: activeDuprJobs.size,
     queueLength: analyticsQueue.length,
     storageMode: r2.isEnabled() ? 'r2' : 'local',
-    retentionLabel: r2.isEnabled() ? 'Cloud R2 · Manual Delete' : 'Saved Until Deleted'
+    retentionLabel: r2.isEnabled() ? 'Cloud R2 · Manual Delete' : 'Saved Until Deleted',
+    serverStartedAt: SERVER_STARTED_AT,
+    serverUptimeSec: Math.round(process.uptime())
   });
 }
 
@@ -1989,6 +1992,90 @@ function removeChunkUploadDir(uploadId) {
   }
 }
 
+function saveChunkSessionMeta(session) {
+  if (!session || !session.uploadDir) return;
+  const metaPath = path.join(session.uploadDir, 'session.json');
+  const tmpPath = `${metaPath}.tmp`;
+  const payload = JSON.stringify({
+    uploadId: session.uploadId,
+    filename: session.filename,
+    ext: session.ext,
+    declaredSize: session.declaredSize,
+    totalChunks: session.totalChunks,
+    skipServerDownsize: session.skipServerDownsize,
+    analysisMode: session.analysisMode,
+    preset: session.preset,
+    filters: session.filters,
+    courtCorners: session.courtCorners,
+    deferStart: session.deferStart,
+    keepAudio: session.keepAudio,
+    createdAt: session.createdAt,
+  });
+  try {
+    fs.writeFileSync(tmpPath, payload, 'utf8');
+    fs.renameSync(tmpPath, metaPath);
+  } catch (err) {
+    console.warn(`Failed persisting chunk session ${session.uploadId}:`, err.message);
+  }
+}
+
+function getOrLoadChunkSession(uploadId) {
+  if (!ANALYTICS_UPLOAD_ID_RE.test(uploadId)) return null;
+  const existing = activeChunkUploads.get(uploadId);
+  if (existing) return existing;
+
+  const uploadDir = path.join(ANALYTICS_UPLOADS_DIR, uploadId);
+  const metaPath = path.join(uploadDir, 'session.json');
+  if (!fs.existsSync(metaPath)) return null;
+
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    if (!meta || meta.uploadId !== uploadId) return null;
+
+    const chunks = new Map();
+    let receivedBytes = 0;
+    for (const entry of fs.readdirSync(uploadDir)) {
+      const m = /^chunk_(\d+)\.part$/.exec(entry);
+      if (!m) continue;
+      const idx = Number(m[1]);
+      if (!Number.isInteger(idx) || idx < 0) continue;
+      try {
+        const st = fs.statSync(path.join(uploadDir, entry));
+        chunks.set(idx, st.size);
+        receivedBytes += st.size;
+      } catch {
+        // ignore unreadable part
+      }
+    }
+
+    const restored = {
+      uploadId,
+      uploadDir,
+      rawPath: path.join(uploadDir, `raw${meta.ext || '.mp4'}`),
+      filename: meta.filename || 'video.mp4',
+      ext: meta.ext || '.mp4',
+      declaredSize: Number(meta.declaredSize) || 0,
+      totalChunks: Number.isInteger(meta.totalChunks) ? meta.totalChunks : null,
+      chunks,
+      receivedBytes,
+      writing: false,
+      skipServerDownsize: Boolean(meta.skipServerDownsize),
+      analysisMode: meta.analysisMode || 'full',
+      preset: meta.preset || 'balanced',
+      filters: meta.filters || parseAnalyticsFilters(new URLSearchParams()),
+      courtCorners: Array.isArray(meta.courtCorners) ? meta.courtCorners : null,
+      deferStart: Boolean(meta.deferStart),
+      keepAudio: meta.keepAudio !== false,
+      createdAt: Number(meta.createdAt) || Date.now(),
+    };
+    activeChunkUploads.set(uploadId, restored);
+    return restored;
+  } catch (err) {
+    console.warn(`Failed restoring chunk session ${uploadId}:`, err.message);
+    return null;
+  }
+}
+
 function assembleChunksToFile(uploadDir, sortedIndices, outPath) {
   return new Promise((resolve, reject) => {
     const outStream = fs.createWriteStream(outPath);
@@ -2093,7 +2180,7 @@ async function handleInitChunkUpload(req, res) {
     return sendJson(res, 500, { error: `Failed to initialize chunk upload: ${err.message}` });
   }
 
-  activeChunkUploads.set(uploadId, {
+  const session = {
     uploadId,
     uploadDir,
     rawPath,
@@ -2112,7 +2199,9 @@ async function handleInitChunkUpload(req, res) {
     deferStart: Boolean(body.deferStart),
     keepAudio: body.keepAudio !== false,
     createdAt: Date.now(),
-  });
+  };
+  activeChunkUploads.set(uploadId, session);
+  saveChunkSessionMeta(session);
 
   sendJson(res, 201, {
     uploadId,
@@ -2121,7 +2210,7 @@ async function handleInitChunkUpload(req, res) {
 }
 
 function handleUploadChunk(req, res, uploadId, parsedUrl) {
-  const session = activeChunkUploads.get(uploadId);
+  const session = getOrLoadChunkSession(uploadId);
   if (!session) {
     return sendJson(res, 404, { error: 'Upload session not found or expired.' });
   }
@@ -2185,6 +2274,11 @@ function handleUploadChunk(req, res, uploadId, parsedUrl) {
 
   req.on('error', (err) => failChunk(400, `Chunk stream error: ${err.message}`));
   req.on('aborted', () => failChunk(499, 'Chunk upload aborted.'));
+  res.on('close', () => {
+    if (!res.writableEnded && !aborted) {
+      failChunk(499, 'Client disconnected.');
+    }
+  });
   req.on('end', () => {
     if (aborted) return;
     ws.end(() => {
@@ -2212,7 +2306,7 @@ function handleUploadChunk(req, res, uploadId, parsedUrl) {
 
 async function handleCompleteChunkUpload(req, res, uploadId) {
   await ensureAnalyticsHydrated();
-  const session = activeChunkUploads.get(uploadId);
+  const session = getOrLoadChunkSession(uploadId);
   if (!session) {
     return sendJson(res, 404, { error: 'Upload session not found or already completed.' });
   }
