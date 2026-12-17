@@ -38,11 +38,16 @@ switch ($Action) {
       Write-Host "Worker already running (PID $($procs[0].ProcessId))."
       exit 0
     }
-    Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$VbsPath`"" -WorkingDirectory $RepoDir
-    Start-Sleep -Milliseconds 1200
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($task) {
+      Start-ScheduledTask -TaskName $TaskName
+    } else {
+      Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$VbsPath`"" -WorkingDirectory $RepoDir
+    }
+    Start-Sleep -Milliseconds 1500
     $after = @(Get-WorkerProcesses)
     if ($after.Count -gt 0) {
-      Write-Host "Worker started in background (PID $($after[0].ProcessId))."
+      Write-Host "Worker started cleanly (PID $($after[0].ProcessId))."
     } else {
       Write-Warning "Worker did not stay running; check $LogFile"
       if (Test-Path $LogFile) { Get-Content $LogFile -Tail 20 }
