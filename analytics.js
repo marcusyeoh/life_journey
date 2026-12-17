@@ -4,6 +4,7 @@
   const MAX_RAW_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB raw input
   const AUTO_DOWNSIZE_BYTES = 180 * 1024 * 1024; // Auto-downsize when > 180 MB
   const DIRECT_UPLOAD_LIMIT_BYTES = 195 * 1024 * 1024;
+  const CHUNK_UPLOAD_THRESHOLD_BYTES = 8 * 1024 * 1024; // Route > 8 MB uploads in retry-safe 8 MB chunks
   const MAX_DURATION_FULL_SEC = 300; // 5 minutes for Full Video Analytics
   const MAX_DURATION_DUPR_SEC = 1200; // 20 minutes for AI DUPR Rating Only
   const ALLOWED_EXTENSIONS = new Set(['.mp4', '.mov', '.webm']);
@@ -1335,9 +1336,86 @@
   function getFriendlyHttpError(status, serverMsg) {
     if (status === 413) return serverMsg || 'Video exceeds the 200 MB maximum file size.';
     if (status === 429) return serverMsg || 'Upload rate limit reached (10 uploads per 15 minutes). Please wait a few minutes.';
+    if (status === 502 || status === 504) {
+      return serverMsg || 'Server gateway interrupted the upload connection (502). Please retry — large clips automatically upload in 8 MB chunks.';
+    }
     if (status === 503) return serverMsg || 'Analysis queue is currently full (max 5 queued jobs). Please try again shortly.';
     if (status === 400) return serverMsg || 'Invalid video file or request parameters.';
     return serverMsg || `Request failed with status ${status}.`;
+  }
+
+  const RETRYABLE_UPLOAD_STATUSES = new Set([408, 502, 503, 504]);
+
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function fetchJsonWithRetry(url, fetchOpts, { retries = 2, isCancelled = () => false } = {}) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      if (isCancelled()) throw Object.assign(new Error('Cancelled by user.'), { cancelled: true });
+      try {
+        const res = await fetch(url, fetchOpts);
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) return { res, data };
+        if (attempt < retries && RETRYABLE_UPLOAD_STATUSES.has(res.status)) {
+          await sleepMs(1000 * Math.pow(2, attempt));
+          continue;
+        }
+        throw new Error(getFriendlyHttpError(res.status, data && data.error));
+      } catch (err) {
+        if (err && err.cancelled) throw err;
+        lastErr = err;
+        const isNetErr = err && err.name === 'TypeError';
+        if (attempt < retries && isNetErr) {
+          await sleepMs(1000 * Math.pow(2, attempt));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr || new Error('Request failed.');
+  }
+
+  function sendChunkXhr({ url, blob, onProgress }) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      state.activeXhr = xhr;
+      xhr.open('PUT', url, true);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && typeof onProgress === 'function') {
+          onProgress(evt.loaded, evt.total);
+        }
+      };
+
+      xhr.onload = () => {
+        if (state.activeXhr === xhr) state.activeXhr = null;
+        let payload = null;
+        try { payload = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve({ status: xhr.status, data: payload || {} });
+        } else {
+          reject(Object.assign(new Error(getFriendlyHttpError(xhr.status, payload && payload.error)), {
+            httpStatus: xhr.status,
+            retryable: RETRYABLE_UPLOAD_STATUSES.has(xhr.status)
+          }));
+        }
+      };
+
+      xhr.onerror = () => {
+        if (state.activeXhr === xhr) state.activeXhr = null;
+        reject(Object.assign(new Error('Network interruption while uploading chunk.'), { retryable: true }));
+      };
+
+      xhr.onabort = () => {
+        if (state.activeXhr === xhr) state.activeXhr = null;
+        reject(Object.assign(new Error('Cancelled by user.'), { cancelled: true }));
+      };
+
+      xhr.send(blob);
+    });
   }
 
   async function triggerDuprAfterUpload(jobId, playerAnchors) {
@@ -1358,15 +1436,17 @@
     return ratePayload.job;
   }
 
-  function sendDirectXhrUpload(uploadFile, { url, isDuprOnly, playerAnchors, compressedNote }) {
-    el.progressStatusBadge.className = 'status-badge status-uploading';
-    el.progressStatusBadge.textContent = 'Uploading';
-    updateStepper('uploading');
-    setProgressBar(0, { instant: true, phase: 'uploading', indeterminate: true });
-    el.progressStageDetail.textContent = compressedNote
-      ? `Uploading 0 MB / ${formatBytes(uploadFile.size)} (${compressedNote})...`
-      : `Uploading 0 MB / ${formatBytes(uploadFile.size)}...`;
-    el.progressEtaText.textContent = '0%';
+  function sendDirectXhrUpload(uploadFile, { url, isDuprOnly, playerAnchors, compressedNote }, attempt = 0) {
+    if (attempt === 0) {
+      el.progressStatusBadge.className = 'status-badge status-uploading';
+      el.progressStatusBadge.textContent = 'Uploading';
+      updateStepper('uploading');
+      setProgressBar(0, { instant: true, phase: 'uploading', indeterminate: true });
+      el.progressStageDetail.textContent = compressedNote
+        ? `Uploading 0 MB / ${formatBytes(uploadFile.size)} (${compressedNote})...`
+        : `Uploading 0 MB / ${formatBytes(uploadFile.size)}...`;
+      el.progressEtaText.textContent = '0%';
+    }
 
     const xhr = new XMLHttpRequest();
     state.activeXhr = xhr;
@@ -1389,6 +1469,16 @@
         ? `Uploading ${formatBytes(evt.loaded)} / ${formatBytes(evt.total)} · ${mbps.toFixed(1)} MB/s (${compressedNote})`
         : `Uploading ${formatBytes(evt.loaded)} / ${formatBytes(evt.total)} · ${mbps.toFixed(1)} MB/s`;
       el.progressEtaText.textContent = `${pct}%`;
+    };
+
+    const scheduleDirectRetry = () => {
+      const nextAttempt = attempt + 1;
+      const waitMs = 1000 * nextAttempt;
+      el.progressStageDetail.textContent = `Connection hiccup — retrying upload (${nextAttempt}/2)...`;
+      setTimeout(() => {
+        if (state.activeJobId) return;
+        sendDirectXhrUpload(uploadFile, { url, isDuprOnly, playerAnchors, compressedNote }, nextAttempt);
+      }, waitMs);
     };
 
     xhr.onload = async () => {
@@ -1423,6 +1513,8 @@
         renderJobProgress(payload.job);
         startPolling(payload.job.id);
         fetchRecentJobs();
+      } else if (attempt < 2 && (xhr.status === 502 || xhr.status === 504)) {
+        scheduleDirectRetry();
       } else {
         const msg = getFriendlyHttpError(xhr.status, payload && payload.error);
         showAlert('Upload Rejected', msg, xhr.status === 429 || xhr.status === 503);
@@ -1432,6 +1524,10 @@
 
     xhr.onerror = () => {
       state.activeXhr = null;
+      if (attempt < 2) {
+        scheduleDirectRetry();
+        return;
+      }
       showAlert('Network Error', 'Upload failed due to a network interruption. Please check your connection and try again.');
       hideProgressPanel();
     };
@@ -1444,31 +1540,47 @@
     xhr.send(uploadFile);
   }
 
-  async function uploadViaChunksAndServerDownsize(file, { isDuprOnly, filters, courtCorners, playerAnchors }) {
+  async function uploadFileInChunks(file, {
+    isDuprOnly,
+    filters,
+    courtCorners,
+    playerAnchors,
+    skipServerDownsize = true,
+    compressedNote = null
+  }) {
     let uploadId = null;
     let cancelled = false;
     state.activeChunkUploadAbort = () => {
       cancelled = true;
+      if (state.activeXhr) {
+        try { state.activeXhr.abort(); } catch {}
+        state.activeXhr = null;
+      }
       if (uploadId) {
         fetch(`/api/analytics/uploads/${encodeURIComponent(uploadId)}`, { method: 'DELETE' }).catch(() => {});
       }
     };
 
     const keepAudio = filters.includes('keep_audio');
+    const estimatedChunks = Math.max(1, Math.ceil(file.size / CHUNK_UPLOAD_THRESHOLD_BYTES));
     el.progressStatusBadge.className = 'status-badge status-uploading';
     el.progressStatusBadge.textContent = 'Uploading';
     updateStepper('uploading');
     setProgressBar(0, { instant: true, phase: 'uploading', indeterminate: true });
-    el.progressStageDetail.textContent = `Initializing chunked upload (${formatBytes(file.size)}) for server auto-downsize...`;
+    el.progressStageDetail.textContent = compressedNote
+      ? `Uploading 0 MB / ${formatBytes(file.size)} (${compressedNote})...`
+      : `Uploading 0 MB / ${formatBytes(file.size)}...`;
     el.progressEtaText.textContent = '0%';
 
     try {
-      const initRes = await fetch('/api/analytics/uploads/init', {
+      const { data: initData } = await fetchJsonWithRetry('/api/analytics/uploads/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           filename: file.name,
           fileSizeBytes: file.size,
+          totalChunks: estimatedChunks,
+          skipServerDownsize: Boolean(skipServerDownsize),
           analysisMode: isDuprOnly ? 'dupr_only' : 'full',
           preset: state.preset,
           filters,
@@ -1476,13 +1588,13 @@
           deferStart: isDuprOnly,
           keepAudio,
         }),
-      });
-      const initData = await initRes.json().catch(() => ({}));
-      if (!initRes.ok || !initData.uploadId) {
-        throw new Error(getFriendlyHttpError(initRes.status, initData.error));
+      }, { retries: 2, isCancelled: () => cancelled });
+
+      if (!initData || !initData.uploadId) {
+        throw new Error((initData && initData.error) || 'Failed to initialize chunked upload.');
       }
       uploadId = initData.uploadId;
-      const chunkSize = Number(initData.chunkSizeBytes) || 8 * 1024 * 1024;
+      const chunkSize = Number(initData.chunkSizeBytes) || CHUNK_UPLOAD_THRESHOLD_BYTES;
       const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
       const uploadStartMs = performance.now();
 
@@ -1491,55 +1603,103 @@
         const start = i * chunkSize;
         const end = Math.min(file.size, start + chunkSize);
         const slice = file.slice(start, end);
+        const maxRetries = 3;
 
-        const chunkRes = await fetch(
-          `/api/analytics/uploads/${encodeURIComponent(uploadId)}/chunk?index=${i}`,
-          {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/octet-stream' },
-            body: slice,
+        for (let attempt = 1; attempt <= maxRetries; attempt++) {
+          if (cancelled) return;
+          try {
+            await sendChunkXhr({
+              url: `/api/analytics/uploads/${encodeURIComponent(uploadId)}/chunk?index=${i}`,
+              blob: slice,
+              onProgress: (chunkLoaded) => {
+                if (cancelled) return;
+                const totalLoaded = Math.min(file.size, start + chunkLoaded);
+                const pct = Math.min(99, Math.round((totalLoaded / file.size) * 100));
+                const elapsedSec = Math.max(0.1, (performance.now() - uploadStartMs) / 1000);
+                const mbps = (totalLoaded / (1024 * 1024)) / elapsedSec;
+                if (pct > 0) {
+                  setProgressBar(pct, { phase: 'uploading' });
+                } else {
+                  setProgressBar(0, { phase: 'uploading', indeterminate: true });
+                }
+                const suffix = compressedNote ? ` (${compressedNote})` : '';
+                el.progressStageDetail.textContent = `Uploading ${formatBytes(totalLoaded)} / ${formatBytes(file.size)} · ${mbps.toFixed(1)} MB/s${suffix}`;
+                el.progressEtaText.textContent = `${pct}%`;
+              }
+            });
+            break;
+          } catch (chunkErr) {
+            if (cancelled || (chunkErr && chunkErr.cancelled)) return;
+            if (!chunkErr || !chunkErr.retryable || attempt >= maxRetries) {
+              throw chunkErr || new Error('Chunk upload failed.');
+            }
+            const backoffMs = 1000 * Math.pow(2, attempt - 1);
+            el.progressStageDetail.textContent = `Connection hiccup on part ${i + 1}/${totalChunks} — retrying (${attempt}/${maxRetries})...`;
+            await sleepMs(backoffMs);
           }
-        );
-        const chunkData = await chunkRes.json().catch(() => ({}));
-        if (!chunkRes.ok) {
-          throw new Error(getFriendlyHttpError(chunkRes.status, chunkData.error));
         }
 
-        const pct = Math.min(100, Math.round((end / file.size) * 100));
+        if (cancelled) return;
+        const donePct = Math.min(100, Math.round((end / file.size) * 100));
         const elapsedSec = Math.max(0.1, (performance.now() - uploadStartMs) / 1000);
         const mbps = (end / (1024 * 1024)) / elapsedSec;
-        if (pct > 0) {
-          setProgressBar(pct, { phase: 'uploading' });
-        } else {
-          setProgressBar(0, { phase: 'uploading', indeterminate: true });
-        }
-        el.progressStageDetail.textContent = `Uploading ${formatBytes(end)} / ${formatBytes(file.size)} · ${mbps.toFixed(1)} MB/s (server auto-downsize)`;
-        el.progressEtaText.textContent = `${pct}%`;
+        setProgressBar(donePct, { phase: 'uploading' });
+        const suffix = compressedNote ? ` (${compressedNote})` : '';
+        el.progressStageDetail.textContent = `Uploading ${formatBytes(end)} / ${formatBytes(file.size)} · ${mbps.toFixed(1)} MB/s${suffix}`;
+        el.progressEtaText.textContent = `${donePct}%`;
       }
 
       if (cancelled) return;
 
+      el.progressStageDetail.textContent = skipServerDownsize
+        ? 'Finalizing uploaded video...'
+        : 'Starting EC2 ffmpeg auto-downsize...';
+
+      const { data: compData } = await fetchJsonWithRetry(
+        `/api/analytics/uploads/${encodeURIComponent(uploadId)}/complete`,
+        { method: 'POST' },
+        { retries: 2, isCancelled: () => cancelled }
+      );
+      if (!compData || !compData.job) {
+        throw new Error((compData && compData.error) || 'Failed to finalize upload.');
+      }
+
+      state.activeChunkUploadAbort = null;
+      const job = compData.job;
+
+      if (skipServerDownsize && job.stage !== 'optimizing') {
+        if (state.optimizingUsed) {
+          state.optimizingJobId = job.id;
+        }
+        if (isDuprOnly) {
+          try {
+            const startedJob = await triggerDuprAfterUpload(job.id, playerAnchors);
+            state.activeJobId = startedJob.id;
+            renderJobProgress(startedJob);
+            startPolling(startedJob.id);
+            fetchRecentJobs();
+          } catch (duprErr) {
+            showAlert('AI DUPR Failed to Start', duprErr.message || 'Could not start AI DUPR rating.');
+            hideProgressPanel();
+            fetchRecentJobs();
+          }
+          return;
+        }
+        state.activeJobId = job.id;
+        renderJobProgress(job);
+        startPolling(job.id);
+        fetchRecentJobs();
+        return;
+      }
+
+      state.activeJobId = job.id;
+      state.optimizingUsed = true;
+      state.optimizingJobId = job.id;
       el.progressStatusBadge.className = 'status-badge status-processing';
       el.progressStatusBadge.textContent = 'Optimizing';
       setOptimizingStepVisible(true);
       updateStepper('optimizing');
       setProgressBar(2, { instant: true, phase: 'optimizing' });
-      el.progressStageDetail.textContent = 'Starting EC2 ffmpeg auto-downsize...';
-      el.progressEtaText.textContent = '2%';
-
-      const compRes = await fetch(`/api/analytics/uploads/${encodeURIComponent(uploadId)}/complete`, {
-        method: 'POST',
-      });
-      const compData = await compRes.json().catch(() => ({}));
-      if (!compRes.ok || !compData.job) {
-        throw new Error(getFriendlyHttpError(compRes.status, compData.error));
-      }
-
-      state.activeChunkUploadAbort = null;
-      const job = compData.job;
-      state.activeJobId = job.id;
-      state.optimizingUsed = true;
-      state.optimizingJobId = job.id;
       renderJobProgress(job);
 
       if (!isDuprOnly) {
@@ -1584,8 +1744,8 @@
       if (uploadId) {
         fetch(`/api/analytics/uploads/${encodeURIComponent(uploadId)}`, { method: 'DELETE' }).catch(() => {});
       }
-      if (!cancelled) {
-        showAlert('Upload Failed', err.message || 'Unable to upload large video.');
+      if (!cancelled && !(err && err.cancelled)) {
+        showAlert('Upload Rejected', err.message || 'Unable to upload video.');
         hideProgressPanel();
       }
     }
@@ -1626,7 +1786,18 @@
     else resetStepperLabels();
 
     if (!needsOptimize) {
-      sendDirectXhrUpload(origFile, { url, isDuprOnly, playerAnchors, compressedNote: null });
+      if (origFile.size > CHUNK_UPLOAD_THRESHOLD_BYTES) {
+        await uploadFileInChunks(origFile, {
+          isDuprOnly,
+          filters,
+          courtCorners: manualCorners,
+          playerAnchors,
+          skipServerDownsize: true,
+          compressedNote: null,
+        });
+      } else {
+        sendDirectXhrUpload(origFile, { url, isDuprOnly, playerAnchors, compressedNote: null });
+      }
       return;
     }
 
@@ -1689,19 +1860,30 @@
           el.progressFilename.title = origFile.name;
         }
 
-        let outUrl = isDuprOnly
-          ? `/api/analytics/jobs?filename=${encodeURIComponent(outFile.name)}&analysisMode=dupr_only&deferStart=1`
-          : `/api/analytics/jobs?filename=${encodeURIComponent(outFile.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
-        if (manualCorners) {
-          outUrl += `&courtCorners=${encodeURIComponent(JSON.stringify(manualCorners))}`;
+        const compressedNote = `shrunk from ${formatBytes(origFile.size)}`;
+        if (outFile.size > CHUNK_UPLOAD_THRESHOLD_BYTES) {
+          await uploadFileInChunks(outFile, {
+            isDuprOnly,
+            filters,
+            courtCorners: manualCorners,
+            playerAnchors,
+            skipServerDownsize: true,
+            compressedNote,
+          });
+        } else {
+          let outUrl = isDuprOnly
+            ? `/api/analytics/jobs?filename=${encodeURIComponent(outFile.name)}&analysisMode=dupr_only&deferStart=1`
+            : `/api/analytics/jobs?filename=${encodeURIComponent(outFile.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
+          if (manualCorners) {
+            outUrl += `&courtCorners=${encodeURIComponent(JSON.stringify(manualCorners))}`;
+          }
+          sendDirectXhrUpload(outFile, {
+            url: outUrl,
+            isDuprOnly,
+            playerAnchors,
+            compressedNote,
+          });
         }
-
-        sendDirectXhrUpload(outFile, {
-          url: outUrl,
-          isDuprOnly,
-          playerAnchors,
-          compressedNote: `shrunk from ${formatBytes(origFile.size)}`,
-        });
         return;
       } catch (compErr) {
         state.activeCompressionCancel = null;
@@ -1714,11 +1896,13 @@
     }
 
     // Hybrid Step 2: Chunked 8 MB upload + EC2 ffmpeg auto-downsize fallback
-    await uploadViaChunksAndServerDownsize(origFile, {
+    await uploadFileInChunks(origFile, {
       isDuprOnly,
       filters,
       courtCorners: manualCorners,
       playerAnchors,
+      skipServerDownsize: false,
+      compressedNote: 'server auto-downsize',
     });
   }
 

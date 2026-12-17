@@ -1989,6 +1989,40 @@ function removeChunkUploadDir(uploadId) {
   }
 }
 
+function assembleChunksToFile(uploadDir, sortedIndices, outPath) {
+  return new Promise((resolve, reject) => {
+    const outStream = fs.createWriteStream(outPath);
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      try { outStream.destroy(); } catch {}
+      reject(err);
+    };
+    outStream.on('error', fail);
+
+    (async () => {
+      for (const idx of sortedIndices) {
+        const partPath = path.join(uploadDir, `chunk_${String(idx).padStart(5, '0')}.part`);
+        await new Promise((resPart, rejPart) => {
+          const rs = fs.createReadStream(partPath);
+          rs.on('error', rejPart);
+          rs.on('end', resPart);
+          rs.pipe(outStream, { end: false });
+        });
+        try { fs.unlinkSync(partPath); } catch {}
+      }
+      if (settled) return;
+      outStream.end(() => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      });
+    })().catch(fail);
+  });
+}
+
 async function handleInitChunkUpload(req, res) {
   await ensureAnalyticsHydrated();
   if (checkRateLimit(uploadRateLimits, req, ANALYTICS_UPLOAD_WINDOW_MS, ANALYTICS_UPLOAD_MAX_REQUESTS)) {
@@ -2027,6 +2061,11 @@ async function handleInitChunkUpload(req, res) {
     return sendJson(res, 413, { error: 'Raw video exceeds maximum 2 GB limit.' });
   }
 
+  const totalChunksRaw = Number(body.totalChunks);
+  const totalChunks = Number.isInteger(totalChunksRaw) && totalChunksRaw > 0 && totalChunksRaw <= 512
+    ? totalChunksRaw
+    : null;
+
   const preset = String(body.preset || 'balanced').toLowerCase();
   if (!ANALYTICS_PRESETS.has(preset)) {
     return sendJson(res, 400, { error: 'Invalid preset. Allowed: balanced, fast, full.' });
@@ -2050,20 +2089,22 @@ async function handleInitChunkUpload(req, res) {
 
   try {
     fs.mkdirSync(uploadDir, { recursive: true });
-    fs.writeFileSync(rawPath, Buffer.alloc(0));
   } catch (err) {
     return sendJson(res, 500, { error: `Failed to initialize chunk upload: ${err.message}` });
   }
 
   activeChunkUploads.set(uploadId, {
     uploadId,
+    uploadDir,
     rawPath,
     filename: safeFilename,
     ext,
     declaredSize,
+    totalChunks,
+    chunks: new Map(),
     receivedBytes: 0,
-    nextIndex: 0,
     writing: false,
+    skipServerDownsize: Boolean(body.skipServerDownsize),
     analysisMode,
     preset,
     filters,
@@ -2088,8 +2129,11 @@ function handleUploadChunk(req, res, uploadId, parsedUrl) {
     return sendJson(res, 409, { error: 'Previous chunk is still finishing; retry sequentially.' });
   }
   const chunkIndex = Number(parsedUrl.searchParams.get('index'));
-  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex !== session.nextIndex) {
-    return sendJson(res, 400, { error: `Expected sequential chunk index ${session.nextIndex}.` });
+  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex > 511) {
+    return sendJson(res, 400, { error: 'Chunk index must be an integer between 0 and 511.' });
+  }
+  if (session.totalChunks && chunkIndex >= session.totalChunks) {
+    return sendJson(res, 400, { error: `Chunk index ${chunkIndex} out of range (totalChunks=${session.totalChunks}).` });
   }
 
   const chunkLen = Number(req.headers['content-length']);
@@ -2097,16 +2141,24 @@ function handleUploadChunk(req, res, uploadId, parsedUrl) {
     return sendJson(res, 413, { error: 'Chunk exceeds 20 MB maximum chunk size.' });
   }
 
+  const padIdx = String(chunkIndex).padStart(5, '0');
+  const tmpPath = path.join(session.uploadDir, `chunk_${padIdx}.tmp`);
+  const partPath = path.join(session.uploadDir, `chunk_${padIdx}.part`);
+
   session.writing = true;
-  const ws = fs.createWriteStream(session.rawPath, { flags: 'a' });
+  const ws = fs.createWriteStream(tmpPath, { flags: 'w' });
   let chunkBytes = 0;
   let aborted = false;
+
+  const prevBytesForChunk = session.chunks.get(chunkIndex) || 0;
+  const existingWithoutChunk = session.receivedBytes - prevBytesForChunk;
 
   const failChunk = (statusCode, msg) => {
     if (aborted) return;
     aborted = true;
     session.writing = false;
     try { ws.destroy(); } catch {}
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
     if (!res.headersSent) {
       sendJson(res, statusCode, { error: msg }, { Connection: 'close' }, () => req.destroy());
     }
@@ -2123,7 +2175,7 @@ function handleUploadChunk(req, res, uploadId, parsedUrl) {
     if (chunkBytes > ANALYTICS_MAX_CHUNK_BYTES) {
       return failChunk(413, 'Chunk exceeds 20 MB maximum chunk size.');
     }
-    if (session.receivedBytes + chunkBytes > ANALYTICS_MAX_RAW_UPLOAD_BYTES) {
+    if (existingWithoutChunk + chunkBytes > ANALYTICS_MAX_RAW_UPLOAD_BYTES) {
       return failChunk(413, 'Total uploaded file exceeds 2 GB maximum limit.');
     }
     if (!ws.write(chunk)) {
@@ -2132,16 +2184,26 @@ function handleUploadChunk(req, res, uploadId, parsedUrl) {
   });
 
   req.on('error', (err) => failChunk(400, `Chunk stream error: ${err.message}`));
+  req.on('aborted', () => failChunk(499, 'Chunk upload aborted.'));
   req.on('end', () => {
     if (aborted) return;
     ws.end(() => {
       if (aborted) return;
+      try {
+        fs.renameSync(tmpPath, partPath);
+      } catch (renameErr) {
+        return failChunk(500, `Failed committing chunk: ${renameErr.message}`);
+      }
       session.writing = false;
-      session.receivedBytes += chunkBytes;
-      session.nextIndex += 1;
+      session.chunks.set(chunkIndex, chunkBytes);
+      let totalReceived = 0;
+      for (const size of session.chunks.values()) totalReceived += size;
+      session.receivedBytes = totalReceived;
+
       sendJson(res, 200, {
         uploadId,
         chunkIndex,
+        chunkBytes,
         receivedBytes: session.receivedBytes,
       });
     });
@@ -2157,12 +2219,42 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
   if (session.writing) {
     return sendJson(res, 409, { error: 'Chunk write is still in progress.' });
   }
-  activeChunkUploads.delete(uploadId);
 
-  if (!fs.existsSync(session.rawPath) || fs.statSync(session.rawPath).size === 0) {
+  const sortedIndices = Array.from(session.chunks.keys()).sort((a, b) => a - b);
+  if (sortedIndices.length === 0) {
+    activeChunkUploads.delete(uploadId);
+    removeChunkUploadDir(uploadId);
+    return sendJson(res, 400, { error: 'No uploaded chunks found.' });
+  }
+
+  const expectedCount = session.totalChunks || (sortedIndices[sortedIndices.length - 1] + 1);
+  if (sortedIndices.length !== expectedCount) {
+    return sendJson(res, 400, {
+      error: `Missing uploaded chunks (${sortedIndices.length}/${expectedCount} received). Please retry.`,
+    });
+  }
+  for (let i = 0; i < expectedCount; i++) {
+    if (sortedIndices[i] !== i) {
+      return sendJson(res, 400, { error: `Missing chunk index ${i}. Please retry.` });
+    }
+  }
+
+  let totalBytes = 0;
+  for (const idx of sortedIndices) {
+    totalBytes += session.chunks.get(idx) || 0;
+  }
+  if (totalBytes <= 0) {
+    activeChunkUploads.delete(uploadId);
     removeChunkUploadDir(uploadId);
     return sendJson(res, 400, { error: 'Uploaded file is empty.' });
   }
+  if (totalBytes > ANALYTICS_MAX_RAW_UPLOAD_BYTES) {
+    activeChunkUploads.delete(uploadId);
+    removeChunkUploadDir(uploadId);
+    return sendJson(res, 413, { error: 'Total uploaded file exceeds 2 GB maximum limit.' });
+  }
+
+  activeChunkUploads.delete(uploadId);
 
   const isDuprOnly = session.analysisMode === 'dupr_only';
   const jobId = `job_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
@@ -2176,6 +2268,74 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
     return sendJson(res, 500, { error: `Failed to prepare job directory: ${err.message}` });
   }
 
+  // Fast Path: browser already shrunk video <= 200 MB (or small raw upload > 8 MB)
+  if (session.skipServerDownsize && totalBytes <= ANALYTICS_MAX_UPLOAD_BYTES) {
+    const directInputPath = path.join(jobDir, `input${session.ext}`);
+    try {
+      await assembleChunksToFile(session.uploadDir, sortedIndices, directInputPath);
+    } catch (asmErr) {
+      removeChunkUploadDir(uploadId);
+      removeJobDir(jobId);
+      return sendJson(res, 500, { error: `Failed to assemble uploaded chunks: ${asmErr.message}` });
+    }
+    removeChunkUploadDir(uploadId);
+
+    if (session.analysisMode === 'full' && analyticsQueue.length >= ANALYTICS_MAX_QUEUE_DEPTH) {
+      removeJobDir(jobId);
+      return sendJson(res, 503, { error: 'Analysis queue is full (max 5 queued jobs). Please try again shortly.' });
+    }
+
+    const job = {
+      id: jobId,
+      analysisMode: session.analysisMode,
+      status: isDuprOnly && session.deferStart ? 'uploaded' : 'queued',
+      stage: isDuprOnly && session.deferStart ? 'uploaded' : 'queued',
+      percent: 0,
+      processedFrames: 0,
+      totalFrames: 0,
+      etaSec: null,
+      filename: session.filename,
+      ext: session.ext,
+      fileSizeBytes: totalBytes,
+      preset: isDuprOnly ? 'dupr_only' : session.preset,
+      courtCorners: isDuprOnly ? null : session.courtCorners,
+      filters: session.filters,
+      duprStatus: 'idle',
+      duprStageLabel: null,
+      duprProgressPct: 0,
+      duprError: null,
+      duprConfig: null,
+      duprSummary: null,
+      createdAt: new Date().toISOString(),
+      completedAt: null,
+      error: null,
+      summary: null,
+    };
+
+    analyticsJobs.set(jobId, job);
+    if (isDuprOnly && session.deferStart) {
+      saveAnalyticsIndex();
+      if (r2.isEnabled()) {
+        syncJobArtifactsToR2(job, { purgeLocal: false });
+      }
+      return sendJson(res, 201, { job: serializeAnalyticsJob(job) });
+    }
+
+    analyticsQueue.push(jobId);
+    saveAnalyticsIndex();
+    processNextAnalyticsJob();
+    return sendJson(res, 201, { job: serializeAnalyticsJob(job) });
+  }
+
+  // Server Downsize Path: assemble raw chunks then transcode on EC2
+  try {
+    await assembleChunksToFile(session.uploadDir, sortedIndices, session.rawPath);
+  } catch (asmErr) {
+    removeChunkUploadDir(uploadId);
+    removeJobDir(jobId);
+    return sendJson(res, 500, { error: `Failed to assemble uploaded chunks: ${asmErr.message}` });
+  }
+
   const job = {
     id: jobId,
     analysisMode: session.analysisMode,
@@ -2187,7 +2347,7 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
     etaSec: null,
     filename: session.filename,
     ext: '.mp4',
-    fileSizeBytes: session.receivedBytes,
+    fileSizeBytes: totalBytes,
     preset: isDuprOnly ? 'dupr_only' : session.preset,
     courtCorners: session.courtCorners,
     filters: session.filters,
@@ -2415,7 +2575,7 @@ const server = http.createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key, X-AI-Provider');
 
   if (req.method === 'OPTIONS') {
@@ -2795,6 +2955,8 @@ function proxyGemini(apiKey, clientPayload, clientRes) {
 }
 
 server.requestTimeout = 30 * 60 * 1000;
+server.keepAliveTimeout = 75 * 1000;
+server.headersTimeout = 80 * 1000;
 
 server.listen(PORT, () => {
   console.log(`==================================================`);
