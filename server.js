@@ -68,7 +68,11 @@ const ALLOWED_STATIC_FILES = new Set([
   '/admin/index.html',
   '/app.js',
   '/history.js',
-  '/index.css'
+  '/index.css',
+  '/market_insights.html',
+  '/market_insights.css',
+  '/market_insights.js',
+  '/market_insights_data.json'
 ]);
 const ALLOWED_ROOT_MEDIA_RE = /^\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|svg|ico|woff|woff2|ttf)$/i;
 const ROOT_DIR = path.resolve(__dirname);
@@ -150,6 +154,8 @@ function handleStaticFiles(pathname, res) {
     filePath = '/admin/index.html';
   } else if (filePath === '/history' || filePath === '/history/') {
     filePath = '/history.html';
+  } else if (filePath === '/market_insights' || filePath === '/market_insights/') {
+    filePath = '/market_insights.html';
   } else if (/^\/\d+\/?$/.test(filePath)) {
     filePath = '/index.html';
   }
