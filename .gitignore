@@ -56,3 +56,9 @@ index
 zbpack.json
 /scratch/
 *.xlsx
+
+# Pickleball Video Analytics
+.venv_analytics/
+analytics_data/
+analytics_engine/models/*.pt
+__pycache__/

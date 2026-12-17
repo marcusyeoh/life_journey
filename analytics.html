@@ -1,0 +1,1216 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Video Analytics - Life Journey Pickleball</title>
+  <meta name="description" content="AI-powered pickleball video analytics studio with court detection, rally tempo, kitchen presence, and player/ball heatmaps.">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Video Analytics - Life Journey Pickleball">
+  <meta property="og:description" content="Analyze pickleball match footage for rallies, court zones, kitchen presence, and heatmaps.">
+  <meta property="og:image" content="https://life-journey-pickle.vercel.app/favicon.png">
+  <link rel="icon" type="image/png" href="favicon.png">
+
+  <!-- Material Symbols Outlined -->
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet">
+
+  <!-- Google Fonts (Plus Jakarta Sans & Hanken Grotesk) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+  <!-- Design System & Studio CSS -->
+  <link rel="stylesheet" href="index.css?v=2.57">
+  <link rel="stylesheet" href="analytics.css?v=2.3">
+
+  <script>
+    // Initialize theme based on preference, defaulting to light mode (daylight)
+    (function () {
+      var savedTheme = localStorage.getItem('theme') || 'light';
+      if (savedTheme === 'light') {
+        document.documentElement.setAttribute('data-theme', 'light');
+      }
+    })();
+  </script>
+</head>
+
+<body>
+  <!-- Theme Toggle Button -->
+  <button id="theme-toggle" class="icon-btn theme-toggle-btn neon-glow" aria-label="Toggle theme"
+    style="position: fixed; top: 10px; right: 16px; z-index: 9999; background: var(--surface); border: 1px solid var(--border-gloss); border-radius: 50%; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(20px) saturate(200%); -webkit-backdrop-filter: blur(20px) saturate(200%); transition: all 0.3s ease; box-shadow: var(--shadow-glass); cursor: pointer;">
+    <span class="material-symbols-outlined" id="theme-icon"
+      style="color: var(--text-primary); font-size: 22px; transition: transform 0.4s ease;">dark_mode</span>
+  </button>
+
+  <!-- Top Navigation App Bar -->
+  <header class="app-bar">
+    <a href="/" class="icon-btn analytics-back-btn" id="analytics-back-btn" aria-label="Back to home">
+      <span class="material-symbols-outlined">arrow_back</span>
+    </a>
+    <h1 id="app-bar-title">Video Analytics</h1>
+  </header>
+
+  <main class="screen-view analytics-studio">
+    <!-- Studio Hero Header -->
+    <section class="studio-hero">
+      <div class="studio-hero-left">
+        <img src="logo.png" alt="Life Journey Pickleball Logo" class="title-logo" fetchpriority="high">
+        <div class="studio-hero-text">
+          <p class="label-caps studio-eyebrow">PICKLEBALL AI STUDIO</p>
+          <h2 class="title-lg studio-title">Match Video Analytics</h2>
+          <p class="subtitle-md studio-subtitle">Upload match footage to generate court overlays, rally telemetry, kitchen occupancy, and heatmaps.</p>
+        </div>
+      </div>
+      <div class="studio-status-pill" id="queue-status-pill">
+        <span class="pulse-dot"></span>
+        <span id="queue-status-text">Engine Ready · 24h Retention</span>
+      </div>
+      <!-- Optional Player Visual ID Tagging Card (AI DUPR Mode) -->
+      <div id="dupr-tag-card" class="court-calibration-card dupr-tag-card view-hidden">
+        <div class="calib-header">
+          <div class="calib-title-group">
+            <div class="calib-title-row">
+              <span class="material-symbols-outlined calib-icon">person_pin_circle</span>
+              <h4 class="calib-title">Tap Player to Lock Identity</h4>
+              <span class="limits-pill">Optional</span>
+            </div>
+            <p class="calib-subtitle" id="dupr-tag-status">Optional: click directly on the player you want to rate, or leave untagged for AI auto-detect.</p>
+          </div>
+          <div class="dupr-slot-pills" id="dupr-slot-pills">
+            <button type="button" class="calib-mode-btn dupr-slot-pill active" data-player="P1">P1</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P2">P2</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P3">P3</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P4">P4</button>
+          </div>
+        </div>
+
+        <div class="calib-toolbar">
+          <input type="text" id="dupr-clothing-note" class="dupr-clothing-input" placeholder='Optional gear cue for P1 (e.g., "Navy shirt, near-right")'>
+          <div class="calib-controls-right">
+            <label class="calib-scrubber-label" for="dupr-frame-slider">
+              <span>Frame</span>
+              <input type="range" id="dupr-frame-slider" min="0" max="95" value="5" step="1">
+              <span id="dupr-frame-time" class="calib-frame-time">0:00</span>
+            </label>
+            <button type="button" id="dupr-clear-tag-btn" class="action-pill-btn secondary-pill calib-reset-btn">
+              <span class="material-symbols-outlined">backspace</span>
+              <span>Clear Tag</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="calib-canvas-wrap">
+          <canvas id="dupr-tag-canvas" aria-label="Click to tag player for AI DUPR rating"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Inline Alert Banner -->
+    <div id="analytics-alert" class="analytics-alert view-hidden" role="alert">
+      <div class="analytics-alert-body">
+        <span class="material-symbols-outlined" id="analytics-alert-icon">error</span>
+        <div class="analytics-alert-copy">
+          <strong id="analytics-alert-title">Notice</strong>
+          <p id="analytics-alert-message"></p>
+        </div>
+      </div>
+      <button type="button" class="icon-btn alert-close-btn" id="analytics-alert-close" aria-label="Dismiss alert">
+        <span class="material-symbols-outlined">close</span>
+      </button>
+    </div>
+
+    <!-- Upload & Config Card -->
+    <section id="upload-config-section" class="card neon-glow studio-card">
+      <div class="section-header">
+        <div>
+          <p class="label-caps section-kicker">STEP 1 · FOOTAGE &amp; PRESETS</p>
+          <h3 class="section-title">Upload Match Video</h3>
+        </div>
+        <span class="limits-pill">MP4 / MOV / WebM · ≤ 200 MB · ≤ 5 min</span>
+      </div>
+
+      <div class="upload-config-grid">
+        <!-- Left: Dropzone + File Preview -->
+        <div class="upload-column">
+          <div id="drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="Select or drag and drop a pickleball video">
+            <input type="file" id="video-file-input" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" hidden>
+            <div class="drop-zone-icon-wrap">
+              <span class="material-symbols-outlined">video_file</span>
+            </div>
+            <p class="drop-zone-title">Drag &amp; drop match video here</p>
+            <p class="drop-zone-sub">Fixed camera angle showing full court works best</p>
+            <button type="button" id="browse-file-btn" class="browse-btn neon-glow-active">
+              <span class="material-symbols-outlined">upload_file</span>
+              Choose Video File
+            </button>
+          </div>
+
+          <div id="file-preview-card" class="file-preview-card view-hidden">
+            <div class="file-preview-top">
+              <div class="file-preview-meta">
+                <span class="material-symbols-outlined file-preview-icon">movie</span>
+                <div class="file-preview-titles">
+                  <div id="preview-filename" class="preview-filename"></div>
+                  <div id="preview-validation-msg" class="preview-validation-msg">Checking video metadata...</div>
+                </div>
+              </div>
+              <button type="button" id="clear-file-btn" class="icon-btn clear-file-btn" aria-label="Remove selected file">
+                <span class="material-symbols-outlined">close</span>
+              </button>
+            </div>
+            <div class="file-specs-row">
+              <div class="spec-chip">
+                <span class="spec-label">Size</span>
+                <span id="preview-size" class="spec-value">—</span>
+              </div>
+              <div class="spec-chip">
+                <span class="spec-label">Resolution</span>
+                <span id="preview-resolution" class="spec-value">—</span>
+              </div>
+              <div class="spec-chip">
+                <span class="spec-label">Duration</span>
+                <span id="preview-duration" class="spec-value">—</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Mode Selector + Config + CTA -->
+        <div class="config-column">
+          <div class="config-block">
+            <div class="config-label-row">
+              <span class="config-label">Analysis Mode</span>
+              <span class="config-hint">Choose CV Overlays or AI DUPR Rating Only</span>
+            </div>
+            <div class="preset-grid mode-selector-grid" id="analysis-mode-selector" role="radiogroup" aria-label="Video analysis mode">
+              <button type="button" class="strategy-card mode-card active" data-mode="full" aria-pressed="true">
+                <span class="preset-badge">Overlays + Telemetry</span>
+                <span class="material-symbols-outlined">analytics</span>
+                <span class="strategy-card-title">Full Video Analytics</span>
+                <span class="strategy-card-desc">Court detection, rallies, bounces &amp; heatmaps</span>
+              </button>
+              <button type="button" class="strategy-card mode-card" data-mode="dupr_only" aria-pressed="false">
+                <span class="preset-badge">On-Demand · Fast</span>
+                <span class="material-symbols-outlined">psychology</span>
+                <span class="strategy-card-title">AI DUPR Rating Only</span>
+                <span class="strategy-card-desc">Gemini 3 skill rating (2.00–5.75) · Skips CV rendering</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="full-analytics-only">
+            <div class="config-block">
+              <div class="config-label-row">
+                <span class="config-label">Speed / Quality Preset</span>
+              </div>
+              <div class="preset-grid" id="preset-selector" role="radiogroup" aria-label="Analysis quality preset">
+                <button type="button" class="strategy-card preset-card active" data-preset="balanced" aria-pressed="true">
+                  <span class="preset-badge">Recommended</span>
+                  <span class="material-symbols-outlined">tune</span>
+                  <span class="strategy-card-title">Balanced</span>
+                  <span class="preset-specs">15 fps / 720p</span>
+                  <span class="strategy-card-desc">~3x faster</span>
+                </button>
+                <button type="button" class="strategy-card preset-card" data-preset="fast" aria-pressed="false">
+                  <span class="material-symbols-outlined">bolt</span>
+                  <span class="strategy-card-title">Fast Preview</span>
+                  <span class="preset-specs">10 fps / 540p</span>
+                  <span class="strategy-card-desc">Quick check</span>
+                </button>
+                <button type="button" class="strategy-card preset-card" data-preset="full" aria-pressed="false">
+                  <span class="material-symbols-outlined">hd</span>
+                  <span class="strategy-card-title">Full Native</span>
+                  <span class="preset-specs">Native fps / 1080p</span>
+                  <span class="strategy-card-desc">Max fidelity</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="config-block">
+              <div class="config-label-row">
+                <span class="config-label">Analytics Layers</span>
+                <span class="config-hint">All ON by default</span>
+              </div>
+              <div class="filters-grid">
+                <label class="filter-toggle-row" for="filter-player-heatmap">
+                  <div class="filter-info">
+                    <span class="material-symbols-outlined">directions_run</span>
+                    <div>
+                      <div class="filter-title">Player Heatmap</div>
+                      <div class="filter-sub">Footwork &amp; positioning density</div>
+                    </div>
+                  </div>
+                  <span class="switch">
+                    <input type="checkbox" id="filter-player-heatmap" data-filter="player_heatmap" checked>
+                    <span class="slider"></span>
+                  </span>
+                </label>
+
+                <label class="filter-toggle-row" for="filter-ball-heatmap">
+                  <div class="filter-info">
+                    <span class="material-symbols-outlined">sports_tennis</span>
+                    <div>
+                      <div class="filter-title">Ball Heatmap</div>
+                      <div class="filter-sub">Rally trajectory &amp; shot zones</div>
+                    </div>
+                  </div>
+                  <span class="switch">
+                    <input type="checkbox" id="filter-ball-heatmap" data-filter="ball_heatmap" checked>
+                    <span class="slider"></span>
+                  </span>
+                </label>
+
+                <label class="filter-toggle-row" for="filter-kitchen-detection">
+                  <div class="filter-info">
+                    <span class="material-symbols-outlined">grid_on</span>
+                    <div>
+                      <div class="filter-title">Kitchen Detection</div>
+                      <div class="filter-sub">NVZ net presence tracking</div>
+                    </div>
+                  </div>
+                  <span class="switch">
+                    <input type="checkbox" id="filter-kitchen-detection" data-filter="kitchen_detection" checked>
+                    <span class="slider"></span>
+                  </span>
+                </label>
+
+                <label class="filter-toggle-row" for="filter-court-zone">
+                  <div class="filter-info">
+                    <span class="material-symbols-outlined">view_agenda</span>
+                    <div>
+                      <div class="filter-title">Court Zone Split</div>
+                      <div class="filter-sub">Top / NVZ / Bottom occupancy</div>
+                    </div>
+                  </div>
+                  <span class="switch">
+                    <input type="checkbox" id="filter-court-zone" data-filter="court_zone" checked>
+                    <span class="slider"></span>
+                  </span>
+                </label>
+
+                <label class="filter-toggle-row" for="filter-bounce-detection">
+                  <div class="filter-info">
+                    <span class="material-symbols-outlined">my_location</span>
+                    <div>
+                      <div class="filter-title">Ball Trail &amp; Bounces</div>
+                      <div class="filter-sub">Shot landings &amp; In/Out detection</div>
+                    </div>
+                  </div>
+                  <span class="switch">
+                    <input type="checkbox" id="filter-bounce-detection" data-filter="bounce_detection" checked>
+                    <span class="slider"></span>
+                  </span>
+                </label>
+
+                <label class="filter-toggle-row" for="filter-player-tracking">
+                  <div class="filter-info">
+                    <span class="material-symbols-outlined">route</span>
+                    <div>
+                      <div class="filter-title">Player Speed &amp; Trails</div>
+                      <div class="filter-sub">Distance (m), speed (km/h) &amp; footwork trails</div>
+                    </div>
+                  </div>
+                  <span class="switch">
+                    <input type="checkbox" id="filter-player-tracking" data-filter="player_tracking" checked>
+                    <span class="slider"></span>
+                  </span>
+                </label>
+
+                <label class="filter-toggle-row filter-toggle-row-wide" for="filter-keep-audio">
+                  <div class="filter-info">
+                    <span class="material-symbols-outlined">volume_up</span>
+                    <div>
+                      <div class="filter-title">Preserve Match Audio</div>
+                      <div class="filter-sub">Keep original court sound in output video</div>
+                    </div>
+                  </div>
+                  <span class="switch">
+                    <input type="checkbox" id="filter-keep-audio" data-filter="keep_audio" checked>
+                    <span class="slider"></span>
+                  </span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div id="dupr-config-panel" class="dupr-only-panel view-hidden">
+            <div class="config-block">
+              <div class="config-label-row">
+                <span class="config-label">Player Scope (Doubles Only)</span>
+                <span class="config-hint">Tap player below (optional)</span>
+              </div>
+              <div class="preset-grid dupr-option-grid" id="dupr-scope-selector" role="radiogroup" aria-label="AI DUPR player scope">
+                <button type="button" class="strategy-card dupr-scope-card active" data-dupr-scope="single_player" aria-pressed="true">
+                  <span class="preset-badge">Fastest</span>
+                  <span class="material-symbols-outlined">person</span>
+                  <span class="strategy-card-title">Single Player</span>
+                  <span class="strategy-card-desc">Focused 8-pillar report &amp; drills</span>
+                </button>
+                <button type="button" class="strategy-card dupr-scope-card" data-dupr-scope="all_four" aria-pressed="false">
+                  <span class="material-symbols-outlined">groups</span>
+                  <span class="strategy-card-title">All 4 Players</span>
+                  <span class="strategy-card-desc">Cross-calibrated doubles ratings</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="config-block">
+              <div class="config-label-row">
+                <span class="config-label">Gemini 3 Rating Tier</span>
+              </div>
+              <div class="preset-grid dupr-option-grid" id="dupr-tier-selector" role="radiogroup" aria-label="AI DUPR model quality tier">
+                <button type="button" class="strategy-card dupr-tier-card active" data-dupr-tier="standard_flash" aria-pressed="true">
+                  <span class="preset-badge">Default</span>
+                  <span class="material-symbols-outlined">bolt</span>
+                  <span class="strategy-card-title">Standard · Flash</span>
+                  <span class="preset-specs">gemini-3-flash-preview</span>
+                  <span class="strategy-card-desc">Fast (~$0.05/run)</span>
+                </button>
+                <button type="button" class="strategy-card dupr-tier-card" data-dupr-tier="pro_precision" aria-pressed="false">
+                  <span class="material-symbols-outlined">workspace_premium</span>
+                  <span class="strategy-card-title">Pro Precision</span>
+                  <span class="preset-specs">gemini-3.1-pro-preview</span>
+                  <span class="strategy-card-desc">Deep shot nuance</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <button type="button" id="analyze-btn" class="btn-primary neon-glow-active analyze-cta" disabled>
+            <span class="material-symbols-outlined">auto_awesome</span>
+            <span id="analyze-btn-label">Analyze Pickleball Video</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Optional Court Calibration Panel (Full Analytics Only) -->
+      <div id="court-calibration-card" class="court-calibration-card full-analytics-only view-hidden">
+        <div class="calib-header">
+          <div class="calib-title-group">
+            <div class="calib-title-row">
+              <span class="material-symbols-outlined calib-icon">straighten</span>
+              <h4 class="calib-title">Court Calibration</h4>
+              <span id="calib-portrait-badge" class="calib-recommend-badge view-hidden">Portrait / angled video · Manual Pin recommended</span>
+            </div>
+            <p class="calib-subtitle">Use Auto Detect for centered behind-baseline footage, or tap/drag 4 court corners for portrait &amp; angled videos.</p>
+          </div>
+          <div class="calib-mode-switch" role="group" aria-label="Court calibration mode">
+            <button type="button" id="calib-mode-auto" class="calib-mode-btn active" data-calib-mode="auto" aria-pressed="true">Auto Detect</button>
+            <button type="button" id="calib-mode-manual" class="calib-mode-btn" data-calib-mode="manual" aria-pressed="false">Manual 4-Corner Pin</button>
+          </div>
+        </div>
+
+        <div id="calib-manual-workspace" class="calib-manual-workspace view-hidden">
+          <div class="calib-toolbar">
+            <span class="calib-hint">Drag the 4 pins onto the outer corners of your court until the projected lines align.</span>
+            <div class="calib-controls-right">
+              <label class="calib-scrubber-label" for="calib-frame-slider">
+                <span>Frame</span>
+                <input type="range" id="calib-frame-slider" min="0" max="90" value="5" step="1">
+                <span id="calib-frame-time" class="calib-frame-time">0:00</span>
+              </label>
+              <button type="button" id="calib-reset-btn" class="action-pill-btn secondary-pill calib-reset-btn">
+                <span class="material-symbols-outlined">restart_alt</span>
+                <span>Reset Pins</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="calib-canvas-wrap">
+            <canvas id="court-calib-canvas" aria-label="Interactive 4-corner pickleball court calibration canvas"></canvas>
+          </div>
+
+          <div class="calib-legend-row">
+            <span class="calib-pin-legend"><strong>1 · TL</strong> Far-Left Corner</span>
+            <span class="calib-pin-legend"><strong>2 · TR</strong> Far-Right Corner</span>
+            <span class="calib-pin-legend"><strong>3 · BR</strong> Near-Right Corner</span>
+            <span class="calib-pin-legend"><strong>4 · BL</strong> Near-Left Corner</span>
+          </div>
+        </div>
+      </div>
+      <!-- Optional Player Visual ID Tagging Card (AI DUPR Mode) -->
+      <div id="dupr-tag-card" class="court-calibration-card dupr-tag-card view-hidden">
+        <div class="calib-header">
+          <div class="calib-title-group">
+            <div class="calib-title-row">
+              <span class="material-symbols-outlined calib-icon">person_pin_circle</span>
+              <h4 class="calib-title">Tap Player to Lock Identity</h4>
+              <span class="limits-pill">Optional</span>
+            </div>
+            <p class="calib-subtitle" id="dupr-tag-status">Optional: click directly on the player you want to rate, or leave untagged for AI auto-detect.</p>
+          </div>
+          <div class="dupr-slot-pills" id="dupr-slot-pills">
+            <button type="button" class="calib-mode-btn dupr-slot-pill active" data-player="P1">P1</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P2">P2</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P3">P3</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P4">P4</button>
+          </div>
+        </div>
+
+        <div class="calib-toolbar">
+          <input type="text" id="dupr-clothing-note" class="dupr-clothing-input" placeholder='Optional gear cue for P1 (e.g., "Navy shirt, near-right")'>
+          <div class="calib-controls-right">
+            <label class="calib-scrubber-label" for="dupr-frame-slider">
+              <span>Frame</span>
+              <input type="range" id="dupr-frame-slider" min="0" max="95" value="5" step="1">
+              <span id="dupr-frame-time" class="calib-frame-time">0:00</span>
+            </label>
+            <button type="button" id="dupr-clear-tag-btn" class="action-pill-btn secondary-pill calib-reset-btn">
+              <span class="material-symbols-outlined">backspace</span>
+              <span>Clear Tag</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="calib-canvas-wrap">
+          <canvas id="dupr-tag-canvas" aria-label="Click to tag player for AI DUPR rating"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Job Progress Panel -->
+    <section id="progress-section" class="card neon-glow studio-card view-hidden" aria-live="polite">
+      <div class="progress-header">
+        <div class="progress-title-group">
+          <div class="progress-badge-row">
+            <span class="status-badge status-processing" id="progress-status-badge">Uploading</span>
+            <span class="preset-chip" id="progress-preset-pill">balanced</span>
+          </div>
+          <h3 class="section-title" id="progress-filename">match_video.mp4</h3>
+        </div>
+        <button type="button" id="cancel-job-btn" class="danger-outline-btn neon-glow-active">
+          <span class="material-symbols-outlined">close</span>
+          <span>Cancel Analysis</span>
+        </button>
+      </div>
+
+      <!-- Stage Stepper -->
+      <div class="stage-stepper" id="stage-stepper">
+        <div class="stage-step active" data-step="uploading">
+          <span class="stage-dot"></span>
+          <span class="stage-label">Uploading</span>
+        </div>
+        <div class="stage-step" data-step="queued">
+          <span class="stage-dot"></span>
+          <span class="stage-label" id="step-queued-label">Queued</span>
+        </div>
+        <div class="stage-step" data-step="analyzing">
+          <span class="stage-dot"></span>
+          <span class="stage-label" id="step-analyzing-label">Analyzing</span>
+        </div>
+        <div class="stage-step" data-step="transcoding">
+          <span class="stage-dot"></span>
+          <span class="stage-label">Encoding H.264</span>
+        </div>
+        <div class="stage-step" data-step="completed">
+          <span class="stage-dot"></span>
+          <span class="stage-label">Ready</span>
+        </div>
+      </div>
+
+      <div class="progress-bar-wrap">
+        <div class="progress-track">
+          <div class="progress-fill" id="progress-bar-fill" style="width: 0%;"></div>
+        </div>
+        <div class="progress-stats-row">
+          <span id="progress-stage-detail">Preparing upload...</span>
+          <span id="progress-eta-text">0%</span>
+        </div>
+      </div>
+      <!-- Optional Player Visual ID Tagging Card (AI DUPR Mode) -->
+      <div id="dupr-tag-card" class="court-calibration-card dupr-tag-card view-hidden">
+        <div class="calib-header">
+          <div class="calib-title-group">
+            <div class="calib-title-row">
+              <span class="material-symbols-outlined calib-icon">person_pin_circle</span>
+              <h4 class="calib-title">Tap Player to Lock Identity</h4>
+              <span class="limits-pill">Optional</span>
+            </div>
+            <p class="calib-subtitle" id="dupr-tag-status">Optional: click directly on the player you want to rate, or leave untagged for AI auto-detect.</p>
+          </div>
+          <div class="dupr-slot-pills" id="dupr-slot-pills">
+            <button type="button" class="calib-mode-btn dupr-slot-pill active" data-player="P1">P1</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P2">P2</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P3">P3</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P4">P4</button>
+          </div>
+        </div>
+
+        <div class="calib-toolbar">
+          <input type="text" id="dupr-clothing-note" class="dupr-clothing-input" placeholder='Optional gear cue for P1 (e.g., "Navy shirt, near-right")'>
+          <div class="calib-controls-right">
+            <label class="calib-scrubber-label" for="dupr-frame-slider">
+              <span>Frame</span>
+              <input type="range" id="dupr-frame-slider" min="0" max="95" value="5" step="1">
+              <span id="dupr-frame-time" class="calib-frame-time">0:00</span>
+            </label>
+            <button type="button" id="dupr-clear-tag-btn" class="action-pill-btn secondary-pill calib-reset-btn">
+              <span class="material-symbols-outlined">backspace</span>
+              <span>Clear Tag</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="calib-canvas-wrap">
+          <canvas id="dupr-tag-canvas" aria-label="Click to tag player for AI DUPR rating"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Results Studio -->
+    <section id="results-section" class="results-section view-hidden">
+      <!-- Composite Video Player Card -->
+      <div class="card neon-glow studio-card">
+        <div class="results-header">
+          <div class="results-title-wrap">
+            <p class="label-caps section-kicker">ANALYSIS COMPLETE</p>
+            <h3 class="section-title" id="result-filename">Composite Match Overlay</h3>
+            <div class="meta-pills-row" id="result-meta-pills">
+              <span class="meta-pill" id="meta-preset-pill">Preset: balanced</span>
+              <span class="meta-pill view-hidden" id="meta-court-pill">Court: Auto</span>
+              <span class="meta-pill" id="meta-duration-pill">Duration: —</span>
+              <span class="meta-pill" id="meta-proc-pill">Processed in —</span>
+              <span class="meta-pill view-hidden" id="meta-audio-pill">Audio: —</span>
+            </div>
+          </div>
+          <div class="results-actions">
+            <a id="download-video-link" class="action-pill-btn primary-pill neon-glow-active" href="#" download>
+              <span class="material-symbols-outlined">download</span>
+              <span id="download-video-label">Download Composite MP4</span>
+            </a>
+            <button type="button" id="run-dupr-on-result-btn" class="action-pill-btn secondary-pill neon-glow-active view-hidden">
+              <span class="material-symbols-outlined">psychology</span>
+              <span id="run-dupr-btn-label">AI DUPR Rating</span>
+            </button>
+            <a id="download-telemetry-link" class="action-pill-btn secondary-pill neon-glow-active" href="#" download="telemetry.json">
+              <span class="material-symbols-outlined">data_object</span>
+              <span>Download Telemetry JSON</span>
+            </a>
+            <button type="button" id="repin-court-btn" class="action-pill-btn secondary-pill neon-glow-active view-hidden">
+              <span class="material-symbols-outlined">straighten</span>
+              <span>Re-pin Court</span>
+            </button>
+            <button type="button" id="analyze-another-btn" class="action-pill-btn secondary-pill neon-glow-active">
+              <span class="material-symbols-outlined">add_circle</span>
+              <span>Analyze Another Video</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="video-player-frame">
+          <video id="result-video" controls playsinline preload="metadata"></video>
+        </div>
+      </div>
+
+      <!-- On-Demand AI DUPR Rating Studio Card -->
+      <div class="card neon-glow studio-card view-hidden" id="dupr-results-section">
+        <div class="section-header compact">
+          <div>
+            <p class="label-caps section-kicker">ON-DEMAND GEMINI 3 SKILL ENGINE</p>
+            <h3 class="section-title">AI DUPR Player Rating</h3>
+          </div>
+          <div class="results-actions">
+            <a id="download-dupr-report-link" class="action-pill-btn secondary-pill view-hidden" href="#" download="dupr_report.json">
+              <span class="material-symbols-outlined">data_object</span>
+              <span>Download DUPR JSON</span>
+            </a>
+            <button type="button" id="dupr-rerun-btn" class="action-pill-btn secondary-pill neon-glow-active">
+              <span class="material-symbols-outlined">refresh</span>
+              <span>Re-run AI DUPR</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="dupr-inline-progress" class="dupr-inline-progress view-hidden">
+          <div class="dupr-inline-progress-top">
+            <span class="status-badge status-processing" id="dupr-inline-status-badge">INGESTING</span>
+            <span id="dupr-inline-progress-text">Running Gemini 3 AI DUPR rating...</span>
+            <button type="button" id="dupr-inline-retry-btn" class="action-pill-btn secondary-pill view-hidden">Retry DUPR</button>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="dupr-inline-progress-fill" style="width: 12%;"></div>
+          </div>
+        </div>
+
+        <div id="dupr-report-content" class="view-hidden">
+          <div id="dupr-match-meta-bar" class="meta-pills-row"></div>
+          <div id="dupr-player-tabs" class="dupr-player-tabs view-hidden"></div>
+          <div id="dupr-report-body"></div>
+        </div>
+      </div>
+
+      <!-- Interactive Timeline Card (Jump to Moment) -->
+      <div class="card studio-card cv-results-only view-hidden" id="timeline-moments-card">
+        <div class="section-header compact">
+          <div>
+            <p class="label-caps section-kicker">INTERACTIVE TIMELINE</p>
+            <h3 class="section-title">Jump to Moment</h3>
+          </div>
+          <span class="limits-pill" id="timeline-summary-pill">Click a chip to seek</span>
+        </div>
+
+        <div class="timeline-rows">
+          <div class="timeline-row" id="timeline-rallies-group">
+            <div class="timeline-row-label">
+              <span class="material-symbols-outlined">sports_score</span>
+              <span>Rallies</span>
+            </div>
+            <div class="moment-chips-row" id="rally-chips-row"></div>
+          </div>
+
+          <div class="timeline-row" id="timeline-bounces-group">
+            <div class="timeline-row-label">
+              <span class="material-symbols-outlined">my_location</span>
+              <span>Bounces</span>
+            </div>
+            <div class="moment-chips-row" id="bounce-chips-row"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 10-Card KPI Dashboard Grid -->
+      <div class="kpi-grid cv-results-only" id="kpi-grid">
+        <div class="card kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Total Rallies</span>
+            <span class="material-symbols-outlined kpi-icon">sports_score</span>
+          </div>
+          <div class="kpi-value" id="kpi-rallies-count">—</div>
+          <div class="kpi-sub" id="kpi-rallies-sub">Detected sequences</div>
+        </div>
+
+        <div class="card kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Avg Rally Length</span>
+            <span class="material-symbols-outlined kpi-icon">timer</span>
+          </div>
+          <div class="kpi-value" id="kpi-avg-rally">—</div>
+          <div class="kpi-sub" id="kpi-shortest-rally">Shortest: —</div>
+        </div>
+
+        <div class="card kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Longest Rally</span>
+            <span class="material-symbols-outlined kpi-icon">emoji_events</span>
+          </div>
+          <div class="kpi-value" id="kpi-longest-rally">—</div>
+          <div class="kpi-sub">Peak sustained exchange</div>
+        </div>
+
+        <div class="card kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Rally Tempo</span>
+            <span class="material-symbols-outlined kpi-icon">speed</span>
+          </div>
+          <div class="kpi-value" id="kpi-rally-tempo">—</div>
+          <div class="kpi-sub">Rallies per minute</div>
+        </div>
+
+        <div class="card kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Kitchen Presence</span>
+            <span class="material-symbols-outlined kpi-icon">grid_on</span>
+          </div>
+          <div class="kpi-value" id="kpi-kitchen-presence">—</div>
+          <div class="kpi-sub" id="kpi-kitchen-sub">Avg players at NVZ</div>
+        </div>
+
+        <div class="card kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Detection Lock</span>
+            <span class="material-symbols-outlined kpi-icon">center_focus_strong</span>
+          </div>
+          <div class="kpi-value kpi-value-compact" id="kpi-detection-lock">—</div>
+          <div class="kpi-sub" id="kpi-detection-sub">Avg players tracked</div>
+        </div>
+
+        <div class="card kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Bounces Detected</span>
+            <span class="material-symbols-outlined kpi-icon">my_location</span>
+          </div>
+          <div class="kpi-value" id="kpi-bounces-count">—</div>
+          <div class="kpi-sub" id="kpi-bounces-sub">—</div>
+        </div>
+
+        <div class="card kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Peak Ball Speed</span>
+            <span class="material-symbols-outlined kpi-icon">bolt</span>
+          </div>
+          <div class="kpi-value kpi-value-compact" id="kpi-ball-speed">—</div>
+          <div class="kpi-sub" id="kpi-ball-speed-sub">—</div>
+        </div>
+
+        <div class="card kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Distance Covered</span>
+            <span class="material-symbols-outlined kpi-icon">straighten</span>
+          </div>
+          <div class="kpi-value" id="kpi-distance-covered">—</div>
+          <div class="kpi-sub" id="kpi-distance-sub">—</div>
+        </div>
+
+        <div class="card kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Peak Player Speed</span>
+            <span class="material-symbols-outlined kpi-icon">directions_run</span>
+          </div>
+          <div class="kpi-value" id="kpi-player-speed">—</div>
+          <div class="kpi-sub" id="kpi-player-speed-sub">—</div>
+        </div>
+      </div>
+
+      <!-- Team & Player Movement Card -->
+      <div class="card studio-card cv-results-only view-hidden" id="movement-card">
+        <div class="section-header compact">
+          <div>
+            <p class="label-caps section-kicker">PLAYER TELEMETRY</p>
+            <h3 class="section-title">Team &amp; Player Movement</h3>
+          </div>
+          <span class="limits-pill" id="movement-summary-pill">Far vs Near court</span>
+        </div>
+
+        <div class="movement-sides-grid">
+          <div class="movement-side-card side-far">
+            <div class="movement-side-header">
+              <div class="movement-side-title">
+                <span class="side-dot side-far-dot"></span>
+                <span>Far Side (Top)</span>
+              </div>
+              <span class="side-tag">Top Court</span>
+            </div>
+            <div class="side-stats-grid">
+              <div class="side-stat-box">
+                <span class="side-stat-label">Distance</span>
+                <span class="side-stat-value" id="far-distance">—</span>
+              </div>
+              <div class="side-stat-box">
+                <span class="side-stat-label">Avg Speed</span>
+                <span class="side-stat-value" id="far-avg-speed">—</span>
+              </div>
+              <div class="side-stat-box">
+                <span class="side-stat-label">Peak Speed</span>
+                <span class="side-stat-value" id="far-peak-speed">—</span>
+              </div>
+              <div class="side-stat-box">
+                <span class="side-stat-label">Kitchen Presence</span>
+                <span class="side-stat-value" id="far-kitchen-pct">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="movement-side-card side-near">
+            <div class="movement-side-header">
+              <div class="movement-side-title">
+                <span class="side-dot side-near-dot"></span>
+                <span>Near Side (Bottom)</span>
+              </div>
+              <span class="side-tag">Bottom Court</span>
+            </div>
+            <div class="side-stats-grid">
+              <div class="side-stat-box">
+                <span class="side-stat-label">Distance</span>
+                <span class="side-stat-value" id="near-distance">—</span>
+              </div>
+              <div class="side-stat-box">
+                <span class="side-stat-label">Avg Speed</span>
+                <span class="side-stat-value" id="near-avg-speed">—</span>
+              </div>
+              <div class="side-stat-box">
+                <span class="side-stat-label">Peak Speed</span>
+                <span class="side-stat-value" id="near-peak-speed">—</span>
+              </div>
+              <div class="side-stat-box">
+                <span class="side-stat-label">Kitchen Presence</span>
+                <span class="side-stat-value" id="near-kitchen-pct">—</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="player-breakdown-section view-hidden" id="player-breakdown-wrap">
+          <div class="timeline-row-label">
+            <span class="material-symbols-outlined">groups</span>
+            <span>Per-Player Breakdown</span>
+          </div>
+          <div class="player-breakdown-grid" id="player-breakdown-list"></div>
+        </div>
+      </div>
+
+      <!-- Court Zone Occupancy Bar -->
+      <div class="card studio-card cv-results-only" id="zone-occupancy-card">
+        <div class="section-header compact">
+          <div>
+            <p class="label-caps section-kicker">SPATIAL DISTRIBUTION</p>
+            <h3 class="section-title">Court Zone Occupancy</h3>
+          </div>
+          <span class="limits-pill" id="zone-total-hits">0 zone samples</span>
+        </div>
+
+        <div class="zone-bar-track" aria-label="Court zone occupancy distribution">
+          <div class="zone-segment zone-top" id="zone-bar-top" style="width: 33.3%;"></div>
+          <div class="zone-segment zone-kitchen" id="zone-bar-kitchen" style="width: 33.4%;"></div>
+          <div class="zone-segment zone-bottom" id="zone-bar-bottom" style="width: 33.3%;"></div>
+        </div>
+
+        <div class="zone-legend-grid">
+          <div class="zone-legend-item">
+            <span class="zone-swatch zone-top"></span>
+            <div>
+              <div class="zone-legend-title">Top Backcourt</div>
+              <div class="zone-legend-val" id="zone-val-top">0%</div>
+            </div>
+          </div>
+          <div class="zone-legend-item">
+            <span class="zone-swatch zone-kitchen"></span>
+            <div>
+              <div class="zone-legend-title">Kitchen (NVZ)</div>
+              <div class="zone-legend-val" id="zone-val-kitchen">0%</div>
+            </div>
+          </div>
+          <div class="zone-legend-item">
+            <span class="zone-swatch zone-bottom"></span>
+            <div>
+              <div class="zone-legend-title">Bottom Backcourt</div>
+              <div class="zone-legend-val" id="zone-val-bottom">0%</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Standalone Heatmap & Zone Snapshots -->
+      <div class="card studio-card cv-results-only">
+        <div class="section-header compact">
+          <div>
+            <p class="label-caps section-kicker">BIRD'S-EYE DIAGNOSTICS</p>
+            <h3 class="section-title">Heatmaps &amp; Zone Snapshots</h3>
+          </div>
+          <span class="limits-pill">Click image to zoom</span>
+        </div>
+
+        <div class="snapshot-grid">
+          <article class="snapshot-card">
+            <button type="button" class="snapshot-thumb-btn" data-snapshot="playerHeatmap" data-title="Player Movement Heatmap">
+              <img id="img-player-heatmap" alt="Player Movement Heatmap" loading="lazy">
+              <span class="snapshot-zoom-badge">
+                <span class="material-symbols-outlined">zoom_in</span>
+              </span>
+            </button>
+            <div class="snapshot-footer">
+              <div>
+                <h4 class="snapshot-title">Player Heatmap</h4>
+                <p class="snapshot-sub">Court positioning intensity</p>
+              </div>
+              <a id="dl-player-heatmap" class="snapshot-dl-btn" href="#" download="player_heatmap.png">
+                <span class="material-symbols-outlined">download</span>
+                <span>Download PNG</span>
+              </a>
+            </div>
+          </article>
+
+          <article class="snapshot-card">
+            <button type="button" class="snapshot-thumb-btn" data-snapshot="ballHeatmap" data-title="Ball Trajectory Heatmap">
+              <img id="img-ball-heatmap" alt="Ball Trajectory Heatmap" loading="lazy">
+              <span class="snapshot-zoom-badge">
+                <span class="material-symbols-outlined">zoom_in</span>
+              </span>
+            </button>
+            <div class="snapshot-footer">
+              <div>
+                <h4 class="snapshot-title">Ball Heatmap</h4>
+                <p class="snapshot-sub">Shot density &amp; bounce zones</p>
+              </div>
+              <a id="dl-ball-heatmap" class="snapshot-dl-btn" href="#" download="ball_heatmap.png">
+                <span class="material-symbols-outlined">download</span>
+                <span>Download PNG</span>
+              </a>
+            </div>
+          </article>
+
+          <article class="snapshot-card">
+            <button type="button" class="snapshot-thumb-btn" data-snapshot="kitchenZones" data-title="Kitchen &amp; Court Zones">
+              <img id="img-kitchen-zones" alt="Kitchen and Court Zones" loading="lazy">
+              <span class="snapshot-zoom-badge">
+                <span class="material-symbols-outlined">zoom_in</span>
+              </span>
+            </button>
+            <div class="snapshot-footer">
+              <div>
+                <h4 class="snapshot-title">Kitchen &amp; Zones</h4>
+                <p class="snapshot-sub">NVZ &amp; backcourt boundaries</p>
+              </div>
+              <a id="dl-kitchen-zones" class="snapshot-dl-btn" href="#" download="kitchen_zones.png">
+                <span class="material-symbols-outlined">download</span>
+                <span>Download PNG</span>
+              </a>
+            </div>
+          </article>
+
+          <article class="snapshot-card" id="snapshot-card-bounce-map">
+            <button type="button" class="snapshot-thumb-btn" data-snapshot="bounceMap" data-title="Bounce &amp; Shot Map">
+              <img id="img-bounce-map" alt="Bounce and Shot Map" loading="lazy">
+              <span class="snapshot-zoom-badge">
+                <span class="material-symbols-outlined">zoom_in</span>
+              </span>
+            </button>
+            <div class="snapshot-footer">
+              <div>
+                <h4 class="snapshot-title">Bounce &amp; Shot Map</h4>
+                <p class="snapshot-sub">In/Out landings &amp; ball paths</p>
+              </div>
+              <a id="dl-bounce-map" class="snapshot-dl-btn" href="#" download="bounce_map.png">
+                <span class="material-symbols-outlined">download</span>
+                <span>Download PNG</span>
+              </a>
+            </div>
+          </article>
+
+          <article class="snapshot-card" id="snapshot-card-player-scatter">
+            <button type="button" class="snapshot-thumb-btn" data-snapshot="playerScatter" data-title="Player Trails &amp; Scatter">
+              <img id="img-player-scatter" alt="Player Trails and Scatter" loading="lazy">
+              <span class="snapshot-zoom-badge">
+                <span class="material-symbols-outlined">zoom_in</span>
+              </span>
+            </button>
+            <div class="snapshot-footer">
+              <div>
+                <h4 class="snapshot-title">Player Trails &amp; Scatter</h4>
+                <p class="snapshot-sub">Far &amp; Near footwork tracks</p>
+              </div>
+              <a id="dl-player-scatter" class="snapshot-dl-btn" href="#" download="player_scatter.png">
+                <span class="material-symbols-outlined">download</span>
+                <span>Download PNG</span>
+              </a>
+            </div>
+          </article>
+        </div>
+      </div>
+      <!-- Optional Player Visual ID Tagging Card (AI DUPR Mode) -->
+      <div id="dupr-tag-card" class="court-calibration-card dupr-tag-card view-hidden">
+        <div class="calib-header">
+          <div class="calib-title-group">
+            <div class="calib-title-row">
+              <span class="material-symbols-outlined calib-icon">person_pin_circle</span>
+              <h4 class="calib-title">Tap Player to Lock Identity</h4>
+              <span class="limits-pill">Optional</span>
+            </div>
+            <p class="calib-subtitle" id="dupr-tag-status">Optional: click directly on the player you want to rate, or leave untagged for AI auto-detect.</p>
+          </div>
+          <div class="dupr-slot-pills" id="dupr-slot-pills">
+            <button type="button" class="calib-mode-btn dupr-slot-pill active" data-player="P1">P1</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P2">P2</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P3">P3</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P4">P4</button>
+          </div>
+        </div>
+
+        <div class="calib-toolbar">
+          <input type="text" id="dupr-clothing-note" class="dupr-clothing-input" placeholder='Optional gear cue for P1 (e.g., "Navy shirt, near-right")'>
+          <div class="calib-controls-right">
+            <label class="calib-scrubber-label" for="dupr-frame-slider">
+              <span>Frame</span>
+              <input type="range" id="dupr-frame-slider" min="0" max="95" value="5" step="1">
+              <span id="dupr-frame-time" class="calib-frame-time">0:00</span>
+            </label>
+            <button type="button" id="dupr-clear-tag-btn" class="action-pill-btn secondary-pill calib-reset-btn">
+              <span class="material-symbols-outlined">backspace</span>
+              <span>Clear Tag</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="calib-canvas-wrap">
+          <canvas id="dupr-tag-canvas" aria-label="Click to tag player for AI DUPR rating"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Recent Analyses Gallery -->
+    <section id="recent-section" class="card studio-card">
+      <div class="section-header compact">
+        <div>
+          <p class="label-caps section-kicker">HISTORY · 24H RETENTION</p>
+          <h3 class="section-title">Recent Analyses</h3>
+        </div>
+        <button type="button" id="refresh-jobs-btn" class="action-pill-btn secondary-pill neon-glow-active">
+          <span class="material-symbols-outlined">refresh</span>
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      <div id="recent-jobs-list" class="recent-jobs-grid">
+        <div class="recent-empty-state">
+          <span class="material-symbols-outlined">sync</span>
+          <p>Loading recent analyses...</p>
+        </div>
+      </div>
+      <!-- Optional Player Visual ID Tagging Card (AI DUPR Mode) -->
+      <div id="dupr-tag-card" class="court-calibration-card dupr-tag-card view-hidden">
+        <div class="calib-header">
+          <div class="calib-title-group">
+            <div class="calib-title-row">
+              <span class="material-symbols-outlined calib-icon">person_pin_circle</span>
+              <h4 class="calib-title">Tap Player to Lock Identity</h4>
+              <span class="limits-pill">Optional</span>
+            </div>
+            <p class="calib-subtitle" id="dupr-tag-status">Optional: click directly on the player you want to rate, or leave untagged for AI auto-detect.</p>
+          </div>
+          <div class="dupr-slot-pills" id="dupr-slot-pills">
+            <button type="button" class="calib-mode-btn dupr-slot-pill active" data-player="P1">P1</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P2">P2</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P3">P3</button>
+            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P4">P4</button>
+          </div>
+        </div>
+
+        <div class="calib-toolbar">
+          <input type="text" id="dupr-clothing-note" class="dupr-clothing-input" placeholder='Optional gear cue for P1 (e.g., "Navy shirt, near-right")'>
+          <div class="calib-controls-right">
+            <label class="calib-scrubber-label" for="dupr-frame-slider">
+              <span>Frame</span>
+              <input type="range" id="dupr-frame-slider" min="0" max="95" value="5" step="1">
+              <span id="dupr-frame-time" class="calib-frame-time">0:00</span>
+            </label>
+            <button type="button" id="dupr-clear-tag-btn" class="action-pill-btn secondary-pill calib-reset-btn">
+              <span class="material-symbols-outlined">backspace</span>
+              <span>Clear Tag</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="calib-canvas-wrap">
+          <canvas id="dupr-tag-canvas" aria-label="Click to tag player for AI DUPR rating"></canvas>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Lightbox Modal for Heatmap Snapshots -->
+  <div class="modal-overlay view-hidden" id="lightbox-modal" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div class="modal-content lightbox-modal-content">
+      <div class="lightbox-header">
+        <h3 id="lightbox-title" class="lightbox-title">Snapshot</h3>
+        <div class="lightbox-actions">
+          <a id="lightbox-download" class="action-pill-btn primary-pill" href="#" download>
+            <span class="material-symbols-outlined">download</span>
+            <span>Download PNG</span>
+          </a>
+          <button type="button" id="lightbox-close-btn" class="icon-btn" aria-label="Close lightbox">
+            <span class="material-symbols-outlined">close</span>
+          </button>
+        </div>
+      </div>
+      <div class="lightbox-img-wrap">
+        <img id="lightbox-img" src="" alt="Enlarged analytics snapshot">
+      </div>
+    </div>
+  </div>
+
+  <!-- Re-pin Court Modal for Instant Recalibration -->
+  <div class="modal-overlay view-hidden" id="repin-modal" role="dialog" aria-modal="true" aria-labelledby="repin-modal-title">
+    <div class="modal-content repin-modal-content">
+      <div class="lightbox-header">
+        <div>
+          <h3 id="repin-modal-title" class="lightbox-title">Re-pin Court Corners</h3>
+          <p class="repin-modal-sub">Drag the 4 pins onto your court's outer corners to recalculate all KPIs, heatmaps, bounce maps &amp; movement stats in ~1–2s. (The rendered MP4 keeps its original overlay.)</p>
+        </div>
+        <button type="button" id="repin-close-btn" class="icon-btn" aria-label="Close court recalibration">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+
+      <div class="calib-canvas-wrap repin-canvas-wrap">
+        <canvas id="repin-calib-canvas" aria-label="Re-pin 4 court corners canvas"></canvas>
+      </div>
+
+      <div class="calib-legend-row">
+        <span class="calib-pin-legend"><strong>1 · TL</strong> Far-Left Corner</span>
+        <span class="calib-pin-legend"><strong>2 · TR</strong> Far-Right Corner</span>
+        <span class="calib-pin-legend"><strong>3 · BR</strong> Near-Right Corner</span>
+        <span class="calib-pin-legend"><strong>4 · BL</strong> Near-Left Corner</span>
+      </div>
+
+      <div class="repin-footer">
+        <button type="button" id="repin-reset-btn" class="action-pill-btn secondary-pill">
+          <span class="material-symbols-outlined">restart_alt</span>
+          <span>Reset Pins</span>
+        </button>
+        <div class="repin-footer-right">
+          <button type="button" id="repin-cancel-btn" class="action-pill-btn secondary-pill">Cancel</button>
+          <button type="button" id="repin-apply-btn" class="action-pill-btn primary-pill neon-glow-active">
+            <span class="material-symbols-outlined">auto_fix_high</span>
+            <span>Recalculate Analytics</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- On-Demand AI DUPR Rating Modal -->
+  <div class="modal-overlay view-hidden" id="dupr-rerun-modal" role="dialog" aria-modal="true" aria-labelledby="dupr-modal-title">
+    <div class="modal-content repin-modal-content dupr-modal-content">
+      <div class="lightbox-header">
+        <div>
+          <h3 id="dupr-modal-title" class="lightbox-title">Run On-Demand AI DUPR Rating</h3>
+          <p class="repin-modal-sub">Video: <strong id="dupr-modal-filename">Match Video</strong> · Uses Gemini 3 (pass 1 rally cache reused automatically on re-runs).</p>
+        </div>
+        <button type="button" id="dupr-modal-close-btn" class="icon-btn" aria-label="Close AI DUPR modal">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+
+      <div class="config-block">
+        <div class="config-label-row"><span class="config-label">Player Scope</span></div>
+        <div class="preset-grid dupr-option-grid" id="dupr-modal-scope-selector">
+          <button type="button" class="strategy-card active" data-modal-scope="single_player">
+            <span class="material-symbols-outlined">person</span>
+            <span class="strategy-card-title">Single Player</span>
+            <span class="strategy-card-desc">Fastest · focused 8-pillar report</span>
+          </button>
+          <button type="button" class="strategy-card" data-modal-scope="all_four">
+            <span class="material-symbols-outlined">groups</span>
+            <span class="strategy-card-title">All 4 Players</span>
+            <span class="strategy-card-desc">Team A vs Team B cross-calibrated</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="config-block">
+        <div class="config-label-row"><span class="config-label">Model Quality Tier</span></div>
+        <div class="preset-grid dupr-option-grid" id="dupr-modal-tier-selector">
+          <button type="button" class="strategy-card active" data-modal-tier="standard_flash">
+            <span class="material-symbols-outlined">bolt</span>
+            <span class="strategy-card-title">Standard · Flash</span>
+            <span class="preset-specs">gemini-3-flash-preview</span>
+          </button>
+          <button type="button" class="strategy-card" data-modal-tier="pro_precision">
+            <span class="material-symbols-outlined">workspace_premium</span>
+            <span class="strategy-card-title">Pro Precision</span>
+            <span class="preset-specs">gemini-3.1-pro-preview</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="repin-footer">
+        <span class="config-hint">Note: Doubles matches only; short clips (&lt;3 rallies) mark Unrateable.</span>
+        <div class="repin-footer-right">
+          <button type="button" id="dupr-modal-cancel-btn" class="action-pill-btn secondary-pill">Cancel</button>
+          <button type="button" id="dupr-modal-start-btn" class="action-pill-btn primary-pill neon-glow-active">
+            <span class="material-symbols-outlined">psychology</span>
+            <span>Run AI DUPR Rating</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="analytics-dupr.js?v=2.3"></script>
+  <script src="analytics.js?v=2.3"></script>
+</body>
+
+</html>

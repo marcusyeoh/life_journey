@@ -3,6 +3,8 @@
   "rewrites": [
     { "source": "/history", "destination": "/history.html" },
     { "source": "/admin", "destination": "/admin/index.html" },
+    { "source": "/analytics", "destination": "/analytics.html" },
+    { "source": "/analystic", "destination": "/analytics.html" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }

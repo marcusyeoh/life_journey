@@ -1,0 +1,2230 @@
+(() => {
+  'use strict';
+
+  const MAX_FILE_BYTES = 200 * 1024 * 1024; // 200 MB
+  const MAX_DURATION_SEC = 300; // 5 minutes
+  const ALLOWED_EXTENSIONS = new Set(['.mp4', '.mov', '.webm']);
+  const POLL_INTERVAL_MS = 1500;
+
+  const DEFAULT_COURT_CORNERS = [
+    [0.25, 0.35],
+    [0.75, 0.35],
+    [0.88, 0.85],
+    [0.12, 0.85]
+  ];
+
+  const DUPR_ACTIVE_STATES = new Set(['ingesting', 'segmenting', 'evaluating', 'scoring']);
+
+  const state = {
+    analysisMode: 'full',
+    duprScope: 'single_player',
+    duprTier: 'standard_flash',
+    selectedFile: null,
+    selectedMeta: null,
+    selectedDurationSec: 0,
+    fileValid: false,
+    preset: 'balanced',
+    courtCalibration: 'auto',
+    courtCorners: DEFAULT_COURT_CORNERS.map((pt) => [...pt]),
+    calibVideoUrl: null,
+    calibVideoEl: null,
+    calibDuration: 0,
+    calibFrameCaptured: false,
+    calibDragIdx: -1,
+    activeXhr: null,
+    activeJobId: null,
+    selectedResultJobId: null,
+    selectedResultJob: null,
+    repinCorners: DEFAULT_COURT_CORNERS.map((pt) => [...pt]),
+    repinImageEl: null,
+    repinImageLoaded: false,
+    repinDragIdx: -1,
+    repinBusy: false,
+    pollTimer: null,
+    duprPollTimer: null,
+    jobs: []
+  };
+
+  // DOM References
+  const el = {
+    themeToggle: document.getElementById('theme-toggle'),
+    themeIcon: document.getElementById('theme-icon'),
+    queueStatusText: document.getElementById('queue-status-text'),
+
+    alertBox: document.getElementById('analytics-alert'),
+    alertIcon: document.getElementById('analytics-alert-icon'),
+    alertTitle: document.getElementById('analytics-alert-title'),
+    alertMessage: document.getElementById('analytics-alert-message'),
+    alertClose: document.getElementById('analytics-alert-close'),
+
+    uploadSection: document.getElementById('upload-config-section'),
+    dropZone: document.getElementById('drop-zone'),
+    fileInput: document.getElementById('video-file-input'),
+    browseBtn: document.getElementById('browse-file-btn'),
+    filePreviewCard: document.getElementById('file-preview-card'),
+    previewFilename: document.getElementById('preview-filename'),
+    previewValidationMsg: document.getElementById('preview-validation-msg'),
+    previewSize: document.getElementById('preview-size'),
+    previewResolution: document.getElementById('preview-resolution'),
+    previewDuration: document.getElementById('preview-duration'),
+    clearFileBtn: document.getElementById('clear-file-btn'),
+    analysisModeSelector: document.getElementById('analysis-mode-selector'),
+    duprConfigPanel: document.getElementById('dupr-config-panel'),
+    duprScopeSelector: document.getElementById('dupr-scope-selector'),
+    duprTierSelector: document.getElementById('dupr-tier-selector'),
+    duprTagCard: document.getElementById('dupr-tag-card'),
+    presetSelector: document.getElementById('preset-selector'),
+    analyzeBtn: document.getElementById('analyze-btn'),
+    analyzeBtnLabel: document.getElementById('analyze-btn-label'),
+
+    courtCalibCard: document.getElementById('court-calibration-card'),
+    calibPortraitBadge: document.getElementById('calib-portrait-badge'),
+    calibModeAuto: document.getElementById('calib-mode-auto'),
+    calibModeManual: document.getElementById('calib-mode-manual'),
+    calibManualWorkspace: document.getElementById('calib-manual-workspace'),
+    calibFrameSlider: document.getElementById('calib-frame-slider'),
+    calibFrameTime: document.getElementById('calib-frame-time'),
+    calibResetBtn: document.getElementById('calib-reset-btn'),
+    courtCalibCanvas: document.getElementById('court-calib-canvas'),
+
+    progressSection: document.getElementById('progress-section'),
+    progressStatusBadge: document.getElementById('progress-status-badge'),
+    progressPresetPill: document.getElementById('progress-preset-pill'),
+    progressFilename: document.getElementById('progress-filename'),
+    cancelJobBtn: document.getElementById('cancel-job-btn'),
+    stageStepper: document.getElementById('stage-stepper'),
+    stepQueuedLabel: document.getElementById('step-queued-label'),
+    stepAnalyzingLabel: document.getElementById('step-analyzing-label'),
+    progressBarFill: document.getElementById('progress-bar-fill'),
+    progressStageDetail: document.getElementById('progress-stage-detail'),
+    progressEtaText: document.getElementById('progress-eta-text'),
+
+    resultsSection: document.getElementById('results-section'),
+    resultFilename: document.getElementById('result-filename'),
+    metaPresetPill: document.getElementById('meta-preset-pill'),
+    metaCourtPill: document.getElementById('meta-court-pill'),
+    metaDurationPill: document.getElementById('meta-duration-pill'),
+    metaProcPill: document.getElementById('meta-proc-pill'),
+    metaAudioPill: document.getElementById('meta-audio-pill'),
+    downloadVideoLink: document.getElementById('download-video-link'),
+    downloadVideoLabel: document.getElementById('download-video-label'),
+    runDuprOnResultBtn: document.getElementById('run-dupr-on-result-btn'),
+    runDuprBtnLabel: document.getElementById('run-dupr-btn-label'),
+    downloadTelemetryLink: document.getElementById('download-telemetry-link'),
+    repinCourtBtn: document.getElementById('repin-court-btn'),
+    analyzeAnotherBtn: document.getElementById('analyze-another-btn'),
+    resultVideo: document.getElementById('result-video'),
+
+    timelineMomentsCard: document.getElementById('timeline-moments-card'),
+    timelineSummaryPill: document.getElementById('timeline-summary-pill'),
+    rallyChipsRow: document.getElementById('rally-chips-row'),
+    bounceChipsRow: document.getElementById('bounce-chips-row'),
+
+    kpiRalliesCount: document.getElementById('kpi-rallies-count'),
+    kpiRalliesSub: document.getElementById('kpi-rallies-sub'),
+    kpiAvgRally: document.getElementById('kpi-avg-rally'),
+    kpiShortestRally: document.getElementById('kpi-shortest-rally'),
+    kpiLongestRally: document.getElementById('kpi-longest-rally'),
+    kpiRallyTempo: document.getElementById('kpi-rally-tempo'),
+    kpiKitchenPresence: document.getElementById('kpi-kitchen-presence'),
+    kpiKitchenSub: document.getElementById('kpi-kitchen-sub'),
+    kpiDetectionLock: document.getElementById('kpi-detection-lock'),
+    kpiDetectionSub: document.getElementById('kpi-detection-sub'),
+    kpiBouncesCount: document.getElementById('kpi-bounces-count'),
+    kpiBouncesSub: document.getElementById('kpi-bounces-sub'),
+    kpiBallSpeed: document.getElementById('kpi-ball-speed'),
+    kpiBallSpeedSub: document.getElementById('kpi-ball-speed-sub'),
+    kpiDistanceCovered: document.getElementById('kpi-distance-covered'),
+    kpiDistanceSub: document.getElementById('kpi-distance-sub'),
+    kpiPlayerSpeed: document.getElementById('kpi-player-speed'),
+    kpiPlayerSpeedSub: document.getElementById('kpi-player-speed-sub'),
+
+    movementCard: document.getElementById('movement-card'),
+    movementSummaryPill: document.getElementById('movement-summary-pill'),
+    farDistance: document.getElementById('far-distance'),
+    farAvgSpeed: document.getElementById('far-avg-speed'),
+    farPeakSpeed: document.getElementById('far-peak-speed'),
+    farKitchenPct: document.getElementById('far-kitchen-pct'),
+    nearDistance: document.getElementById('near-distance'),
+    nearAvgSpeed: document.getElementById('near-avg-speed'),
+    nearPeakSpeed: document.getElementById('near-peak-speed'),
+    nearKitchenPct: document.getElementById('near-kitchen-pct'),
+    playerBreakdownWrap: document.getElementById('player-breakdown-wrap'),
+    playerBreakdownList: document.getElementById('player-breakdown-list'),
+
+    zoneTotalHits: document.getElementById('zone-total-hits'),
+    zoneBarTop: document.getElementById('zone-bar-top'),
+    zoneBarKitchen: document.getElementById('zone-bar-kitchen'),
+    zoneBarBottom: document.getElementById('zone-bar-bottom'),
+    zoneValTop: document.getElementById('zone-val-top'),
+    zoneValKitchen: document.getElementById('zone-val-kitchen'),
+    zoneValBottom: document.getElementById('zone-val-bottom'),
+
+    imgPlayerHeatmap: document.getElementById('img-player-heatmap'),
+    imgBallHeatmap: document.getElementById('img-ball-heatmap'),
+    imgKitchenZones: document.getElementById('img-kitchen-zones'),
+    imgBounceMap: document.getElementById('img-bounce-map'),
+    imgPlayerScatter: document.getElementById('img-player-scatter'),
+    dlPlayerHeatmap: document.getElementById('dl-player-heatmap'),
+    dlBallHeatmap: document.getElementById('dl-ball-heatmap'),
+    dlKitchenZones: document.getElementById('dl-kitchen-zones'),
+    dlBounceMap: document.getElementById('dl-bounce-map'),
+    dlPlayerScatter: document.getElementById('dl-player-scatter'),
+    snapshotCardBounceMap: document.getElementById('snapshot-card-bounce-map'),
+    snapshotCardPlayerScatter: document.getElementById('snapshot-card-player-scatter'),
+
+    recentJobsList: document.getElementById('recent-jobs-list'),
+    refreshJobsBtn: document.getElementById('refresh-jobs-btn'),
+
+    lightboxModal: document.getElementById('lightbox-modal'),
+    lightboxTitle: document.getElementById('lightbox-title'),
+    lightboxImg: document.getElementById('lightbox-img'),
+    lightboxDownload: document.getElementById('lightbox-download'),
+    lightboxCloseBtn: document.getElementById('lightbox-close-btn'),
+
+    repinModal: document.getElementById('repin-modal'),
+    repinCalibCanvas: document.getElementById('repin-calib-canvas'),
+    repinCloseBtn: document.getElementById('repin-close-btn'),
+    repinResetBtn: document.getElementById('repin-reset-btn'),
+    repinCancelBtn: document.getElementById('repin-cancel-btn'),
+    repinApplyBtn: document.getElementById('repin-apply-btn')
+  };
+
+  // --- Utilities ---
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+    const mb = bytes / (1024 * 1024);
+    return mb >= 10 ? `${mb.toFixed(1)} MB` : `${mb.toFixed(2)} MB`;
+  }
+
+  function formatDuration(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return '—';
+    const total = Math.round(sec);
+    const mins = Math.floor(total / 60);
+    const rem = total % 60;
+    return `${mins}:${String(rem).padStart(2, '0')}`;
+  }
+
+  function formatTimestampTenths(sec) {
+    if (!Number.isFinite(Number(sec)) || Number(sec) < 0) return '0:00.0';
+    const val = Number(sec);
+    const mins = Math.floor(val / 60);
+    const rem = (val % 60).toFixed(1).padStart(4, '0');
+    return `${mins}:${rem}`;
+  }
+
+  function formatZoneLabel(zone) {
+    const map = {
+      top_backcourt: 'Top Backcourt',
+      bottom_backcourt: 'Bottom Backcourt',
+      top_kitchen: 'Top Kitchen',
+      bottom_kitchen: 'Bottom Kitchen',
+      backcourt: 'Backcourt',
+      kitchen: 'Kitchen',
+      out: 'Out'
+    };
+    const key = String(zone || '').toLowerCase();
+    if (map[key]) return map[key];
+    return key ? key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '';
+  }
+
+  function formatSeconds(sec, decimals = 1) {
+    if (!Number.isFinite(sec)) return '—';
+    return `${Number(sec).toFixed(decimals)}s`;
+  }
+
+  function formatNum(val, decimals = 1) {
+    if (!Number.isFinite(Number(val))) return '—';
+    return Number(val).toFixed(decimals);
+  }
+
+  function formatTimestamp(isoOrMs) {
+    if (!isoOrMs) return '';
+    const d = new Date(isoOrMs);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function getFileExtension(name) {
+    const idx = String(name || '').lastIndexOf('.');
+    return idx >= 0 ? name.slice(idx).toLowerCase() : '';
+  }
+
+  // --- Theme Toggle ---
+  function initTheme() {
+    const currentTheme = localStorage.getItem('theme') || 'light';
+    if (currentTheme === 'light') {
+      document.documentElement.setAttribute('data-theme', 'light');
+      if (el.themeIcon) el.themeIcon.textContent = 'dark_mode';
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+      if (el.themeIcon) el.themeIcon.textContent = 'light_mode';
+    }
+
+    if (el.themeToggle) {
+      el.themeToggle.addEventListener('click', () => {
+        const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+        if (isLight) {
+          document.documentElement.removeAttribute('data-theme');
+          localStorage.setItem('theme', 'dark');
+          if (el.themeIcon) {
+            el.themeIcon.textContent = 'light_mode';
+            el.themeIcon.style.transform = 'rotate(0deg)';
+          }
+        } else {
+          document.documentElement.setAttribute('data-theme', 'light');
+          localStorage.setItem('theme', 'light');
+          if (el.themeIcon) {
+            el.themeIcon.textContent = 'dark_mode';
+            el.themeIcon.style.transform = 'rotate(180deg)';
+          }
+        }
+      });
+    }
+  }
+
+  // --- Alert Banner ---
+  function showAlert(title, message, isWarning = false) {
+    el.alertTitle.textContent = title || 'Error';
+    el.alertMessage.textContent = message || '';
+    el.alertBox.classList.toggle('is-warning', Boolean(isWarning));
+    el.alertIcon.textContent = isWarning ? 'warning' : 'error';
+    el.alertBox.classList.remove('view-hidden');
+  }
+
+  function hideAlert() {
+    el.alertBox.classList.add('view-hidden');
+  }
+
+  // --- Interactive 4-Corner Court Calibration ---
+  function destroyCalibVideo() {
+    if (state.calibVideoEl) {
+      state.calibVideoEl.removeAttribute('src');
+      state.calibVideoEl.load();
+      state.calibVideoEl = null;
+    }
+    if (state.calibVideoUrl) {
+      URL.revokeObjectURL(state.calibVideoUrl);
+      state.calibVideoUrl = null;
+    }
+    state.calibDuration = 0;
+    state.calibFrameCaptured = false;
+  }
+
+  function solveHomography(srcPts, dstPts) {
+    // 8x8 linear system solving canonical [x,y] -> canvas [u,v]
+    const A = [];
+    const b = [];
+    for (let i = 0; i < 4; i++) {
+      const x = srcPts[i][0];
+      const y = srcPts[i][1];
+      const u = dstPts[i][0];
+      const v = dstPts[i][1];
+      A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]);
+      b.push(u);
+      A.push([0, 0, 0, x, y, 1, -v * x, -v * y]);
+      b.push(v);
+    }
+
+    const n = 8;
+    for (let col = 0; col < n; col++) {
+      let maxRow = col;
+      let maxVal = Math.abs(A[col][col]);
+      for (let r = col + 1; r < n; r++) {
+        const val = Math.abs(A[r][col]);
+        if (val > maxVal) {
+          maxVal = val;
+          maxRow = r;
+        }
+      }
+      if (maxVal < 1e-9) return null;
+      if (maxRow !== col) {
+        [A[col], A[maxRow]] = [A[maxRow], A[col]];
+        [b[col], b[maxRow]] = [b[maxRow], b[col]];
+      }
+      const pivot = A[col][col];
+      for (let j = col; j < n; j++) A[col][j] /= pivot;
+      b[col] /= pivot;
+      for (let r = 0; r < n; r++) {
+        if (r === col) continue;
+        const factor = A[r][col];
+        if (factor === 0) continue;
+        for (let j = col; j < n; j++) A[r][j] -= factor * A[col][j];
+        b[r] -= factor * b[col];
+      }
+    }
+
+    return [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], 1];
+  }
+
+  function projectCanonicalPt(H, cx, cy) {
+    const denom = H[6] * cx + H[7] * cy + H[8];
+    if (Math.abs(denom) < 1e-6) return null;
+    return [
+      (H[0] * cx + H[1] * cy + H[2]) / denom,
+      (H[3] * cx + H[4] * cy + H[5]) / denom
+    ];
+  }
+
+  function drawCourtCalibrationCanvas(canvas, imgSource, corners, dragIdx, loadingMsg) {
+    if (!canvas || !canvas.width || !canvas.height) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    if (imgSource) {
+      ctx.drawImage(imgSource, 0, 0, w, h);
+    } else {
+      ctx.fillStyle = '#111822';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      ctx.font = '600 14px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(loadingMsg || 'Loading frame...', w / 2, h / 2);
+    }
+
+    const pxCorners = corners.map(([nx, ny]) => [nx * w, ny * h]);
+    const H = solveHomography(
+      [[0, 0], [400, 0], [400, 880], [0, 880]],
+      pxCorners
+    );
+
+    if (H) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pxCorners[0][0], pxCorners[0][1]);
+      for (let i = 1; i < 4; i++) ctx.lineTo(pxCorners[i][0], pxCorners[i][1]);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(50, 215, 75, 0.10)';
+      ctx.fill();
+      ctx.restore();
+
+      const drawSeg = (x1, y1, x2, y2, color, lineW, dashed = false) => {
+        const p1 = projectCanonicalPt(H, x1, y1);
+        const p2 = projectCanonicalPt(H, x2, y2);
+        if (!p1 || !p2) return;
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lineW;
+        if (dashed) ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.moveTo(p1[0], p1[1]);
+        ctx.lineTo(p2[0], p2[1]);
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      const scaleLine = Math.max(2, Math.round(Math.min(w, h) * 0.0045));
+      drawSeg(0, 0, 400, 0, '#4CE68A', scaleLine);
+      drawSeg(400, 0, 400, 880, '#4CE68A', scaleLine);
+      drawSeg(400, 880, 0, 880, '#4CE68A', scaleLine);
+      drawSeg(0, 880, 0, 0, '#4CE68A', scaleLine);
+      drawSeg(0, 300, 400, 300, '#FFFFFF', scaleLine);
+      drawSeg(0, 580, 400, 580, '#FFFFFF', scaleLine);
+      drawSeg(200, 0, 200, 300, '#FFFFFF', scaleLine);
+      drawSeg(200, 580, 200, 880, '#FFFFFF', scaleLine);
+      drawSeg(0, 440, 400, 440, '#FFD60A', scaleLine + 0.5, true);
+    }
+
+    const labels = ['1 TL', '2 TR', '3 BR', '4 BL'];
+    const handleR = Math.max(10, Math.round(Math.min(w, h) * 0.022));
+    pxCorners.forEach(([px, py], idx) => {
+      const isDragging = dragIdx === idx;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(px, py, handleR + (isDragging ? 5 : 2), 0, Math.PI * 2);
+      ctx.fillStyle = isDragging ? 'rgba(255, 214, 10, 0.45)' : 'rgba(0, 0, 0, 0.55)';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(px, py, handleR, 0, Math.PI * 2);
+      ctx.fillStyle = isDragging ? '#FFD60A' : '#4CE68A';
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.stroke();
+
+      ctx.font = `800 ${Math.max(11, Math.round(handleR * 0.92))}px "Plus Jakarta Sans", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#0D1218';
+      ctx.fillText(String(idx + 1), px, py + 0.5);
+
+      const tag = labels[idx];
+      ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+      const tw = ctx.measureText(tag).width + 10;
+      const tx = Math.max(tw / 2 + 4, Math.min(w - tw / 2 - 4, px));
+      const ty = py < 32 ? py + handleR + 14 : py - handleR - 14;
+      ctx.fillStyle = 'rgba(11, 15, 20, 0.85)';
+      ctx.fillRect(tx - tw / 2, ty - 9, tw, 18);
+      ctx.fillStyle = '#F2F2F7';
+      ctx.fillText(tag, tx, ty + 0.5);
+      ctx.restore();
+    });
+  }
+
+  function bindCornerPinCanvas(canvas, getCorners, setCorner, getDragIdx, setDragIdx, onRedraw) {
+    if (!canvas) return;
+    const toCanvasNorm = (evt) => {
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return [0.5, 0.5];
+      const nx = Math.max(0.01, Math.min(0.99, (evt.clientX - rect.left) / rect.width));
+      const ny = Math.max(0.01, Math.min(0.99, (evt.clientY - rect.top) / rect.height));
+      return [nx, ny];
+    };
+
+    canvas.addEventListener('pointerdown', (evt) => {
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const cx = evt.clientX - rect.left;
+      const cy = evt.clientY - rect.top;
+
+      let bestIdx = -1;
+      let bestDist = 34;
+      getCorners().forEach(([nx, ny], idx) => {
+        const px = nx * rect.width;
+        const py = ny * rect.height;
+        const d = Math.hypot(cx - px, cy - py);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = idx;
+        }
+      });
+
+      if (bestIdx >= 0) {
+        setDragIdx(bestIdx);
+        canvas.classList.add('is-dragging');
+        try { canvas.setPointerCapture(evt.pointerId); } catch (_) {}
+        onRedraw();
+      }
+    });
+
+    canvas.addEventListener('pointermove', (evt) => {
+      const dragIdx = getDragIdx();
+      if (dragIdx < 0) return;
+      setCorner(dragIdx, toCanvasNorm(evt));
+      onRedraw();
+    });
+
+    const endDrag = (evt) => {
+      if (getDragIdx() < 0) return;
+      setDragIdx(-1);
+      canvas.classList.remove('is-dragging');
+      try { canvas.releasePointerCapture(evt.pointerId); } catch (_) {}
+      onRedraw();
+    };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+  }
+
+  function drawCalibrationOverlay() {
+    const vidReady = state.calibVideoEl && state.calibFrameCaptured && state.calibVideoEl.readyState >= 2;
+    drawCourtCalibrationCanvas(
+      el.courtCalibCanvas,
+      vidReady ? state.calibVideoEl : null,
+      state.courtCorners,
+      state.calibDragIdx,
+      'Loading video frame...'
+    );
+  }
+
+  function drawRepinOverlay() {
+    drawCourtCalibrationCanvas(
+      el.repinCalibCanvas,
+      state.repinImageLoaded ? state.repinImageEl : null,
+      state.repinCorners,
+      state.repinDragIdx,
+      'Loading court snapshot...'
+    );
+  }
+
+  function seekCalibrationFrame(pctValue) {
+    const v = state.calibVideoEl;
+    if (!v || !state.calibDuration) return;
+    const ratio = Math.max(0, Math.min(0.9, Number(pctValue) / 100));
+    const target = state.calibDuration * ratio;
+    if (el.calibFrameTime) el.calibFrameTime.textContent = formatDuration(target);
+    if (Math.abs((v.currentTime || 0) - target) < 0.01 && v.readyState >= 2) {
+      state.calibFrameCaptured = true;
+      drawCalibrationOverlay();
+      return;
+    }
+    try {
+      v.currentTime = target;
+    } catch (_) {}
+  }
+
+  function initCalibrationVideo(file, meta) {
+    destroyCalibVideo();
+    if (!el.courtCalibCard) return;
+
+    if (!meta.readable) {
+      el.courtCalibCard.classList.add('view-hidden');
+      setCalibrationMode('auto');
+      return;
+    }
+
+    el.courtCalibCard.classList.remove('view-hidden');
+    const isPortraitOrAngled = meta.width && meta.height && (meta.height >= meta.width || (meta.width / meta.height) < 1.25);
+    if (el.calibPortraitBadge) {
+      el.calibPortraitBadge.classList.toggle('view-hidden', !isPortraitOrAngled);
+    }
+    setCalibrationMode(isPortraitOrAngled ? 'manual' : 'auto');
+
+    const objUrl = URL.createObjectURL(file);
+    state.calibVideoUrl = objUrl;
+    const vid = document.createElement('video');
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.preload = 'auto';
+    state.calibVideoEl = vid;
+
+    vid.addEventListener('loadeddata', () => {
+      if (state.calibVideoEl !== vid) return;
+      state.calibDuration = Number.isFinite(vid.duration) ? vid.duration : 0;
+      const vw = vid.videoWidth || meta.width || 640;
+      const vh = vid.videoHeight || meta.height || 360;
+      const maxDim = 960;
+      const scale = Math.min(1, maxDim / Math.max(vw, vh));
+      el.courtCalibCanvas.width = Math.max(2, Math.round(vw * scale));
+      el.courtCalibCanvas.height = Math.max(2, Math.round(vh * scale));
+      const defaultPct = state.calibDuration > 1 ? Math.min(10, Math.round((0.8 / state.calibDuration) * 100)) : 0;
+      if (el.calibFrameSlider) el.calibFrameSlider.value = String(defaultPct);
+      seekCalibrationFrame(defaultPct);
+    }, { once: true });
+
+    vid.addEventListener('seeked', () => {
+      if (state.calibVideoEl !== vid) return;
+      state.calibFrameCaptured = true;
+      drawCalibrationOverlay();
+    });
+
+    vid.src = objUrl;
+  }
+
+  function setCalibrationMode(mode) {
+    state.courtCalibration = mode === 'manual' ? 'manual' : 'auto';
+    const isManual = state.courtCalibration === 'manual';
+    if (el.calibModeAuto) {
+      el.calibModeAuto.classList.toggle('active', !isManual);
+      el.calibModeAuto.setAttribute('aria-pressed', !isManual ? 'true' : 'false');
+    }
+    if (el.calibModeManual) {
+      el.calibModeManual.classList.toggle('active', isManual);
+      el.calibModeManual.setAttribute('aria-pressed', isManual ? 'true' : 'false');
+    }
+    if (el.calibManualWorkspace) {
+      el.calibManualWorkspace.classList.toggle('view-hidden', !isManual);
+    }
+    if (isManual) {
+      drawCalibrationOverlay();
+    }
+  }
+
+  function initCalibrationControls() {
+    if (!el.courtCalibCanvas) return;
+
+    if (el.calibModeAuto) {
+      el.calibModeAuto.addEventListener('click', () => setCalibrationMode('auto'));
+    }
+    if (el.calibModeManual) {
+      el.calibModeManual.addEventListener('click', () => setCalibrationMode('manual'));
+    }
+    if (el.calibResetBtn) {
+      el.calibResetBtn.addEventListener('click', () => {
+        state.courtCorners = DEFAULT_COURT_CORNERS.map((pt) => [...pt]);
+        drawCalibrationOverlay();
+      });
+    }
+    if (el.calibFrameSlider) {
+      el.calibFrameSlider.addEventListener('input', (e) => {
+        seekCalibrationFrame(e.target.value);
+      });
+    }
+
+    bindCornerPinCanvas(
+      el.courtCalibCanvas,
+      () => state.courtCorners,
+      (idx, pt) => { state.courtCorners[idx] = pt; },
+      () => state.calibDragIdx,
+      (idx) => { state.calibDragIdx = idx; },
+      drawCalibrationOverlay
+    );
+
+    bindCornerPinCanvas(
+      el.repinCalibCanvas,
+      () => state.repinCorners,
+      (idx, pt) => { state.repinCorners[idx] = pt; },
+      () => state.repinDragIdx,
+      (idx) => { state.repinDragIdx = idx; },
+      drawRepinOverlay
+    );
+  }
+
+  function openRepinModal() {
+    const job = state.selectedResultJob;
+    if (!job || !job.canRecalibrate || !el.repinModal || !el.repinCalibCanvas) return;
+
+    state.repinCorners = Array.isArray(job.courtCorners) && job.courtCorners.length === 4
+      ? job.courtCorners.map((pt) => [Number(pt[0]), Number(pt[1])])
+      : DEFAULT_COURT_CORNERS.map((pt) => [...pt]);
+    state.repinImageLoaded = false;
+    state.repinDragIdx = -1;
+    el.repinCalibCanvas.width = 640;
+    el.repinCalibCanvas.height = 360;
+    drawRepinOverlay();
+
+    el.repinModal.classList.remove('view-hidden');
+    document.body.style.overflow = 'hidden';
+
+    const refUrl = job.urls && job.urls.referenceFrame;
+    if (refUrl) {
+      const img = new Image();
+      state.repinImageEl = img;
+      img.onload = () => {
+        if (state.repinImageEl !== img) return;
+        const iw = img.naturalWidth || 640;
+        const ih = img.naturalHeight || 360;
+        el.repinCalibCanvas.width = iw;
+        el.repinCalibCanvas.height = ih;
+        state.repinImageLoaded = true;
+        drawRepinOverlay();
+      };
+      img.src = `${refUrl}${refUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
+    }
+  }
+
+  function closeRepinModal() {
+    if (!el.repinModal) return;
+    el.repinModal.classList.add('view-hidden');
+    document.body.style.overflow = '';
+    state.repinDragIdx = -1;
+  }
+
+  async function applyRepinCalibration() {
+    const job = state.selectedResultJob;
+    if (!job || state.repinBusy) return;
+    state.repinBusy = true;
+    const origHtml = el.repinApplyBtn.innerHTML;
+    el.repinApplyBtn.disabled = true;
+    el.repinApplyBtn.innerHTML = '<span class="material-symbols-outlined">sync</span><span>Recalculating...</span>';
+
+    try {
+      const res = await fetch(`/api/analytics/jobs/${encodeURIComponent(job.id)}/recalibrate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ courtCorners: state.repinCorners })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.job) {
+        throw new Error(data.error || `Recalibration failed (HTTP ${res.status})`);
+      }
+      closeRepinModal();
+      renderResults(data.job);
+      fetchRecentJobs(false);
+    } catch (err) {
+      showAlert('Recalibration Failed', err.message || 'Unable to recalculate court geometry.');
+    } finally {
+      state.repinBusy = false;
+      el.repinApplyBtn.disabled = false;
+      el.repinApplyBtn.innerHTML = origHtml;
+    }
+  }
+
+  // --- File Selection & Client-Side Metadata Probe ---
+  function clearSelectedFile() {
+    state.selectedFile = null;
+    state.selectedMeta = null;
+    state.selectedDurationSec = 0;
+    state.fileValid = false;
+    destroyCalibVideo();
+    if (window.AnalyticsDupr) window.AnalyticsDupr.destroyTaggingVideo();
+    if (el.courtCalibCard) el.courtCalibCard.classList.add('view-hidden');
+    if (el.duprTagCard) el.duprTagCard.classList.add('view-hidden');
+    el.fileInput.value = '';
+    el.filePreviewCard.classList.add('view-hidden');
+    el.filePreviewCard.classList.remove('is-invalid', 'is-warning');
+    el.analyzeBtn.disabled = true;
+  }
+
+  function readVideoMetadata(file) {
+    return new Promise((resolve) => {
+      const video = document.createElement('video');
+      video.preload = 'metadata';
+      video.muted = true;
+      const objectUrl = URL.createObjectURL(file);
+      let settled = false;
+
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        URL.revokeObjectURL(objectUrl);
+        video.removeAttribute('src');
+        video.load();
+        resolve(result);
+      };
+
+      const timeoutId = setTimeout(() => {
+        finish({ readable: false, duration: null, width: null, height: null });
+      }, 6000);
+
+      video.onloadedmetadata = () => {
+        clearTimeout(timeoutId);
+        finish({
+          readable: true,
+          duration: Number.isFinite(video.duration) ? video.duration : null,
+          width: video.videoWidth || null,
+          height: video.videoHeight || null
+        });
+      };
+
+      video.onerror = () => {
+        clearTimeout(timeoutId);
+        finish({ readable: false, duration: null, width: null, height: null });
+      };
+
+      video.src = objectUrl;
+    });
+  }
+
+  async function handleFileSelected(file) {
+    if (!file) return;
+    hideAlert();
+
+    const ext = getFileExtension(file.name);
+    state.selectedFile = file;
+    state.fileValid = false;
+
+    el.filePreviewCard.classList.remove('view-hidden', 'is-invalid', 'is-warning');
+    el.previewFilename.textContent = file.name;
+    el.previewSize.textContent = formatBytes(file.size);
+    el.previewResolution.textContent = 'Reading...';
+    el.previewDuration.textContent = 'Reading...';
+    el.previewValidationMsg.textContent = 'Inspecting video metadata...';
+    el.analyzeBtn.disabled = true;
+
+    if (!ALLOWED_EXTENSIONS.has(ext)) {
+      el.filePreviewCard.classList.add('is-invalid');
+      el.previewResolution.textContent = '—';
+      el.previewDuration.textContent = '—';
+      el.previewValidationMsg.textContent = 'Unsupported format. Please select an MP4, MOV, or WebM video.';
+      return;
+    }
+
+    if (file.size <= 0) {
+      el.filePreviewCard.classList.add('is-invalid');
+      el.previewResolution.textContent = '—';
+      el.previewDuration.textContent = '—';
+      el.previewValidationMsg.textContent = 'Selected file is empty.';
+      return;
+    }
+
+    if (file.size > MAX_FILE_BYTES) {
+      el.filePreviewCard.classList.add('is-invalid');
+      el.previewResolution.textContent = '—';
+      el.previewDuration.textContent = '—';
+      el.previewValidationMsg.textContent = `File exceeds 200 MB limit (${formatBytes(file.size)}). Please trim or compress it first.`;
+      return;
+    }
+
+    const meta = await readVideoMetadata(file);
+    if (state.selectedFile !== file) return;
+    state.selectedMeta = meta;
+    state.selectedDurationSec = meta.duration || 0;
+
+    if (meta.readable) {
+      el.previewResolution.textContent = meta.width && meta.height ? `${meta.width} × ${meta.height}` : 'Unknown';
+      el.previewDuration.textContent = meta.duration !== null ? formatDuration(meta.duration) : 'Unknown';
+
+      if (meta.duration !== null && meta.duration > MAX_DURATION_SEC) {
+        el.filePreviewCard.classList.add('is-invalid');
+        el.previewValidationMsg.textContent = `Duration (${formatDuration(meta.duration)}) exceeds the 5-minute maximum limit.`;
+        state.fileValid = false;
+        el.analyzeBtn.disabled = true;
+        return;
+      }
+
+      el.previewValidationMsg.textContent = state.analysisMode === 'dupr_only' ? 'Ready for AI DUPR rating' : 'Ready for analysis';
+      state.fileValid = true;
+      el.analyzeBtn.disabled = Boolean(state.activeJobId || state.activeXhr);
+      initCalibrationVideo(file, meta);
+      if (state.analysisMode !== 'full' && el.courtCalibCard) {
+        el.courtCalibCard.classList.add('view-hidden');
+      }
+      if (window.AnalyticsDupr) {
+        window.AnalyticsDupr.initTaggingVideo(file, meta, state.analysisMode === 'dupr_only');
+      }
+    } else {
+      el.filePreviewCard.classList.add('is-warning');
+      el.previewResolution.textContent = 'Auto';
+      el.previewDuration.textContent = 'Auto';
+      el.previewValidationMsg.textContent = 'Browser could not preview codec metadata; server will validate duration (≤ 5 min).';
+      state.fileValid = true;
+      el.analyzeBtn.disabled = Boolean(state.activeJobId || state.activeXhr);
+      initCalibrationVideo(file, meta);
+      if (state.analysisMode !== 'full' && el.courtCalibCard) {
+        el.courtCalibCard.classList.add('view-hidden');
+      }
+      if (window.AnalyticsDupr) {
+        window.AnalyticsDupr.initTaggingVideo(file, meta, state.analysisMode === 'dupr_only');
+      }
+    }
+  }
+
+  function setAnalysisMode(mode) {
+    state.analysisMode = mode === 'dupr_only' ? 'dupr_only' : 'full';
+    const isDuprOnly = state.analysisMode === 'dupr_only';
+
+    if (el.analysisModeSelector) {
+      el.analysisModeSelector.querySelectorAll('.mode-card').forEach((btn) => {
+        const isCurrent = btn.dataset.mode === state.analysisMode;
+        btn.classList.toggle('active', isCurrent);
+        btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+      });
+    }
+
+    document.querySelectorAll('.full-analytics-only').forEach((node) => {
+      if (node.id === 'court-calibration-card') {
+        const hasCalib = !isDuprOnly && state.selectedFile && state.fileValid && state.selectedMeta && state.selectedMeta.readable;
+        node.classList.toggle('view-hidden', !hasCalib);
+      } else {
+        node.classList.toggle('view-hidden', isDuprOnly);
+      }
+    });
+
+    if (el.duprConfigPanel) {
+      el.duprConfigPanel.classList.toggle('view-hidden', !isDuprOnly);
+    }
+
+    if (el.duprTagCard) {
+      const showTag = isDuprOnly && state.selectedFile && state.fileValid && state.selectedMeta && state.selectedMeta.readable;
+      el.duprTagCard.classList.toggle('view-hidden', !showTag);
+    }
+
+    if (el.analyzeBtnLabel) {
+      el.analyzeBtnLabel.textContent = isDuprOnly ? 'Run AI DUPR Rating Only' : 'Analyze Pickleball Video';
+    }
+    if (state.fileValid && el.previewValidationMsg && !el.filePreviewCard.classList.contains('is-warning')) {
+      el.previewValidationMsg.textContent = isDuprOnly ? 'Ready for AI DUPR rating' : 'Ready for analysis';
+    }
+  }
+
+  // --- Preset & Filter Helpers ---
+  function getSelectedFilters() {
+    const checkboxes = document.querySelectorAll('#upload-config-section input[data-filter]');
+    const active = [];
+    checkboxes.forEach((cb) => {
+      if (cb.checked) active.push(cb.dataset.filter);
+    });
+    return active;
+  }
+
+  function initConfigControls() {
+    if (el.analysisModeSelector) {
+      el.analysisModeSelector.addEventListener('click', (e) => {
+        const card = e.target.closest('.mode-card');
+        if (!card || !card.dataset.mode) return;
+        setAnalysisMode(card.dataset.mode);
+      });
+    }
+
+    if (el.duprScopeSelector) {
+      el.duprScopeSelector.addEventListener('click', (e) => {
+        const card = e.target.closest('.dupr-scope-card');
+        if (!card || !card.dataset.duprScope) return;
+        state.duprScope = card.dataset.duprScope === 'all_four' ? 'all_four' : 'single_player';
+        el.duprScopeSelector.querySelectorAll('.dupr-scope-card').forEach((btn) => {
+          const isCurrent = btn === card;
+          btn.classList.toggle('active', isCurrent);
+          btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+        });
+        if (window.AnalyticsDupr) window.AnalyticsDupr.setTagScope(state.duprScope);
+      });
+    }
+
+    if (el.duprTierSelector) {
+      el.duprTierSelector.addEventListener('click', (e) => {
+        const card = e.target.closest('.dupr-tier-card');
+        if (!card || !card.dataset.duprTier) return;
+        state.duprTier = card.dataset.duprTier === 'pro_precision' ? 'pro_precision' : 'standard_flash';
+        el.duprTierSelector.querySelectorAll('.dupr-tier-card').forEach((btn) => {
+          const isCurrent = btn === card;
+          btn.classList.toggle('active', isCurrent);
+          btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+        });
+      });
+    }
+
+    el.presetSelector.addEventListener('click', (e) => {
+      const card = e.target.closest('.preset-card');
+      if (!card) return;
+      const preset = card.dataset.preset;
+      if (!preset) return;
+      state.preset = preset;
+      el.presetSelector.querySelectorAll('.preset-card').forEach((btn) => {
+        const isCurrent = btn === card;
+        btn.classList.toggle('active', isCurrent);
+        btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+      });
+    });
+
+    el.browseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      el.fileInput.click();
+    });
+
+    el.dropZone.addEventListener('click', () => {
+      el.fileInput.click();
+    });
+
+    el.dropZone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        el.fileInput.click();
+      }
+    });
+
+    el.fileInput.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) handleFileSelected(file);
+    });
+
+    ['dragenter', 'dragover'].forEach((evt) => {
+      el.dropZone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        el.dropZone.classList.add('drag-over');
+      });
+    });
+
+    ['dragleave', 'drop'].forEach((evt) => {
+      el.dropZone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        el.dropZone.classList.remove('drag-over');
+      });
+    });
+
+    el.dropZone.addEventListener('drop', (e) => {
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) handleFileSelected(file);
+    });
+
+    el.clearFileBtn.addEventListener('click', clearSelectedFile);
+    el.alertClose.addEventListener('click', hideAlert);
+    el.analyzeBtn.addEventListener('click', startUploadAndAnalyze);
+  }
+
+  // --- Progress & Stepper UI ---
+  const STEP_ORDER = ['uploading', 'queued', 'analyzing', 'transcoding', 'completed'];
+
+  function updateStepper(activeStep, job = null) {
+    const activeIdx = STEP_ORDER.indexOf(activeStep);
+    const steps = el.stageStepper.querySelectorAll('.stage-step');
+    steps.forEach((stepEl) => {
+      const stepName = stepEl.dataset.step;
+      const idx = STEP_ORDER.indexOf(stepName);
+      stepEl.classList.remove('active', 'done');
+      if (activeStep === 'completed' || idx < activeIdx) {
+        stepEl.classList.add('done');
+      } else if (idx === activeIdx) {
+        stepEl.classList.add('active');
+      }
+    });
+
+    if (job && job.queuePosition && job.status === 'queued') {
+      el.stepQueuedLabel.textContent = `Queued (#${job.queuePosition})`;
+    } else {
+      el.stepQueuedLabel.textContent = 'Queued';
+    }
+
+    if (job && job.stage === 'rendering') {
+      el.stepAnalyzingLabel.textContent = 'Rendering Overlays...';
+    } else if (job && job.totalFrames > 0 && (job.stage === 'analyzing' || job.status === 'processing')) {
+      const cur = job.processedFrames || 0;
+      el.stepAnalyzingLabel.textContent = `Analyzing (${cur}/${job.totalFrames})`;
+    } else {
+      el.stepAnalyzingLabel.textContent = 'Analyzing';
+    }
+  }
+
+  function showProgressPanel(filename, preset) {
+    el.progressFilename.textContent = filename || 'Video Upload';
+    el.progressPresetPill.textContent = preset || 'balanced';
+    el.progressSection.classList.remove('view-hidden');
+    el.analyzeBtn.disabled = true;
+  }
+
+  function hideProgressPanel() {
+    el.progressSection.classList.add('view-hidden');
+    el.analyzeBtn.disabled = !(state.selectedFile && state.fileValid);
+  }
+
+  function resetStepperLabels() {
+    const labels = {
+      uploading: 'Uploading',
+      queued: 'Queued',
+      analyzing: 'Analyzing',
+      transcoding: 'Encoding H.264',
+      completed: 'Ready'
+    };
+    el.stageStepper.querySelectorAll('.stage-step').forEach((stepEl) => {
+      const name = stepEl.dataset.step;
+      const lbl = stepEl.querySelector('.stage-label');
+      if (lbl && labels[name]) lbl.textContent = labels[name];
+    });
+  }
+
+  function applyDuprStepperLabels() {
+    const labels = {
+      uploading: 'Uploading',
+      queued: 'Gemini Upload',
+      analyzing: 'Pass 1 · Rallies',
+      transcoding: 'Pass 2 · DUPR',
+      completed: 'Ready'
+    };
+    el.stageStepper.querySelectorAll('.stage-step').forEach((stepEl) => {
+      const name = stepEl.dataset.step;
+      const lbl = stepEl.querySelector('.stage-label');
+      if (lbl && labels[name]) lbl.textContent = labels[name];
+    });
+  }
+
+  function renderJobProgress(job) {
+    const isDuprOnly = job.analysisMode === 'dupr_only' || String(job.stage || '').startsWith('dupr_');
+    showProgressPanel(job.filename, isDuprOnly ? 'AI DUPR' : job.preset);
+
+    el.progressStatusBadge.className = 'status-badge';
+    let pct = Number.isFinite(job.percent) ? Math.max(0, Math.min(100, job.percent)) : 0;
+
+    if (isDuprOnly) {
+      applyDuprStepperLabels();
+      const dStatus = job.duprStatus || 'ingesting';
+      if (job.status === 'completed' || dStatus === 'completed') {
+        el.progressStatusBadge.classList.add('status-completed');
+        el.progressStatusBadge.textContent = 'Ready';
+        updateStepper('completed', job);
+        el.progressBarFill.style.width = '100%';
+        el.progressStageDetail.textContent = 'AI DUPR rating complete! Results loaded below.';
+        el.progressEtaText.textContent = '100%';
+      } else {
+        el.progressStatusBadge.classList.add('status-processing');
+        pct = Math.max(8, Math.min(98, Number(job.duprProgressPct) || pct || 10));
+        if (dStatus === 'ingesting') {
+          el.progressStatusBadge.textContent = 'Gemini Upload';
+          updateStepper('queued', job);
+        } else if (dStatus === 'segmenting') {
+          el.progressStatusBadge.textContent = 'Pass 1 · Rallies';
+          updateStepper('analyzing', job);
+        } else {
+          el.progressStatusBadge.textContent = 'Pass 2/3 · DUPR';
+          updateStepper('transcoding', job);
+        }
+        el.progressBarFill.style.width = `${pct.toFixed(0)}%`;
+        el.progressStageDetail.textContent = job.duprStageLabel || 'Evaluating doubles rallies with Gemini 3...';
+        el.progressEtaText.textContent = `${pct.toFixed(0)}%`;
+      }
+      return;
+    }
+
+    resetStepperLabels();
+    if (job.status === 'queued') {
+      el.progressStatusBadge.classList.add('status-queued');
+      el.progressStatusBadge.textContent = `Queued #${job.queuePosition || 1}`;
+      updateStepper('queued', job);
+      el.progressBarFill.style.width = '5%';
+      el.progressStageDetail.textContent = `Waiting in queue (position #${job.queuePosition || 1})...`;
+      el.progressEtaText.textContent = 'Queued';
+    } else if (job.status === 'processing') {
+      el.progressStatusBadge.classList.add('status-processing');
+      if (job.stage === 'transcoding') {
+        el.progressStatusBadge.textContent = 'Encoding H.264';
+        updateStepper('transcoding', job);
+        pct = Math.max(92, pct);
+        el.progressBarFill.style.width = `${pct.toFixed(1)}%`;
+        el.progressStageDetail.textContent = 'Transcoding composite overlay to H.264 MP4...';
+        el.progressEtaText.textContent = job.etaSec ? `${pct.toFixed(0)}% · ETA ~${Math.ceil(job.etaSec)}s` : `${pct.toFixed(0)}%`;
+      } else if (job.stage === 'rendering') {
+        el.progressStatusBadge.textContent = 'Rendering Overlays';
+        updateStepper('analyzing', job);
+        el.progressBarFill.style.width = `${pct.toFixed(1)}%`;
+        el.progressStageDetail.textContent = job.totalFrames > 0
+          ? `Rendering bounce & player overlays (${job.processedFrames || 0}/${job.totalFrames} frames)...`
+          : 'Rendering bounce & player trail overlays...';
+        el.progressEtaText.textContent = job.etaSec && job.etaSec > 0
+          ? `${pct.toFixed(0)}% · ETA ~${formatDuration(job.etaSec)}`
+          : `${pct.toFixed(0)}%`;
+      } else {
+        el.progressStatusBadge.textContent = 'Analyzing';
+        updateStepper('analyzing', job);
+        el.progressBarFill.style.width = `${pct.toFixed(1)}%`;
+        const frameInfo = job.totalFrames > 0
+          ? `Analyzing frame ${job.processedFrames || 0} of ${job.totalFrames}...`
+          : 'Initializing ONNX court, player & ball models...';
+        el.progressStageDetail.textContent = frameInfo;
+        el.progressEtaText.textContent = job.etaSec && job.etaSec > 0
+          ? `${pct.toFixed(0)}% · ETA ~${formatDuration(job.etaSec)}`
+          : `${pct.toFixed(0)}%`;
+      }
+    } else if (job.status === 'completed') {
+      el.progressStatusBadge.classList.add('status-completed');
+      el.progressStatusBadge.textContent = 'Ready';
+      updateStepper('completed', job);
+      el.progressBarFill.style.width = '100%';
+      el.progressStageDetail.textContent = 'Analysis complete! Results loaded below.';
+      el.progressEtaText.textContent = '100%';
+    }
+  }
+
+  // --- Upload & Job Submission ---
+  function getFriendlyHttpError(status, serverMsg) {
+    if (status === 413) return serverMsg || 'Video exceeds the 200 MB maximum file size.';
+    if (status === 429) return serverMsg || 'Upload rate limit reached (10 uploads per 15 minutes). Please wait a few minutes.';
+    if (status === 503) return serverMsg || 'Analysis queue is currently full (max 5 queued jobs). Please try again shortly.';
+    if (status === 400) return serverMsg || 'Invalid video file or request parameters.';
+    return serverMsg || `Request failed with status ${status}.`;
+  }
+
+  function startUploadAndAnalyze() {
+    if (!state.selectedFile || !state.fileValid) return;
+    if (state.activeXhr || state.activeJobId) return;
+
+    hideAlert();
+    const file = state.selectedFile;
+    const isDuprOnly = state.analysisMode === 'dupr_only';
+    const filters = getSelectedFilters();
+    const filtersParam = filters.length > 0 ? filters.join(',') : 'none';
+    let url = isDuprOnly
+      ? `/api/analytics/jobs?filename=${encodeURIComponent(file.name)}&analysisMode=dupr_only&deferStart=1`
+      : `/api/analytics/jobs?filename=${encodeURIComponent(file.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
+    if (!isDuprOnly && state.courtCalibration === 'manual' && Array.isArray(state.courtCorners) && state.courtCorners.length === 4) {
+      url += `&courtCorners=${encodeURIComponent(JSON.stringify(state.courtCorners))}`;
+    }
+
+    showProgressPanel(file.name, isDuprOnly ? 'AI DUPR' : state.preset);
+    if (isDuprOnly) applyDuprStepperLabels();
+    else resetStepperLabels();
+    el.progressStatusBadge.className = 'status-badge status-uploading';
+    el.progressStatusBadge.textContent = 'Uploading';
+    updateStepper('uploading');
+    el.progressBarFill.style.width = '0%';
+    el.progressStageDetail.textContent = `Uploading 0 MB of ${formatBytes(file.size)}...`;
+    el.progressEtaText.textContent = '0%';
+
+    const xhr = new XMLHttpRequest();
+    state.activeXhr = xhr;
+
+    xhr.open('POST', url, true);
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+    xhr.upload.onprogress = (evt) => {
+      if (!evt.lengthComputable) return;
+      const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
+      el.progressBarFill.style.width = `${pct}%`;
+      el.progressStageDetail.textContent = `Uploading ${formatBytes(evt.loaded)} of ${formatBytes(evt.total)}...`;
+      el.progressEtaText.textContent = `${pct}%`;
+    };
+
+    xhr.onload = async () => {
+      state.activeXhr = null;
+      let payload = null;
+      try {
+        payload = JSON.parse(xhr.responseText || '{}');
+      } catch (_) {
+        payload = null;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300 && payload && payload.job) {
+        if (isDuprOnly) {
+          try {
+            const playerAnchors = window.AnalyticsDupr ? window.AnalyticsDupr.captureAnchors() : [];
+            const rateRes = await fetch(`/api/analytics/jobs/${encodeURIComponent(payload.job.id)}/dupr-rate`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                mode: state.duprScope,
+                qualityTier: state.duprTier,
+                durationSec: state.selectedDurationSec || 0,
+                playerAnchors
+              })
+            });
+            const ratePayload = await rateRes.json().catch(() => ({}));
+            if (!rateRes.ok || !ratePayload.job) {
+              throw new Error(ratePayload.error || `AI DUPR start failed (HTTP ${rateRes.status})`);
+            }
+            state.activeJobId = ratePayload.job.id;
+            renderJobProgress(ratePayload.job);
+            startPolling(ratePayload.job.id);
+            fetchRecentJobs();
+          } catch (err) {
+            showAlert('AI DUPR Failed to Start', err.message || 'Could not start AI DUPR rating.');
+            hideProgressPanel();
+            fetchRecentJobs();
+          }
+          return;
+        }
+
+        state.activeJobId = payload.job.id;
+        renderJobProgress(payload.job);
+        startPolling(payload.job.id);
+        fetchRecentJobs();
+      } else {
+        const msg = getFriendlyHttpError(xhr.status, payload && payload.error);
+        showAlert('Upload Rejected', msg, xhr.status === 429 || xhr.status === 503);
+        hideProgressPanel();
+      }
+    };
+
+    xhr.onerror = () => {
+      state.activeXhr = null;
+      showAlert('Network Error', 'Upload failed due to a network interruption. Please check your connection and try again.');
+      hideProgressPanel();
+    };
+
+    xhr.onabort = () => {
+      state.activeXhr = null;
+      hideProgressPanel();
+    };
+
+    xhr.send(file);
+  }
+
+  // --- Polling & Cancellation ---
+  function stopPolling() {
+    if (state.pollTimer) {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  function startPolling(jobId) {
+    stopPolling();
+
+    const pollOnce = async () => {
+      if (state.activeJobId !== jobId) return;
+      try {
+        const res = await fetch(`/api/analytics/jobs/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
+        if (res.status === 404) {
+          stopPolling();
+          state.activeJobId = null;
+          hideProgressPanel();
+          fetchRecentJobs();
+          return;
+        }
+        if (!res.ok) {
+          throw new Error(`Status ${res.status}`);
+        }
+        const data = await res.json();
+        const job = data && data.job;
+        if (!job) throw new Error('Missing job payload');
+
+        if (job.status === 'completed') {
+          stopPolling();
+          state.activeJobId = null;
+          renderJobProgress(job);
+          renderResults(job);
+          fetchRecentJobs();
+          el.analyzeBtn.disabled = !(state.selectedFile && state.fileValid);
+          return;
+        }
+
+        if (job.status === 'failed') {
+          stopPolling();
+          state.activeJobId = null;
+          hideProgressPanel();
+          showAlert('Analysis Failed', job.error || 'Video analysis failed during processing.');
+          fetchRecentJobs();
+          return;
+        }
+
+        renderJobProgress(job);
+        state.pollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
+      } catch (err) {
+        console.warn('Polling error:', err);
+        state.pollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS * 2);
+      }
+    };
+
+    pollOnce();
+  }
+
+  async function cancelActiveJob() {
+    if (state.activeXhr) {
+      state.activeXhr.abort();
+      state.activeXhr = null;
+      return;
+    }
+
+    const jobId = state.activeJobId;
+    if (!jobId) {
+      hideProgressPanel();
+      return;
+    }
+
+    el.cancelJobBtn.disabled = true;
+    try {
+      await fetch(`/api/analytics/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+    } catch (err) {
+      console.warn('Failed to cancel job:', err);
+    } finally {
+      el.cancelJobBtn.disabled = false;
+      stopPolling();
+      state.activeJobId = null;
+      hideProgressPanel();
+      fetchRecentJobs();
+    }
+  }
+
+  // --- Results Studio Rendering ---
+  function seekVideoTo(seconds, activeChip) {
+    if (!el.resultVideo) return;
+    const target = Math.max(0, Number(seconds) || 0);
+    document.querySelectorAll('#timeline-moments-card .moment-chip.is-active').forEach((btn) => {
+      btn.classList.remove('is-active');
+    });
+    if (activeChip) activeChip.classList.add('is-active');
+
+    const doSeekAndPlay = () => {
+      try {
+        el.resultVideo.currentTime = target;
+      } catch (_) {}
+      const playPromise = el.resultVideo.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {});
+      }
+    };
+
+    if (el.resultVideo.readyState >= 1) {
+      doSeekAndPlay();
+    } else {
+      el.resultVideo.addEventListener('loadedmetadata', doSeekAndPlay, { once: true });
+      el.resultVideo.load();
+    }
+  }
+
+  function renderTimelineMoments(rallies, bounces) {
+    const hasRallyEvents = Array.isArray(rallies && rallies.events);
+    const hasBounceEvents = Array.isArray(bounces && bounces.events);
+
+    if (!hasRallyEvents && !hasBounceEvents) {
+      el.timelineMomentsCard.classList.add('view-hidden');
+      el.rallyChipsRow.innerHTML = '';
+      el.bounceChipsRow.innerHTML = '';
+      return;
+    }
+
+    el.timelineMomentsCard.classList.remove('view-hidden');
+    const rallyEvents = hasRallyEvents ? rallies.events : [];
+    const bounceEvents = hasBounceEvents ? bounces.events : [];
+    el.timelineSummaryPill.textContent = `${rallyEvents.length} rallies · ${bounceEvents.length} bounces`;
+
+    el.rallyChipsRow.innerHTML = '';
+    if (rallyEvents.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'moment-empty-hint';
+      empty.textContent = 'No rally segments detected in this clip.';
+      el.rallyChipsRow.appendChild(empty);
+    } else {
+      const frag = document.createDocumentFragment();
+      rallyEvents.forEach((ev, idx) => {
+        const rallyNum = ev.index ?? (idx + 1);
+        const startSec = Number(ev.start_sec) || 0;
+        const durSec = Number(ev.duration_sec);
+        const durText = Number.isFinite(durSec) ? ` (${durSec.toFixed(1)}s)` : '';
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'moment-chip rally-chip';
+
+        const icon = document.createElement('span');
+        icon.className = 'material-symbols-outlined moment-chip-play';
+        icon.textContent = 'play_arrow';
+
+        const txt = document.createElement('span');
+        txt.textContent = `Rally #${rallyNum} · ${formatTimestampTenths(startSec)}${durText}`;
+
+        btn.appendChild(icon);
+        btn.appendChild(txt);
+        btn.addEventListener('click', () => seekVideoTo(startSec, btn));
+        frag.appendChild(btn);
+      });
+      el.rallyChipsRow.appendChild(frag);
+    }
+
+    el.bounceChipsRow.innerHTML = '';
+    if (bounceEvents.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'moment-empty-hint';
+      empty.textContent = 'No bounce events detected in this clip.';
+      el.bounceChipsRow.appendChild(empty);
+    } else {
+      const frag = document.createDocumentFragment();
+      bounceEvents.forEach((ev, idx) => {
+        const bounceNum = ev.index ?? (idx + 1);
+        const timeSec = Number(ev.time_sec) || 0;
+        const isIn = ev.in_bounds !== false;
+        const zoneLabel = formatZoneLabel(ev.zone);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `moment-chip bounce-chip ${isIn ? 'is-in' : 'is-out'}`;
+
+        const metaTxt = document.createElement('span');
+        metaTxt.textContent = `#${bounceNum} · ${formatTimestampTenths(timeSec)}`;
+
+        const badge = document.createElement('span');
+        badge.className = 'bounce-badge';
+        badge.textContent = isIn ? 'IN' : 'OUT';
+
+        btn.appendChild(metaTxt);
+        btn.appendChild(badge);
+
+        if (zoneLabel && (isIn || zoneLabel !== 'Out')) {
+          const zoneTxt = document.createElement('span');
+          zoneTxt.textContent = `· ${zoneLabel}`;
+          btn.appendChild(zoneTxt);
+        }
+
+        btn.addEventListener('click', () => seekVideoTo(Math.max(0, timeSec - 0.4), btn));
+        frag.appendChild(btn);
+      });
+      el.bounceChipsRow.appendChild(frag);
+    }
+  }
+
+  function renderMovementSection(movement) {
+    if (!movement || (!movement.sides && !movement.players)) {
+      el.movementCard.classList.add('view-hidden');
+      return;
+    }
+
+    el.movementCard.classList.remove('view-hidden');
+    const sides = movement.sides || {};
+    const far = sides.far || {};
+    const near = sides.near || {};
+
+    const fillSide = (sideData, distEl, avgEl, peakEl, nvzEl) => {
+      const dist = Number(sideData.distance_m);
+      const avgMs = Number(sideData.avg_speed_ms);
+      const avgKmh = Number.isFinite(Number(sideData.avg_speed_kmh))
+        ? Number(sideData.avg_speed_kmh)
+        : (Number.isFinite(avgMs) ? avgMs * 3.6 : NaN);
+      const peakMs = Number(sideData.peak_speed_ms);
+      const peakKmh = Number.isFinite(Number(sideData.peak_speed_kmh))
+        ? Number(sideData.peak_speed_kmh)
+        : (Number.isFinite(peakMs) ? peakMs * 3.6 : NaN);
+      const nvz = Number(sideData.kitchen_pct);
+
+      distEl.textContent = Number.isFinite(dist) ? `${dist.toFixed(1)} m` : '—';
+      avgEl.textContent = Number.isFinite(avgMs)
+        ? `${avgMs.toFixed(1)} m/s (${avgKmh.toFixed(1)} km/h)`
+        : '—';
+      peakEl.textContent = Number.isFinite(peakMs)
+        ? `${peakMs.toFixed(1)} m/s (${peakKmh.toFixed(1)} km/h)`
+        : '—';
+      nvzEl.textContent = Number.isFinite(nvz) ? `${nvz.toFixed(1)}%` : '—';
+    };
+
+    fillSide(far, el.farDistance, el.farAvgSpeed, el.farPeakSpeed, el.farKitchenPct);
+    fillSide(near, el.nearDistance, el.nearAvgSpeed, el.nearPeakSpeed, el.nearKitchenPct);
+
+    // Normalize players (supports either array of objects or { 'Far-1': {...} } map)
+    let playerList = [];
+    if (Array.isArray(movement.players)) {
+      playerList = movement.players.map((p, i) => ({
+        id: p.id || p.label || `Player ${i + 1}`,
+        ...p
+      }));
+    } else if (movement.players && typeof movement.players === 'object') {
+      playerList = Object.entries(movement.players).map(([id, p]) => ({
+        id,
+        ...(p || {})
+      }));
+    }
+
+    el.playerBreakdownList.innerHTML = '';
+    if (playerList.length > 0) {
+      el.playerBreakdownWrap.classList.remove('view-hidden');
+      el.movementSummaryPill.textContent = `${playerList.length} ${playerList.length === 1 ? 'player' : 'players'} tracked`;
+
+      const frag = document.createDocumentFragment();
+      playerList.forEach((p) => {
+        const card = document.createElement('div');
+        card.className = 'player-pill-card';
+
+        const isFar = String(p.side || p.id || '').toLowerCase().includes('far');
+        const dotClass = isFar ? 'side-far-dot' : 'side-near-dot';
+
+        const top = document.createElement('div');
+        top.className = 'player-pill-top';
+
+        const idBadge = document.createElement('span');
+        idBadge.className = 'player-id-badge';
+        const dot = document.createElement('span');
+        dot.className = `side-dot ${dotClass}`;
+        const idTxt = document.createElement('span');
+        idTxt.textContent = String(p.id);
+        idBadge.appendChild(dot);
+        idBadge.appendChild(idTxt);
+
+        const nvz = document.createElement('span');
+        nvz.className = 'player-pill-nvz';
+        nvz.textContent = Number.isFinite(Number(p.kitchen_pct))
+          ? `NVZ ${Number(p.kitchen_pct).toFixed(1)}%`
+          : 'NVZ —';
+
+        top.appendChild(idBadge);
+        top.appendChild(nvz);
+
+        const metrics = document.createElement('div');
+        metrics.className = 'player-pill-metrics';
+
+        const avgMs = Number(p.avg_speed_ms);
+        const avgKmh = Number.isFinite(Number(p.avg_speed_kmh))
+          ? Number(p.avg_speed_kmh)
+          : (Number.isFinite(avgMs) ? avgMs * 3.6 : NaN);
+        const peakMs = Number(p.peak_speed_ms);
+        const peakKmh = Number.isFinite(Number(p.peak_speed_kmh))
+          ? Number(p.peak_speed_kmh)
+          : (Number.isFinite(peakMs) ? peakMs * 3.6 : NaN);
+
+        const addMetric = (k, v) => {
+          const item = document.createElement('div');
+          item.className = 'player-metric-item';
+          const kEl = document.createElement('span');
+          kEl.className = 'player-metric-k';
+          kEl.textContent = k;
+          const vEl = document.createElement('span');
+          vEl.className = 'player-metric-v';
+          vEl.textContent = v;
+          item.appendChild(kEl);
+          item.appendChild(vEl);
+          metrics.appendChild(item);
+        };
+
+        addMetric('Dist', Number.isFinite(Number(p.distance_m)) ? `${Number(p.distance_m).toFixed(1)} m` : '—');
+        addMetric('Avg', Number.isFinite(avgKmh) ? `${avgKmh.toFixed(1)} km/h` : '—');
+        addMetric('Peak', Number.isFinite(peakKmh) ? `${peakKmh.toFixed(1)} km/h` : '—');
+
+        card.appendChild(top);
+        card.appendChild(metrics);
+        frag.appendChild(card);
+      });
+      el.playerBreakdownList.appendChild(frag);
+    } else {
+      el.playerBreakdownWrap.classList.add('view-hidden');
+      const totalD = Number(movement.total_distance_m);
+      el.movementSummaryPill.textContent = Number.isFinite(totalD) ? `Total ${totalD.toFixed(1)} m` : 'Far vs Near court';
+    }
+  }
+
+  function renderSnapshotImage(imgEl, dlEl, url, fallbackLabel) {
+    if (url) {
+      imgEl.src = `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`;
+      imgEl.alt = fallbackLabel;
+      dlEl.href = `${url}${url.includes('?') ? '&' : '?'}download=1`;
+      dlEl.style.pointerEvents = 'auto';
+      dlEl.style.opacity = '1';
+    } else {
+      imgEl.removeAttribute('src');
+      dlEl.href = '#';
+      dlEl.style.pointerEvents = 'none';
+      dlEl.style.opacity = '0.5';
+    }
+  }
+
+  function stopDuprPolling() {
+    if (state.duprPollTimer) {
+      clearTimeout(state.duprPollTimer);
+      state.duprPollTimer = null;
+    }
+  }
+
+  function startDuprPolling(jobId) {
+    stopDuprPolling();
+    const pollOnce = async () => {
+      if (state.selectedResultJobId !== jobId) return;
+      try {
+        const res = await fetch(`/api/analytics/jobs/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const job = data && data.job;
+        if (!job) throw new Error('Missing job');
+
+        if (DUPR_ACTIVE_STATES.has(job.duprStatus)) {
+          state.selectedResultJob = job;
+          if (window.AnalyticsDupr) {
+            window.AnalyticsDupr.renderDuprReport(job, {
+              onSeekVideo: seekVideoTo,
+              onRequestRerun: (j) => window.AnalyticsDupr.openDuprModal(j, (opts) => triggerDuprOnJob(j, opts))
+            });
+          }
+          state.duprPollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
+          return;
+        }
+
+        stopDuprPolling();
+        renderResults(job);
+        fetchRecentJobs(false);
+      } catch (err) {
+        console.warn('DUPR polling error:', err);
+        state.duprPollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS * 2);
+      }
+    };
+    state.duprPollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
+  }
+
+  async function triggerDuprOnJob(job, { mode, qualityTier }) {
+    if (!job) return;
+    hideAlert();
+    try {
+      const res = await fetch(`/api/analytics/jobs/${encodeURIComponent(job.id)}/dupr-rate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: mode || 'single_player',
+          qualityTier: qualityTier || 'standard_flash',
+          durationSec: Number(job.summary?.duration_sec) || 0
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.job) {
+        throw new Error(data.error || `Failed to start AI DUPR rating (HTTP ${res.status})`);
+      }
+      renderResults(data.job);
+      const sec = document.getElementById('dupr-results-section');
+      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      fetchRecentJobs(false);
+    } catch (err) {
+      showAlert('AI DUPR Failed', err.message || 'Unable to run AI DUPR rating.');
+    }
+  }
+
+  function renderResults(job) {
+    if (!job) return;
+    stopDuprPolling();
+    state.selectedResultJobId = job.id;
+    state.selectedResultJob = job;
+    const isDuprOnly = job.analysisMode === 'dupr_only';
+    const s = job.summary || {};
+    const rallies = s.rallies || {};
+    const kitchen = s.kitchen || {};
+    const zones = s.zones || {};
+    const zoneCounts = zones.counts || {};
+    const dq = s.detection_quality || {};
+    const urls = job.urls || {};
+
+    document.querySelectorAll('.cv-results-only').forEach((node) => {
+      node.classList.toggle('view-hidden', isDuprOnly);
+    });
+
+    el.resultFilename.textContent = job.filename || 'Match Analysis';
+    el.metaPresetPill.textContent = isDuprOnly
+      ? 'Mode: AI DUPR Rating Only'
+      : `Preset: ${job.preset || s.preset || 'balanced'}`;
+    if (el.metaCourtPill) {
+      const calMode = !isDuprOnly && (s.court_calibration || job.courtCalibration);
+      if (calMode) {
+        el.metaCourtPill.textContent = calMode === 'manual' ? 'Court: Manual Pin' : 'Court: Auto';
+        el.metaCourtPill.classList.remove('view-hidden');
+      } else {
+        el.metaCourtPill.classList.add('view-hidden');
+      }
+    }
+    const durVal = s.duration_sec ?? job.duprReport?.matchMeta?.videoDurationSec;
+    el.metaDurationPill.textContent = `Duration: ${formatDuration(durVal)}`;
+    el.metaProcPill.textContent = isDuprOnly
+      ? 'Engine: Gemini 3 Hybrid'
+      : `Processed in ${formatSeconds(s.processing_time_sec, 1)}`;
+
+    if (!isDuprOnly && typeof s.audio_preserved === 'boolean') {
+      el.metaAudioPill.textContent = s.audio_preserved ? 'Audio: Preserved' : 'Audio: Muted';
+      el.metaAudioPill.classList.remove('view-hidden');
+    } else {
+      el.metaAudioPill.classList.add('view-hidden');
+    }
+
+    if (urls.downloadVideo) {
+      el.downloadVideoLink.href = urls.downloadVideo;
+      el.downloadVideoLink.style.display = 'inline-flex';
+      if (el.downloadVideoLabel) {
+        el.downloadVideoLabel.textContent = isDuprOnly ? 'Download Source Video' : 'Download Composite MP4';
+      }
+    } else {
+      el.downloadVideoLink.style.display = 'none';
+    }
+
+    if (!isDuprOnly && urls.telemetry) {
+      el.downloadTelemetryLink.href = `${urls.telemetry}${urls.telemetry.includes('?') ? '&' : '?'}download=1`;
+      el.downloadTelemetryLink.style.display = 'inline-flex';
+    } else {
+      el.downloadTelemetryLink.style.display = 'none';
+    }
+
+    if (el.repinCourtBtn) {
+      el.repinCourtBtn.classList.toggle('view-hidden', isDuprOnly || !job.canRecalibrate);
+    }
+
+    if (el.runDuprOnResultBtn) {
+      const isDuprBusy = DUPR_ACTIVE_STATES.has(job.duprStatus);
+      el.runDuprOnResultBtn.classList.toggle('view-hidden', !job.canDuprRate || isDuprBusy);
+      if (el.runDuprBtnLabel) {
+        el.runDuprBtnLabel.textContent = job.duprStatus === 'completed' ? 'Re-run AI DUPR' : 'AI DUPR Rating';
+      }
+      el.runDuprOnResultBtn.onclick = () => {
+        if (window.AnalyticsDupr) {
+          window.AnalyticsDupr.openDuprModal(job, (opts) => triggerDuprOnJob(job, opts));
+        }
+      };
+    }
+
+    if (urls.video) {
+      if (el.resultVideo.getAttribute('src') !== urls.video) {
+        el.resultVideo.src = urls.video;
+        el.resultVideo.load();
+      }
+    } else {
+      el.resultVideo.removeAttribute('src');
+      el.resultVideo.load();
+    }
+
+    if (window.AnalyticsDupr) {
+      window.AnalyticsDupr.renderDuprReport(job, {
+        onSeekVideo: seekVideoTo,
+        onRequestRerun: (j) => window.AnalyticsDupr.openDuprModal(j, (opts) => triggerDuprOnJob(j, opts))
+      });
+    }
+    if (DUPR_ACTIVE_STATES.has(job.duprStatus)) {
+      startDuprPolling(job.id);
+    }
+
+    if (isDuprOnly) {
+      el.resultsSection.classList.remove('view-hidden');
+      highlightSelectedRecentCard();
+      return;
+    }
+
+    // Interactive Timeline (Rallies + Bounces)
+    renderTimelineMoments(rallies, s.bounces);
+
+    // 10 KPI Cards (6 core + 4 v2)
+    const rallyCount = Number.isFinite(Number(rallies.count)) ? Number(rallies.count) : 0;
+    el.kpiRalliesCount.textContent = String(rallyCount);
+    el.kpiRalliesSub.textContent = rallyCount === 1 ? '1 rally detected' : `${rallyCount} rallies detected`;
+
+    el.kpiAvgRally.textContent = formatSeconds(rallies.avg_sec, 1);
+    el.kpiShortestRally.textContent = `Shortest: ${formatSeconds(rallies.shortest_sec, 1)}`;
+    el.kpiLongestRally.textContent = formatSeconds(rallies.longest_sec, 1);
+    el.kpiRallyTempo.textContent = `${formatNum(rallies.tempo_per_min, 1)} / min`;
+
+    el.kpiKitchenPresence.textContent = `${formatNum(kitchen.kitchen_presence_pct, 1)}%`;
+    el.kpiKitchenSub.textContent = `Avg ${formatNum(kitchen.avg_players_in_kitchen, 2)} players at NVZ`;
+
+    el.kpiDetectionLock.textContent = `Court ${formatNum(dq.court_lock_pct, 0)}% · Ball ${formatNum(dq.ball_detected_pct, 0)}%`;
+    el.kpiDetectionSub.textContent = `Avg ${formatNum(dq.avg_players_detected, 1)} players tracked`;
+
+    // KPI 7: Bounces Detected
+    const bounces = s.bounces;
+    if (bounces && Number.isFinite(Number(bounces.total))) {
+      const totalB = Number(bounces.total);
+      const inB = Number(bounces.in_bounds) || 0;
+      const outB = Number(bounces.out_of_bounds) || 0;
+      const inPct = Number.isFinite(Number(bounces.in_pct))
+        ? Math.round(Number(bounces.in_pct))
+        : (totalB > 0 ? Math.round((inB / totalB) * 100) : 0);
+      el.kpiBouncesCount.textContent = String(totalB);
+      el.kpiBouncesSub.textContent = totalB > 0 ? `${inB} In · ${outB} Out (${inPct}%)` : '0 In · 0 Out';
+    } else {
+      el.kpiBouncesCount.textContent = '—';
+      el.kpiBouncesSub.textContent = 'No bounce telemetry';
+    }
+
+    // KPI 8: Peak Ball Speed
+    const ballSpeed = s.ball_speed;
+    if (ballSpeed && Number.isFinite(Number(ballSpeed.peak_kmh)) && (ballSpeed.samples === undefined || Number(ballSpeed.samples) > 0)) {
+      const peakKmh = Number(ballSpeed.peak_kmh);
+      const avgKmh = Number.isFinite(Number(ballSpeed.avg_kmh)) ? Number(ballSpeed.avg_kmh) : null;
+      const peakMph = Number.isFinite(Number(ballSpeed.peak_mph))
+        ? Number(ballSpeed.peak_mph)
+        : peakKmh * 0.621371;
+      el.kpiBallSpeed.textContent = `${peakKmh.toFixed(1)} km/h`;
+      el.kpiBallSpeedSub.textContent = avgKmh !== null
+        ? `Avg ${avgKmh.toFixed(1)} km/h · ${Math.round(peakMph)} mph`
+        : `${Math.round(peakMph)} mph peak`;
+    } else {
+      el.kpiBallSpeed.textContent = '—';
+      el.kpiBallSpeedSub.textContent = ballSpeed ? 'Insufficient ball samples' : 'No ball speed telemetry';
+    }
+
+    // KPI 9 & 10: Distance Covered & Peak Player Speed
+    const movement = s.movement;
+    const sides = movement && movement.sides ? movement.sides : null;
+    const farSide = sides && sides.far ? sides.far : null;
+    const nearSide = sides && sides.near ? sides.near : null;
+
+    if (movement && (Number.isFinite(Number(movement.total_distance_m)) || farSide || nearSide)) {
+      const farDist = farSide && Number.isFinite(Number(farSide.distance_m)) ? Number(farSide.distance_m) : 0;
+      const nearDist = nearSide && Number.isFinite(Number(nearSide.distance_m)) ? Number(nearSide.distance_m) : 0;
+      const totalDist = Number.isFinite(Number(movement.total_distance_m))
+        ? Number(movement.total_distance_m)
+        : (farDist + nearDist);
+      el.kpiDistanceCovered.textContent = `${totalDist.toFixed(1)} m`;
+      el.kpiDistanceSub.textContent = `Far ${Math.round(farDist)}m · Near ${Math.round(nearDist)}m`;
+
+      const farPeak = farSide && Number.isFinite(Number(farSide.peak_speed_ms)) ? Number(farSide.peak_speed_ms) : 0;
+      const nearPeak = nearSide && Number.isFinite(Number(nearSide.peak_speed_ms)) ? Number(nearSide.peak_speed_ms) : 0;
+      const peakMs = Number.isFinite(Number(movement.peak_speed_ms))
+        ? Number(movement.peak_speed_ms)
+        : Math.max(farPeak, nearPeak);
+      const peakKmh = peakMs * 3.6;
+      el.kpiPlayerSpeed.textContent = `${peakMs.toFixed(1)} m/s`;
+      el.kpiPlayerSpeedSub.textContent = `${peakKmh.toFixed(1)} km/h sprint`;
+    } else {
+      el.kpiDistanceCovered.textContent = '—';
+      el.kpiDistanceSub.textContent = 'No player tracking data';
+      el.kpiPlayerSpeed.textContent = '—';
+      el.kpiPlayerSpeedSub.textContent = 'No player tracking data';
+    }
+
+    // Team & Player Movement Card
+    renderMovementSection(movement);
+
+    // Zone Occupancy Bar
+    const topPct = Number(zones.backcourt_top_pct) || 0;
+    const kitchenPct = Number(zones.kitchen_pct) || 0;
+    const bottomPct = Number(zones.backcourt_bottom_pct) || 0;
+    const totalPct = topPct + kitchenPct + bottomPct;
+
+    if (totalPct > 0) {
+      el.zoneBarTop.style.width = `${(topPct / totalPct) * 100}%`;
+      el.zoneBarKitchen.style.width = `${(kitchenPct / totalPct) * 100}%`;
+      el.zoneBarBottom.style.width = `${(bottomPct / totalPct) * 100}%`;
+    } else {
+      el.zoneBarTop.style.width = '33.3%';
+      el.zoneBarKitchen.style.width = '33.4%';
+      el.zoneBarBottom.style.width = '33.3%';
+    }
+
+    const totalHits = (Number(zoneCounts.backcourt_top) || 0) + (Number(zoneCounts.kitchen) || 0) + (Number(zoneCounts.backcourt_bottom) || 0);
+    el.zoneTotalHits.textContent = `${totalHits} zone samples`;
+    el.zoneValTop.textContent = `${formatNum(topPct, 1)}% (${zoneCounts.backcourt_top ?? 0})`;
+    el.zoneValKitchen.textContent = `${formatNum(kitchenPct, 1)}% (${zoneCounts.kitchen ?? 0})`;
+    el.zoneValBottom.textContent = `${formatNum(bottomPct, 1)}% (${zoneCounts.backcourt_bottom ?? 0})`;
+
+    // Snapshots (3 core + 2 v2)
+    renderSnapshotImage(el.imgPlayerHeatmap, el.dlPlayerHeatmap, urls.playerHeatmap, 'Player Movement Heatmap');
+    renderSnapshotImage(el.imgBallHeatmap, el.dlBallHeatmap, urls.ballHeatmap, 'Ball Trajectory Heatmap');
+    renderSnapshotImage(el.imgKitchenZones, el.dlKitchenZones, urls.kitchenZones, 'Kitchen & Court Zones');
+
+    if (urls.bounceMap) {
+      el.snapshotCardBounceMap.classList.remove('view-hidden');
+      renderSnapshotImage(el.imgBounceMap, el.dlBounceMap, urls.bounceMap, 'Bounce & Shot Map');
+    } else {
+      el.snapshotCardBounceMap.classList.add('view-hidden');
+      renderSnapshotImage(el.imgBounceMap, el.dlBounceMap, null, 'Bounce & Shot Map');
+    }
+
+    if (urls.playerScatter) {
+      el.snapshotCardPlayerScatter.classList.remove('view-hidden');
+      renderSnapshotImage(el.imgPlayerScatter, el.dlPlayerScatter, urls.playerScatter, 'Player Trails & Scatter');
+    } else {
+      el.snapshotCardPlayerScatter.classList.add('view-hidden');
+      renderSnapshotImage(el.imgPlayerScatter, el.dlPlayerScatter, null, 'Player Trails & Scatter');
+    }
+
+    el.resultsSection.classList.remove('view-hidden');
+    highlightSelectedRecentCard();
+  }
+
+  // --- Lightbox ---
+  function openLightbox(src, title, downloadHref) {
+    if (!src) return;
+    el.lightboxTitle.textContent = title || 'Snapshot';
+    el.lightboxImg.src = src;
+    el.lightboxDownload.href = downloadHref || src;
+    el.lightboxModal.classList.remove('view-hidden');
+    void el.lightboxModal.offsetWidth;
+    document.body.classList.add('modal-open');
+  }
+
+  function closeLightbox() {
+    document.body.classList.remove('modal-open');
+    setTimeout(() => {
+      el.lightboxModal.classList.add('view-hidden');
+      el.lightboxImg.removeAttribute('src');
+    }, 300);
+  }
+
+  // --- Recent Analyses Gallery ---
+  function highlightSelectedRecentCard() {
+    el.recentJobsList.querySelectorAll('.recent-job-card').forEach((card) => {
+      card.classList.toggle('is-selected', card.dataset.jobId === state.selectedResultJobId);
+    });
+  }
+
+  function renderRecentJobs(jobs, activeJobId, queueLength) {
+    state.jobs = Array.isArray(jobs) ? jobs : [];
+
+    if (activeJobId || queueLength > 0) {
+      el.queueStatusText.textContent = queueLength > 0
+        ? `Analyzing · ${queueLength} in queue`
+        : 'Analysis Running · Live';
+    } else {
+      el.queueStatusText.textContent = 'Engine Ready · 24h Retention';
+    }
+
+    if (state.jobs.length === 0) {
+      el.recentJobsList.innerHTML = `
+        <div class="recent-empty-state">
+          <span class="material-symbols-outlined">video_library</span>
+          <p>No recent video analyses yet. Upload a pickleball clip above to get started.</p>
+        </div>
+      `;
+      return;
+    }
+
+    el.recentJobsList.innerHTML = '';
+    const fragment = document.createDocumentFragment();
+
+    state.jobs.slice(0, 10).forEach((job) => {
+      const card = document.createElement('div');
+      card.className = 'recent-job-card';
+      card.dataset.jobId = job.id;
+      if (job.id === state.selectedResultJobId) {
+        card.classList.add('is-selected');
+      }
+
+      const thumbBox = document.createElement('div');
+      thumbBox.className = 'recent-thumb-box';
+      if (job.status === 'completed' && job.urls && job.urls.thumbnail) {
+        const img = document.createElement('img');
+        img.src = job.urls.thumbnail;
+        img.alt = job.filename || 'Video thumbnail';
+        img.loading = 'lazy';
+        img.onerror = () => {
+          thumbBox.innerHTML = '<span class="material-symbols-outlined">movie</span>';
+        };
+        thumbBox.appendChild(img);
+      } else {
+        const icon = document.createElement('span');
+        icon.className = 'material-symbols-outlined';
+        icon.textContent = job.status === 'failed' ? 'error' : 'movie';
+        thumbBox.appendChild(icon);
+      }
+
+      const body = document.createElement('div');
+      body.className = 'recent-job-body';
+
+      const top = document.createElement('div');
+      top.className = 'recent-job-top';
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'recent-job-name';
+      nameEl.textContent = job.filename || 'Untitled video';
+
+      const badge = document.createElement('span');
+      badge.className = `status-badge status-${escapeHtml(job.status || 'queued')}`;
+      badge.textContent = job.status || 'queued';
+
+      top.appendChild(nameEl);
+      top.appendChild(badge);
+
+      const meta = document.createElement('div');
+      meta.className = 'recent-job-meta';
+      const ts = formatTimestamp(job.createdAt);
+      const preset = job.analysisMode === 'dupr_only' ? 'AI DUPR' : (job.preset || 'balanced');
+      meta.textContent = `${preset}${ts ? ` · ${ts}` : ''}`;
+
+      const snippet = document.createElement('div');
+      snippet.className = 'recent-job-snippet';
+      const ds = job.duprSummary;
+      if (job.status === 'completed' && job.analysisMode === 'dupr_only') {
+        if (ds && ds.status === 'rated' && ds.estimatedDupr != null) {
+          const band = Array.isArray(ds.displayRange) && ds.displayRange.length === 2
+            ? ` (${Number(ds.displayRange[0]).toFixed(2)}–${Number(ds.displayRange[1]).toFixed(2)})`
+            : '';
+          snippet.textContent = `DUPR ${Number(ds.estimatedDupr).toFixed(2)}${band} · ${ds.clubTierLabel || 'Rated'}`;
+        } else {
+          snippet.textContent = 'AI DUPR Rating complete (Unrateable sample)';
+        }
+      } else if (job.status === 'completed' && job.summary && job.summary.rallies) {
+        const r = job.summary.rallies;
+        const duprTag = ds && ds.status === 'rated' && ds.estimatedDupr != null
+          ? ` · DUPR ${Number(ds.estimatedDupr).toFixed(2)}`
+          : '';
+        snippet.textContent = `${r.count ?? 0} rallies · ${formatNum(r.tempo_per_min, 1)}/min · ${formatDuration(job.summary.duration_sec)}${duprTag}`;
+      } else if (job.status === 'processing' || job.status === 'queued') {
+        snippet.textContent = job.status === 'queued'
+          ? `Queued (#${job.queuePosition || 1}) · Click to monitor`
+          : (job.analysisMode === 'dupr_only'
+              ? `${job.duprStageLabel || 'AI DUPR Running'} (${Math.round(job.duprProgressPct || 0)}%)`
+              : `Processing (${Math.round(job.percent || 0)}%) · Click to monitor`);
+      } else if (job.status === 'failed') {
+        snippet.textContent = job.error || 'Analysis failed';
+        snippet.style.color = 'var(--red)';
+      }
+
+      body.appendChild(top);
+      body.appendChild(meta);
+      body.appendChild(snippet);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'icon-btn recent-delete-btn';
+      delBtn.setAttribute('aria-label', `Delete ${job.filename || 'analysis'}`);
+      delBtn.innerHTML = '<span class="material-symbols-outlined">delete</span>';
+
+      delBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        delBtn.disabled = true;
+        try {
+          const res = await fetch(`/api/analytics/jobs/${encodeURIComponent(job.id)}`, { method: 'DELETE' });
+          if (res.ok) {
+            if (state.activeJobId === job.id) {
+              stopPolling();
+              state.activeJobId = null;
+              hideProgressPanel();
+            }
+            if (state.selectedResultJobId === job.id) {
+              state.selectedResultJobId = null;
+              el.resultsSection.classList.add('view-hidden');
+            }
+            await fetchRecentJobs();
+          } else {
+            delBtn.disabled = false;
+          }
+        } catch (err) {
+          console.warn('Delete failed:', err);
+          delBtn.disabled = false;
+        }
+      });
+
+      card.addEventListener('click', async () => {
+        if (job.status === 'completed') {
+          try {
+            const res = await fetch(`/api/analytics/jobs/${encodeURIComponent(job.id)}`, { cache: 'no-store' });
+            const data = res.ok ? await res.json() : null;
+            renderResults((data && data.job) || job);
+            el.resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } catch (_) {
+            renderResults(job);
+            el.resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        } else if (job.status === 'processing' || job.status === 'queued') {
+          state.activeJobId = job.id;
+          renderJobProgress(job);
+          startPolling(job.id);
+          el.progressSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else if (job.status === 'failed') {
+          showAlert('Previous Job Failed', job.error || 'This analysis run failed.');
+        }
+      });
+
+      card.appendChild(thumbBox);
+      card.appendChild(body);
+      card.appendChild(delBtn);
+      fragment.appendChild(card);
+    });
+
+    el.recentJobsList.appendChild(fragment);
+  }
+
+  async function fetchRecentJobs(reconnectActive = false) {
+    try {
+      const res = await fetch('/api/analytics/jobs', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+      renderRecentJobs(jobs, data.activeJobId, data.queueLength || 0);
+
+      if (reconnectActive && !state.activeJobId && !state.activeXhr) {
+        const running = jobs.find((j) => j.status === 'processing' || j.status === 'queued');
+        if (running) {
+          state.activeJobId = running.id;
+          renderJobProgress(running);
+          startPolling(running.id);
+        }
+      }
+    } catch (err) {
+      console.warn('Failed to fetch recent analyses:', err);
+      el.recentJobsList.innerHTML = `
+        <div class="recent-empty-state">
+          <span class="material-symbols-outlined">cloud_off</span>
+          <p>Could not load recent analyses. Click Refresh to retry.</p>
+        </div>
+      `;
+    }
+  }
+
+  // --- Initialization ---
+  document.addEventListener('DOMContentLoaded', () => {
+    initTheme();
+    initConfigControls();
+    initCalibrationControls();
+
+    el.cancelJobBtn.addEventListener('click', cancelActiveJob);
+    el.refreshJobsBtn.addEventListener('click', () => fetchRecentJobs(false));
+
+    el.analyzeAnotherBtn.addEventListener('click', () => {
+      clearSelectedFile();
+      hideAlert();
+      el.uploadSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    // Lightbox bindings
+    document.querySelectorAll('.snapshot-thumb-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const img = btn.querySelector('img');
+        const src = img && img.getAttribute('src');
+        if (!src) return;
+        const card = btn.closest('.snapshot-card');
+        const dl = card ? card.querySelector('.snapshot-dl-btn') : null;
+        openLightbox(src, btn.dataset.title, dl ? dl.getAttribute('href') : src);
+      });
+    });
+
+    el.lightboxCloseBtn.addEventListener('click', closeLightbox);
+    el.lightboxModal.addEventListener('click', (e) => {
+      if (e.target === el.lightboxModal) closeLightbox();
+    });
+
+    if (el.repinCourtBtn) el.repinCourtBtn.addEventListener('click', openRepinModal);
+    if (el.repinCloseBtn) el.repinCloseBtn.addEventListener('click', closeRepinModal);
+    if (el.repinCancelBtn) el.repinCancelBtn.addEventListener('click', closeRepinModal);
+    if (el.repinResetBtn) {
+      el.repinResetBtn.addEventListener('click', () => {
+        state.repinCorners = DEFAULT_COURT_CORNERS.map((pt) => [...pt]);
+        drawRepinOverlay();
+      });
+    }
+    if (el.repinApplyBtn) el.repinApplyBtn.addEventListener('click', applyRepinCalibration);
+    if (el.repinModal) {
+      el.repinModal.addEventListener('click', (e) => {
+        if (e.target === el.repinModal) closeRepinModal();
+      });
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (!el.lightboxModal.classList.contains('view-hidden')) closeLightbox();
+        if (el.repinModal && !el.repinModal.classList.contains('view-hidden')) closeRepinModal();
+        if (window.AnalyticsDupr) window.AnalyticsDupr.closeDuprModal();
+      }
+    });
+
+    // Load recent runs and reconnect any active/queued job
+    fetchRecentJobs(true);
+  });
+})();
