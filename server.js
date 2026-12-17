@@ -77,6 +77,7 @@ const ALLOWED_STATIC_FILES = new Set([
   '/history.js',
   '/analytics.js',
   '/analytics-dupr.js',
+  '/analytics-compress.js',
   '/index.css',
   '/analytics.css',
   '/market_insights.html',
@@ -89,8 +90,14 @@ const ROOT_DIR = path.resolve(__dirname);
 
 const ANALYTICS_DATA_DIR = path.join(ROOT_DIR, 'analytics_data');
 const ANALYTICS_JOBS_DIR = path.join(ANALYTICS_DATA_DIR, 'jobs');
+const ANALYTICS_UPLOADS_DIR = path.join(ANALYTICS_DATA_DIR, 'uploads');
 const ANALYTICS_INDEX_PATH = path.join(ANALYTICS_DATA_DIR, 'jobs.json');
 const ANALYTICS_MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+const ANALYTICS_MAX_RAW_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB raw for server fallback
+const ANALYTICS_CHUNK_BYTES = 8 * 1024 * 1024;
+const ANALYTICS_MAX_CHUNK_BYTES = 20 * 1024 * 1024;
+const ANALYTICS_MAX_DURATION_FULL_SEC = 305;
+const ANALYTICS_MAX_DURATION_DUPR_SEC = 1210;
 const ANALYTICS_MAX_QUEUE_DEPTH = 5;
 const ANALYTICS_JOB_MAX_TIMEOUT_MS = 45 * 60 * 1000;
 const ANALYTICS_JOB_STALL_TIMEOUT_MS = 4 * 60 * 1000;
@@ -101,6 +108,7 @@ const ANALYTICS_SYNC_EXTRA_FILES = ['summary.json', 'detections_cache.json', 'du
 const ANALYTICS_UPLOAD_WINDOW_MS = 15 * 60 * 1000;
 const ANALYTICS_UPLOAD_MAX_REQUESTS = 10;
 const ANALYTICS_JOB_ID_RE = /^[a-zA-Z0-9_-]{6,64}$/;
+const ANALYTICS_UPLOAD_ID_RE = /^upl_[a-zA-Z0-9_-]{8,48}$/;
 const ANALYTICS_ALLOWED_EXTS = new Set(['.mp4', '.mov', '.webm']);
 const ANALYTICS_PRESETS = new Set(['balanced', 'fast', 'full']);
 const ANALYTICS_MODES = new Set(['full', 'dupr_only']);
@@ -133,7 +141,10 @@ const duprRateLimits = new Map();
 const analyticsJobs = new Map();
 const analyticsQueue = [];
 const activeDuprJobs = new Map();
+const activeOptimizeJobs = new Map();
+const activeChunkUploads = new Map();
 const r2SyncLocks = new Map();
+let cachedFfmpegBin = null;
 let activeAnalyticsJob = null;
 let duprRunnerPromise = null;
 let r2IndexSyncTimer = null;
@@ -314,6 +325,7 @@ function pruneAnalyticsJobs() {
     if (
       activeIds.has(job.id) ||
       activeDuprJobs.has(job.id) ||
+      activeOptimizeJobs.has(job.id) ||
       DUPR_ACTIVE_STATES.has(job.duprStatus) ||
       job.status === 'queued' ||
       job.status === 'processing'
@@ -539,8 +551,29 @@ function ensureAnalyticsHydrated() {
   return r2HydrationPromise;
 }
 
+function cleanupStaleChunkUploads(maxAgeMs = 2 * 60 * 60 * 1000) {
+  try {
+    fs.mkdirSync(ANALYTICS_UPLOADS_DIR, { recursive: true });
+    const now = Date.now();
+    for (const entry of fs.readdirSync(ANALYTICS_UPLOADS_DIR)) {
+      const fullPath = path.join(ANALYTICS_UPLOADS_DIR, entry);
+      try {
+        const st = fs.statSync(fullPath);
+        if (now - st.mtimeMs > maxAgeMs) {
+          fs.rmSync(fullPath, { recursive: true, force: true });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function initAnalyticsStore() {
   ensureAnalyticsDirs();
+  cleanupStaleChunkUploads();
   try {
     if (fs.existsSync(ANALYTICS_INDEX_PATH)) {
       const raw = fs.readFileSync(ANALYTICS_INDEX_PATH, 'utf8');
@@ -1186,6 +1219,15 @@ async function handleDeleteAnalyticsJob(req, res, jobId) {
     }, 2000).unref();
   }
 
+  const optCtx = activeOptimizeJobs.get(jobId);
+  if (optCtx) {
+    optCtx.cancelled = true;
+    if (optCtx.child) {
+      try { optCtx.child.kill('SIGKILL'); } catch {}
+    }
+    activeOptimizeJobs.delete(jobId);
+  }
+
   analyticsJobs.delete(jobId);
   removeJobDir(jobId);
   saveAnalyticsIndex();
@@ -1723,8 +1765,552 @@ async function handleDuprRateJob(req, res, jobId) {
   });
 }
 
+function readJsonBody(req, maxBytes = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    let settled = false;
+    req.on('data', (chunk) => {
+      if (settled) return;
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
+        settled = true;
+        const err = new Error('Request payload too large.');
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        const err = new Error('Invalid JSON request body.');
+        err.statusCode = 400;
+        reject(err);
+      }
+    });
+  });
+}
+
+function resolveFfmpegBinary() {
+  if (cachedFfmpegBin) return cachedFfmpegBin;
+  if (process.env.FFMPEG_BIN && fs.existsSync(process.env.FFMPEG_BIN)) {
+    cachedFfmpegBin = process.env.FFMPEG_BIN;
+    return cachedFfmpegBin;
+  }
+  const pyBin = resolveAnalyticsPython();
+  try {
+    const { execFileSync } = require('child_process');
+    const out = execFileSync(
+      pyBin,
+      ['-c', 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'],
+      { cwd: ROOT_DIR, timeout: 8000, encoding: 'utf8' }
+    ).trim();
+    if (out && fs.existsSync(out)) {
+      cachedFfmpegBin = out;
+      return cachedFfmpegBin;
+    }
+  } catch {
+    // fallback to system ffmpeg
+  }
+  cachedFfmpegBin = 'ffmpeg';
+  return cachedFfmpegBin;
+}
+
+function probeVideoInfoFfmpeg(filePath, ffmpegBin) {
+  return new Promise((resolve) => {
+    let stderr = '';
+    const child = spawn(ffmpegBin, ['-hide_banner', '-i', filePath], {
+      cwd: ROOT_DIR,
+    });
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      resolve({ durationSec: null, width: null, height: null });
+    }, 15000);
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+      if (stderr.length > 32768) stderr = stderr.slice(-32768);
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve({ durationSec: null, width: null, height: null });
+    });
+    child.on('close', () => {
+      clearTimeout(timer);
+      let durationSec = null;
+      const dMatch = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/i.exec(stderr);
+      if (dMatch) {
+        durationSec =
+          Number(dMatch[1]) * 3600 + Number(dMatch[2]) * 60 + Number(dMatch[3]);
+      }
+      let width = null;
+      let height = null;
+      const resMatch = /Video:[^\n]*?,\s*(\d{2,5})x(\d{2,5})\b/i.exec(stderr);
+      if (resMatch) {
+        width = Number(resMatch[1]);
+        height = Number(resMatch[2]);
+      }
+      resolve({
+        durationSec: Number.isFinite(durationSec) ? durationSec : null,
+        width: Number.isFinite(width) ? width : null,
+        height: Number.isFinite(height) ? height : null,
+      });
+    });
+  });
+}
+
+function transcodeVideoWithFfmpeg({
+  rawPath,
+  outPath,
+  targetShortSide = 720,
+  durationSec = 180,
+  keepAudio = true,
+  onProgress,
+  jobCtx,
+}) {
+  return new Promise((resolve, reject) => {
+    const ffmpegBin = resolveFfmpegBinary();
+    const safeDur = Math.max(10, Number(durationSec) || 180);
+    const audioBps = 96_000;
+    const maxVBps = targetShortSide >= 1080 ? 5_000_000 : 3_200_000;
+    const budgetVBps = Math.floor((165 * 1024 * 1024 * 8) / safeDur - audioBps);
+    const vBps = Math.max(600_000, Math.min(maxVBps, budgetVBps));
+    const vKbps = Math.round(vBps / 1000);
+    const maxKbps = Math.round(vKbps * 1.25);
+    const bufKbps = vKbps * 2;
+    const scaleFilter = `scale='if(gt(iw,ih),-2,min(iw,${targetShortSide}))':'if(gt(iw,ih),min(ih,${targetShortSide}),-2)'`;
+
+    const args = [
+      '-y',
+      '-hide_banner',
+      '-i',
+      rawPath,
+      '-vf',
+      scaleFilter,
+      '-r',
+      '30',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-pix_fmt',
+      'yuv420p',
+      '-b:v',
+      `${vKbps}k`,
+      '-maxrate',
+      `${maxKbps}k`,
+      '-bufsize',
+      `${bufKbps}k`,
+      '-movflags',
+      '+faststart',
+    ];
+    if (keepAudio) {
+      args.push('-c:a', 'aac', '-b:a', '96k');
+    } else {
+      args.push('-an');
+    }
+    args.push(outPath);
+
+    const child = spawn(ffmpegBin, args, { cwd: ROOT_DIR });
+    if (jobCtx) jobCtx.child = child;
+    let stderrTail = '';
+
+    const hardTimer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      reject(new Error('Server video downsizing timed out.'));
+    }, 20 * 60 * 1000);
+
+    child.stderr.on('data', (chunk) => {
+      const txt = chunk.toString('utf8');
+      stderrTail = (stderrTail + txt).slice(-4096);
+      if (typeof onProgress === 'function' && safeDur > 0) {
+        const tm = /time=(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(txt);
+        if (tm) {
+          const curSec = Number(tm[1]) * 3600 + Number(tm[2]) * 60 + Number(tm[3]);
+          const pct = Math.max(0, Math.min(99, Math.round((curSec / safeDur) * 100)));
+          onProgress(pct);
+        }
+      }
+    });
+
+    child.on('error', (err) => {
+      clearTimeout(hardTimer);
+      reject(new Error(`Failed to launch ffmpeg: ${err.message}`));
+    });
+
+    child.on('close', (code) => {
+      clearTimeout(hardTimer);
+      if (jobCtx && jobCtx.cancelled) {
+        return reject(new Error('Cancelled by user.'));
+      }
+      if (code !== 0) {
+        return reject(new Error(extractConciseError(stderrTail, code)));
+      }
+      if (!fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
+        return reject(new Error('ffmpeg produced an empty video file.'));
+      }
+      resolve(outPath);
+    });
+  });
+}
+
+function removeChunkUploadDir(uploadId) {
+  if (!ANALYTICS_UPLOAD_ID_RE.test(uploadId)) return;
+  const dir = path.join(ANALYTICS_UPLOADS_DIR, uploadId);
+  try {
+    if (fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function handleInitChunkUpload(req, res) {
+  await ensureAnalyticsHydrated();
+  if (checkRateLimit(uploadRateLimits, req, ANALYTICS_UPLOAD_WINDOW_MS, ANALYTICS_UPLOAD_MAX_REQUESTS)) {
+    return sendJson(res, 429, { error: 'Too many uploads. Please wait before trying again.' });
+  }
+
+  let body;
+  try {
+    body = await readJsonBody(req, 64 * 1024);
+  } catch (err) {
+    return sendJson(res, err.statusCode || 400, { error: err.message });
+  }
+
+  const analysisMode = String(body.analysisMode || 'full').toLowerCase();
+  if (!ANALYTICS_MODES.has(analysisMode)) {
+    return sendJson(res, 400, { error: 'Invalid analysisMode. Allowed: full, dupr_only.' });
+  }
+  if (analysisMode === 'full' && analyticsQueue.length >= ANALYTICS_MAX_QUEUE_DEPTH) {
+    return sendJson(res, 503, { error: 'Analysis queue is full (max 5 queued jobs). Please try again shortly.' });
+  }
+  if (analysisMode === 'dupr_only' && activeDuprJobs.size >= DUPR_MAX_CONCURRENT) {
+    return sendJson(res, 503, { error: 'AI DUPR rating queue is busy. Please try again in a minute.' });
+  }
+
+  const safeFilename = sanitizeFilename(body.filename || '');
+  const ext = path.extname(safeFilename).toLowerCase();
+  if (!body.filename || !ANALYTICS_ALLOWED_EXTS.has(ext)) {
+    return sendJson(res, 400, { error: 'Invalid or unsupported video extension. Allowed: .mp4, .mov, .webm.' });
+  }
+
+  const declaredSize = Number(body.fileSizeBytes);
+  if (!Number.isFinite(declaredSize) || declaredSize <= 0) {
+    return sendJson(res, 400, { error: 'Valid fileSizeBytes is required.' });
+  }
+  if (declaredSize > ANALYTICS_MAX_RAW_UPLOAD_BYTES) {
+    return sendJson(res, 413, { error: 'Raw video exceeds maximum 2 GB limit.' });
+  }
+
+  const preset = String(body.preset || 'balanced').toLowerCase();
+  if (!ANALYTICS_PRESETS.has(preset)) {
+    return sendJson(res, 400, { error: 'Invalid preset. Allowed: balanced, fast, full.' });
+  }
+
+  const parsedCorners = body.courtCorners
+    ? parseCourtCorners(JSON.stringify(body.courtCorners))
+    : { valid: true, corners: null };
+  if (!parsedCorners.valid) {
+    return sendJson(res, 400, { error: parsedCorners.error });
+  }
+
+  const filtersRaw = Array.isArray(body.filters) ? body.filters.join(',') : null;
+  const filters = filtersRaw !== null
+    ? parseAnalyticsFilters(new URLSearchParams([['filters', filtersRaw]]))
+    : parseAnalyticsFilters(new URLSearchParams());
+
+  const uploadId = `upl_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const uploadDir = path.join(ANALYTICS_UPLOADS_DIR, uploadId);
+  const rawPath = path.join(uploadDir, `raw${ext}`);
+
+  try {
+    fs.mkdirSync(uploadDir, { recursive: true });
+    fs.writeFileSync(rawPath, Buffer.alloc(0));
+  } catch (err) {
+    return sendJson(res, 500, { error: `Failed to initialize chunk upload: ${err.message}` });
+  }
+
+  activeChunkUploads.set(uploadId, {
+    uploadId,
+    rawPath,
+    filename: safeFilename,
+    ext,
+    declaredSize,
+    receivedBytes: 0,
+    nextIndex: 0,
+    writing: false,
+    analysisMode,
+    preset,
+    filters,
+    courtCorners: analysisMode === 'dupr_only' ? null : parsedCorners.corners,
+    deferStart: Boolean(body.deferStart),
+    keepAudio: body.keepAudio !== false,
+    createdAt: Date.now(),
+  });
+
+  sendJson(res, 201, {
+    uploadId,
+    chunkSizeBytes: ANALYTICS_CHUNK_BYTES,
+  });
+}
+
+function handleUploadChunk(req, res, uploadId, parsedUrl) {
+  const session = activeChunkUploads.get(uploadId);
+  if (!session) {
+    return sendJson(res, 404, { error: 'Upload session not found or expired.' });
+  }
+  if (session.writing) {
+    return sendJson(res, 409, { error: 'Previous chunk is still finishing; retry sequentially.' });
+  }
+  const chunkIndex = Number(parsedUrl.searchParams.get('index'));
+  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex !== session.nextIndex) {
+    return sendJson(res, 400, { error: `Expected sequential chunk index ${session.nextIndex}.` });
+  }
+
+  const chunkLen = Number(req.headers['content-length']);
+  if (Number.isFinite(chunkLen) && chunkLen > ANALYTICS_MAX_CHUNK_BYTES) {
+    return sendJson(res, 413, { error: 'Chunk exceeds 20 MB maximum chunk size.' });
+  }
+
+  session.writing = true;
+  const ws = fs.createWriteStream(session.rawPath, { flags: 'a' });
+  let chunkBytes = 0;
+  let aborted = false;
+
+  const failChunk = (statusCode, msg) => {
+    if (aborted) return;
+    aborted = true;
+    session.writing = false;
+    try { ws.destroy(); } catch {}
+    if (!res.headersSent) {
+      sendJson(res, statusCode, { error: msg }, { Connection: 'close' }, () => req.destroy());
+    }
+  };
+
+  ws.on('error', (err) => failChunk(500, `Chunk write failed: ${err.message}`));
+  ws.on('drain', () => {
+    if (!aborted) req.resume();
+  });
+
+  req.on('data', (chunk) => {
+    if (aborted) return;
+    chunkBytes += chunk.length;
+    if (chunkBytes > ANALYTICS_MAX_CHUNK_BYTES) {
+      return failChunk(413, 'Chunk exceeds 20 MB maximum chunk size.');
+    }
+    if (session.receivedBytes + chunkBytes > ANALYTICS_MAX_RAW_UPLOAD_BYTES) {
+      return failChunk(413, 'Total uploaded file exceeds 2 GB maximum limit.');
+    }
+    if (!ws.write(chunk)) {
+      req.pause();
+    }
+  });
+
+  req.on('error', (err) => failChunk(400, `Chunk stream error: ${err.message}`));
+  req.on('end', () => {
+    if (aborted) return;
+    ws.end(() => {
+      if (aborted) return;
+      session.writing = false;
+      session.receivedBytes += chunkBytes;
+      session.nextIndex += 1;
+      sendJson(res, 200, {
+        uploadId,
+        chunkIndex,
+        receivedBytes: session.receivedBytes,
+      });
+    });
+  });
+}
+
+async function handleCompleteChunkUpload(req, res, uploadId) {
+  await ensureAnalyticsHydrated();
+  const session = activeChunkUploads.get(uploadId);
+  if (!session) {
+    return sendJson(res, 404, { error: 'Upload session not found or already completed.' });
+  }
+  if (session.writing) {
+    return sendJson(res, 409, { error: 'Chunk write is still in progress.' });
+  }
+  activeChunkUploads.delete(uploadId);
+
+  if (!fs.existsSync(session.rawPath) || fs.statSync(session.rawPath).size === 0) {
+    removeChunkUploadDir(uploadId);
+    return sendJson(res, 400, { error: 'Uploaded file is empty.' });
+  }
+
+  const isDuprOnly = session.analysisMode === 'dupr_only';
+  const jobId = `job_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
+  const outMp4Path = path.join(jobDir, 'input.mp4');
+
+  try {
+    fs.mkdirSync(jobDir, { recursive: true });
+  } catch (err) {
+    removeChunkUploadDir(uploadId);
+    return sendJson(res, 500, { error: `Failed to prepare job directory: ${err.message}` });
+  }
+
+  const job = {
+    id: jobId,
+    analysisMode: session.analysisMode,
+    status: 'processing',
+    stage: 'optimizing',
+    percent: 2,
+    processedFrames: 0,
+    totalFrames: 0,
+    etaSec: null,
+    filename: session.filename,
+    ext: '.mp4',
+    fileSizeBytes: session.receivedBytes,
+    preset: isDuprOnly ? 'dupr_only' : session.preset,
+    courtCorners: session.courtCorners,
+    filters: session.filters,
+    duprStatus: 'idle',
+    duprStageLabel: null,
+    duprProgressPct: 0,
+    duprError: null,
+    duprConfig: null,
+    duprSummary: null,
+    createdAt: new Date().toISOString(),
+    completedAt: null,
+    error: null,
+    summary: null,
+  };
+
+  analyticsJobs.set(jobId, job);
+  saveAnalyticsIndex();
+  sendJson(res, 202, { job: serializeAnalyticsJob(job) });
+
+  const optCtx = { cancelled: false, child: null };
+  activeOptimizeJobs.set(jobId, optCtx);
+
+  (async () => {
+    try {
+      const ffmpegBin = resolveFfmpegBinary();
+      const info = await probeVideoInfoFfmpeg(session.rawPath, ffmpegBin);
+      if (optCtx.cancelled || !analyticsJobs.has(jobId)) return;
+
+      const maxDur = isDuprOnly ? ANALYTICS_MAX_DURATION_DUPR_SEC : ANALYTICS_MAX_DURATION_FULL_SEC;
+      if (info.durationSec !== null && info.durationSec > maxDur) {
+        throw new Error(
+          isDuprOnly
+            ? 'Video exceeds 20-minute maximum limit for AI DUPR Rating.'
+            : 'Video exceeds 5-minute maximum limit for Full Video Analytics.'
+        );
+      }
+
+      const targetShortSide = !isDuprOnly && session.preset === 'full' ? 1080 : 720;
+      const keepAudio = session.keepAudio !== false;
+
+      await transcodeVideoWithFfmpeg({
+        rawPath: session.rawPath,
+        outPath: outMp4Path,
+        targetShortSide,
+        durationSec: info.durationSec || 180,
+        keepAudio,
+        jobCtx: optCtx,
+        onProgress: (pct) => {
+          if (optCtx.cancelled || !analyticsJobs.has(jobId)) return;
+          job.percent = Math.max(2, Math.min(99, pct));
+        },
+      });
+
+      if (optCtx.cancelled || !analyticsJobs.has(jobId)) return;
+
+      const finalSize = fs.statSync(outMp4Path).size;
+      job.fileSizeBytes = finalSize;
+      job.ext = '.mp4';
+
+      if (isDuprOnly && session.deferStart) {
+        job.status = 'uploaded';
+        job.stage = 'uploaded';
+        job.percent = 100;
+        saveAnalyticsIndex();
+        if (r2.isEnabled()) {
+          syncJobArtifactsToR2(job, { purgeLocal: false });
+        }
+      } else {
+        job.status = 'queued';
+        job.stage = 'queued';
+        job.percent = 0;
+        analyticsQueue.push(jobId);
+        saveAnalyticsIndex();
+        processNextAnalyticsJob();
+      }
+    } catch (err) {
+      if (optCtx.cancelled || !analyticsJobs.has(jobId)) return;
+      job.status = 'failed';
+      job.stage = 'failed';
+      job.error = String(err?.message || 'Server video downsizing failed.').slice(0, 350);
+      job.completedAt = new Date().toISOString();
+      removeJobDir(jobId);
+      saveAnalyticsIndex();
+    } finally {
+      activeOptimizeJobs.delete(jobId);
+      removeChunkUploadDir(uploadId);
+    }
+  })();
+}
+
+function handleAbortChunkUpload(req, res, uploadId) {
+  activeChunkUploads.delete(uploadId);
+  removeChunkUploadDir(uploadId);
+  sendJson(res, 200, { ok: true });
+}
+
 function handleAnalyticsRoutes(req, res, parsedUrl) {
   const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/analytics/uploads/init' || pathname === '/api/analytics/uploads/init/') {
+    if (req.method === 'POST') return handleInitChunkUpload(req, res);
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  let match = /^\/api\/analytics\/uploads\/([^/]+)\/chunk\/?$/.exec(pathname);
+  if (match) {
+    const uploadId = match[1];
+    if (!ANALYTICS_UPLOAD_ID_RE.test(uploadId)) {
+      return sendJson(res, 400, { error: 'Invalid upload ID.' });
+    }
+    if (req.method === 'PUT' || req.method === 'POST') {
+      return handleUploadChunk(req, res, uploadId, parsedUrl);
+    }
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  match = /^\/api\/analytics\/uploads\/([^/]+)\/complete\/?$/.exec(pathname);
+  if (match) {
+    const uploadId = match[1];
+    if (!ANALYTICS_UPLOAD_ID_RE.test(uploadId)) {
+      return sendJson(res, 400, { error: 'Invalid upload ID.' });
+    }
+    if (req.method === 'POST') return handleCompleteChunkUpload(req, res, uploadId);
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  match = /^\/api\/analytics\/uploads\/([^/]+)\/?$/.exec(pathname);
+  if (match) {
+    const uploadId = match[1];
+    if (!ANALYTICS_UPLOAD_ID_RE.test(uploadId)) {
+      return sendJson(res, 400, { error: 'Invalid upload ID.' });
+    }
+    if (req.method === 'DELETE') return handleAbortChunkUpload(req, res, uploadId);
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
 
   if (pathname === '/api/analytics/jobs' || pathname === '/api/analytics/jobs/') {
     if (req.method === 'POST') return handleCreateAnalyticsJob(req, res, parsedUrl);
@@ -1732,7 +2318,7 @@ function handleAnalyticsRoutes(req, res, parsedUrl) {
     return sendJson(res, 405, { error: 'Method not allowed.' });
   }
 
-  let match = /^\/api\/analytics\/jobs\/([^/]+)\/video\/?$/.exec(pathname);
+  match = /^\/api\/analytics\/jobs\/([^/]+)\/video\/?$/.exec(pathname);
   if (match) {
     const jobId = match[1];
     if (!ANALYTICS_JOB_ID_RE.test(jobId)) {

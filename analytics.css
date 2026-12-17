@@ -415,7 +415,7 @@
 
 .preset-card {
   position: relative;
-  padding: 16px 10px 14px;
+  padding: 26px 10px 14px;
   min-height: 118px;
   background: var(--surface-high);
   border: 1px solid var(--border-gloss);
@@ -1852,6 +1852,13 @@
    ========================================================= */
 .mode-selector-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+
+.mode-card,
+.dupr-scope-card,
+.dupr-tier-card {
+  position: relative;
+  padding-top: 28px;
 }
 
 .dupr-option-grid {

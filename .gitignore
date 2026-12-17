@@ -60,6 +60,7 @@ zbpack.json
 # Market Insights React/Vite frontend
 node_modules/
 market_insights_src/dist/
+analytics_compress_src/node_modules/
 
 # Pickleball Video Analytics
 .venv_analytics/

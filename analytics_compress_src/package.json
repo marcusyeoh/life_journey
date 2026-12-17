@@ -1,0 +1,15 @@
+{
+  "name": "analytics_compress_src",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild entry.js --bundle --format=iife --minify --target=es2020 --outfile=../analytics-compress.js"
+  },
+  "dependencies": {
+    "mediabunny": "^1.66.8"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

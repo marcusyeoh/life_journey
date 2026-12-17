@@ -1,8 +1,11 @@
 (() => {
   'use strict';
 
-  const MAX_FILE_BYTES = 200 * 1024 * 1024; // 200 MB
-  const MAX_DURATION_SEC = 300; // 5 minutes
+  const MAX_RAW_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB raw input
+  const AUTO_DOWNSIZE_BYTES = 180 * 1024 * 1024; // Auto-downsize when > 180 MB
+  const DIRECT_UPLOAD_LIMIT_BYTES = 195 * 1024 * 1024;
+  const MAX_DURATION_FULL_SEC = 300; // 5 minutes for Full Video Analytics
+  const MAX_DURATION_DUPR_SEC = 1200; // 20 minutes for AI DUPR Rating Only
   const ALLOWED_EXTENSIONS = new Set(['.mp4', '.mov', '.webm']);
   const POLL_INTERVAL_MS = 1500;
 
@@ -32,6 +35,8 @@
     calibFrameCaptured: false,
     calibDragIdx: -1,
     activeXhr: null,
+    activeCompressionCancel: null,
+    activeChunkUploadAbort: null,
     activeJobId: null,
     selectedResultJobId: null,
     selectedResultJob: null,
@@ -68,6 +73,7 @@
     previewResolution: document.getElementById('preview-resolution'),
     previewDuration: document.getElementById('preview-duration'),
     clearFileBtn: document.getElementById('clear-file-btn'),
+    uploadLimitsPill: document.getElementById('upload-limits-pill'),
     analysisModeSelector: document.getElementById('analysis-mode-selector'),
     duprConfigPanel: document.getElementById('dupr-config-panel'),
     duprScopeSelector: document.getElementById('dupr-scope-selector'),
@@ -799,12 +805,70 @@
     });
   }
 
+  function updateLimitsPillText() {
+    if (!el.uploadLimitsPill) return;
+    const isDupr = state.analysisMode === 'dupr_only';
+    el.uploadLimitsPill.textContent = isDupr
+      ? 'MP4 / MOV / WebM · ≤ 2 GB (Auto-Downsize) · ≤ 20 min'
+      : 'MP4 / MOV / WebM · ≤ 2 GB (Auto-Downsize) · ≤ 5 min';
+  }
+
+  function revalidateSelectedFile() {
+    const file = state.selectedFile;
+    if (!file) return false;
+    const meta = state.selectedMeta;
+    const isDuprOnly = state.analysisMode === 'dupr_only';
+    const maxDurSec = isDuprOnly ? MAX_DURATION_DUPR_SEC : MAX_DURATION_FULL_SEC;
+
+    el.filePreviewCard.classList.remove('is-invalid', 'is-warning');
+
+    if (file.size > MAX_RAW_FILE_BYTES) {
+      el.filePreviewCard.classList.add('is-invalid');
+      el.previewValidationMsg.textContent = `File exceeds 2 GB maximum limit (${formatBytes(file.size)}). Please trim it first.`;
+      state.fileValid = false;
+      el.analyzeBtn.disabled = true;
+      return false;
+    }
+
+    if (meta && meta.readable && meta.duration !== null && meta.duration > maxDurSec) {
+      el.filePreviewCard.classList.add('is-invalid');
+      el.previewValidationMsg.textContent = isDuprOnly
+        ? `Duration (${formatDuration(meta.duration)}) exceeds the 20-minute maximum limit.`
+        : `Duration (${formatDuration(meta.duration)}) exceeds 5-min Full Analytics limit — switch to AI DUPR Rating Only (up to 20 min).`;
+      state.fileValid = false;
+      el.analyzeBtn.disabled = true;
+      return false;
+    }
+
+    const willAutoDownsize = file.size > AUTO_DOWNSIZE_BYTES;
+    const targetResLabel = !isDuprOnly && state.preset === 'full' ? '1080p' : '720p';
+
+    if (willAutoDownsize) {
+      el.filePreviewCard.classList.add('is-warning');
+      el.previewValidationMsg.textContent = `Large file (${formatBytes(file.size)}) — will auto-downsize to ${targetResLabel} before analysis.`;
+    } else if (meta && !meta.readable) {
+      el.filePreviewCard.classList.add('is-warning');
+      el.previewValidationMsg.textContent = isDuprOnly
+        ? 'Browser could not preview codec metadata; server will validate duration (≤ 20 min).'
+        : 'Browser could not preview codec metadata; server will validate duration (≤ 5 min).';
+    } else {
+      el.previewValidationMsg.textContent = isDuprOnly ? 'Ready for AI DUPR rating' : 'Ready for analysis';
+    }
+
+    state.fileValid = true;
+    el.analyzeBtn.disabled = Boolean(
+      state.activeJobId || state.activeXhr || state.activeCompressionCancel || state.activeChunkUploadAbort
+    );
+    return true;
+  }
+
   async function handleFileSelected(file) {
     if (!file) return;
     hideAlert();
 
     const ext = getFileExtension(file.name);
     state.selectedFile = file;
+    state.selectedMeta = null;
     state.fileValid = false;
 
     el.filePreviewCard.classList.remove('view-hidden', 'is-invalid', 'is-warning');
@@ -831,11 +895,11 @@
       return;
     }
 
-    if (file.size > MAX_FILE_BYTES) {
+    if (file.size > MAX_RAW_FILE_BYTES) {
       el.filePreviewCard.classList.add('is-invalid');
       el.previewResolution.textContent = '—';
       el.previewDuration.textContent = '—';
-      el.previewValidationMsg.textContent = `File exceeds 200 MB limit (${formatBytes(file.size)}). Please trim or compress it first.`;
+      el.previewValidationMsg.textContent = `File exceeds 2 GB maximum limit (${formatBytes(file.size)}). Please trim it first.`;
       return;
     }
 
@@ -847,45 +911,27 @@
     if (meta.readable) {
       el.previewResolution.textContent = meta.width && meta.height ? `${meta.width} × ${meta.height}` : 'Unknown';
       el.previewDuration.textContent = meta.duration !== null ? formatDuration(meta.duration) : 'Unknown';
-
-      if (meta.duration !== null && meta.duration > MAX_DURATION_SEC) {
-        el.filePreviewCard.classList.add('is-invalid');
-        el.previewValidationMsg.textContent = `Duration (${formatDuration(meta.duration)}) exceeds the 5-minute maximum limit.`;
-        state.fileValid = false;
-        el.analyzeBtn.disabled = true;
-        return;
-      }
-
-      el.previewValidationMsg.textContent = state.analysisMode === 'dupr_only' ? 'Ready for AI DUPR rating' : 'Ready for analysis';
-      state.fileValid = true;
-      el.analyzeBtn.disabled = Boolean(state.activeJobId || state.activeXhr);
-      initCalibrationVideo(file, meta);
-      if (state.analysisMode !== 'full' && el.courtCalibCard) {
-        el.courtCalibCard.classList.add('view-hidden');
-      }
-      if (window.AnalyticsDupr) {
-        window.AnalyticsDupr.initTaggingVideo(file, meta, state.analysisMode === 'dupr_only');
-      }
     } else {
-      el.filePreviewCard.classList.add('is-warning');
       el.previewResolution.textContent = 'Auto';
       el.previewDuration.textContent = 'Auto';
-      el.previewValidationMsg.textContent = 'Browser could not preview codec metadata; server will validate duration (≤ 5 min).';
-      state.fileValid = true;
-      el.analyzeBtn.disabled = Boolean(state.activeJobId || state.activeXhr);
-      initCalibrationVideo(file, meta);
-      if (state.analysisMode !== 'full' && el.courtCalibCard) {
-        el.courtCalibCard.classList.add('view-hidden');
-      }
-      if (window.AnalyticsDupr) {
-        window.AnalyticsDupr.initTaggingVideo(file, meta, state.analysisMode === 'dupr_only');
-      }
+    }
+
+    const isValid = revalidateSelectedFile();
+    if (!isValid) return;
+
+    initCalibrationVideo(file, meta);
+    if (state.analysisMode !== 'full' && el.courtCalibCard) {
+      el.courtCalibCard.classList.add('view-hidden');
+    }
+    if (window.AnalyticsDupr) {
+      window.AnalyticsDupr.initTaggingVideo(file, meta, state.analysisMode === 'dupr_only');
     }
   }
 
   function setAnalysisMode(mode) {
     state.analysisMode = mode === 'dupr_only' ? 'dupr_only' : 'full';
     const isDuprOnly = state.analysisMode === 'dupr_only';
+    updateLimitsPillText();
 
     if (el.analysisModeSelector) {
       el.analysisModeSelector.querySelectorAll('.mode-card').forEach((btn) => {
@@ -897,7 +943,7 @@
 
     document.querySelectorAll('.full-analytics-only').forEach((node) => {
       if (node.id === 'court-calibration-card') {
-        const hasCalib = !isDuprOnly && state.selectedFile && state.fileValid && state.selectedMeta && state.selectedMeta.readable;
+        const hasCalib = !isDuprOnly && state.selectedFile && state.selectedMeta && state.selectedMeta.readable;
         node.classList.toggle('view-hidden', !hasCalib);
       } else {
         node.classList.toggle('view-hidden', isDuprOnly);
@@ -908,16 +954,22 @@
       el.duprConfigPanel.classList.toggle('view-hidden', !isDuprOnly);
     }
 
-    if (el.duprTagCard) {
-      const showTag = isDuprOnly && state.selectedFile && state.fileValid && state.selectedMeta && state.selectedMeta.readable;
-      el.duprTagCard.classList.toggle('view-hidden', !showTag);
-    }
-
     if (el.analyzeBtnLabel) {
       el.analyzeBtnLabel.textContent = isDuprOnly ? 'Run AI DUPR Rating Only' : 'Analyze Pickleball Video';
     }
-    if (state.fileValid && el.previewValidationMsg && !el.filePreviewCard.classList.contains('is-warning')) {
-      el.previewValidationMsg.textContent = isDuprOnly ? 'Ready for AI DUPR rating' : 'Ready for analysis';
+
+    if (state.selectedFile) {
+      revalidateSelectedFile();
+      if (el.duprTagCard) {
+        const showTag = isDuprOnly && state.fileValid && state.selectedMeta && state.selectedMeta.readable;
+        el.duprTagCard.classList.toggle('view-hidden', !showTag);
+      }
+      if (!isDuprOnly && el.courtCalibCard) {
+        const showCalib = state.fileValid && state.selectedMeta && state.selectedMeta.readable;
+        el.courtCalibCard.classList.toggle('view-hidden', !showCalib);
+      }
+    } else if (el.duprTagCard) {
+      el.duprTagCard.classList.add('view-hidden');
     }
   }
 
@@ -978,6 +1030,9 @@
         btn.classList.toggle('active', isCurrent);
         btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
       });
+      if (state.selectedFile) {
+        revalidateSelectedFile();
+      }
     });
 
     el.browseBtn.addEventListener('click', (e) => {
@@ -1103,6 +1158,18 @@
   }
 
   function renderJobProgress(job) {
+    if (job.stage === 'optimizing') {
+      resetStepperLabels();
+      el.progressStatusBadge.classList.add('status-processing');
+      el.progressStatusBadge.textContent = 'Optimizing';
+      updateStepper('uploading', job);
+      const optPct = Math.max(2, Math.min(99, pct || 2));
+      el.progressBarFill.style.width = `${optPct.toFixed(0)}%`;
+      el.progressStageDetail.textContent = `Auto-downsizing large video via EC2 ffmpeg... ${optPct.toFixed(0)}%`;
+      el.progressEtaText.textContent = `${optPct.toFixed(0)}%`;
+      return;
+    }
+
     const isDuprOnly = job.analysisMode === 'dupr_only' || String(job.stage || '').startsWith('dupr_');
     showProgressPanel(job.filename, isDuprOnly ? 'AI DUPR' : job.preset);
 
@@ -1197,43 +1264,47 @@
     return serverMsg || `Request failed with status ${status}.`;
   }
 
-  function startUploadAndAnalyze() {
-    if (!state.selectedFile || !state.fileValid) return;
-    if (state.activeXhr || state.activeJobId) return;
-
-    hideAlert();
-    const file = state.selectedFile;
-    const isDuprOnly = state.analysisMode === 'dupr_only';
-    const filters = getSelectedFilters();
-    const filtersParam = filters.length > 0 ? filters.join(',') : 'none';
-    let url = isDuprOnly
-      ? `/api/analytics/jobs?filename=${encodeURIComponent(file.name)}&analysisMode=dupr_only&deferStart=1`
-      : `/api/analytics/jobs?filename=${encodeURIComponent(file.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
-    if (!isDuprOnly && state.courtCalibration === 'manual' && Array.isArray(state.courtCorners) && state.courtCorners.length === 4) {
-      url += `&courtCorners=${encodeURIComponent(JSON.stringify(state.courtCorners))}`;
+  async function triggerDuprAfterUpload(jobId, playerAnchors) {
+    const rateRes = await fetch(`/api/analytics/jobs/${encodeURIComponent(jobId)}/dupr-rate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: state.duprScope,
+        qualityTier: state.duprTier,
+        durationSec: state.selectedDurationSec || 0,
+        playerAnchors
+      })
+    });
+    const ratePayload = await rateRes.json().catch(() => ({}));
+    if (!rateRes.ok || !ratePayload.job) {
+      throw new Error(ratePayload.error || `AI DUPR start failed (HTTP ${rateRes.status})`);
     }
+    return ratePayload.job;
+  }
 
-    showProgressPanel(file.name, isDuprOnly ? 'AI DUPR' : state.preset);
-    if (isDuprOnly) applyDuprStepperLabels();
-    else resetStepperLabels();
+  function sendDirectXhrUpload(uploadFile, { url, isDuprOnly, playerAnchors, compressedNote }) {
     el.progressStatusBadge.className = 'status-badge status-uploading';
     el.progressStatusBadge.textContent = 'Uploading';
     updateStepper('uploading');
     el.progressBarFill.style.width = '0%';
-    el.progressStageDetail.textContent = `Uploading 0 MB of ${formatBytes(file.size)}...`;
+    el.progressStageDetail.textContent = compressedNote
+      ? `Uploading 0 MB of ${formatBytes(uploadFile.size)} (${compressedNote})...`
+      : `Uploading 0 MB of ${formatBytes(uploadFile.size)}...`;
     el.progressEtaText.textContent = '0%';
 
     const xhr = new XMLHttpRequest();
     state.activeXhr = xhr;
 
     xhr.open('POST', url, true);
-    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    xhr.setRequestHeader('Content-Type', uploadFile.type || 'application/octet-stream');
 
     xhr.upload.onprogress = (evt) => {
       if (!evt.lengthComputable) return;
       const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
       el.progressBarFill.style.width = `${pct}%`;
-      el.progressStageDetail.textContent = `Uploading ${formatBytes(evt.loaded)} of ${formatBytes(evt.total)}...`;
+      el.progressStageDetail.textContent = compressedNote
+        ? `Uploading ${formatBytes(evt.loaded)} of ${formatBytes(evt.total)} (${compressedNote})...`
+        : `Uploading ${formatBytes(evt.loaded)} of ${formatBytes(evt.total)}...`;
       el.progressEtaText.textContent = `${pct}%`;
     };
 
@@ -1249,24 +1320,10 @@
       if (xhr.status >= 200 && xhr.status < 300 && payload && payload.job) {
         if (isDuprOnly) {
           try {
-            const playerAnchors = window.AnalyticsDupr ? window.AnalyticsDupr.captureAnchors() : [];
-            const rateRes = await fetch(`/api/analytics/jobs/${encodeURIComponent(payload.job.id)}/dupr-rate`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                mode: state.duprScope,
-                qualityTier: state.duprTier,
-                durationSec: state.selectedDurationSec || 0,
-                playerAnchors
-              })
-            });
-            const ratePayload = await rateRes.json().catch(() => ({}));
-            if (!rateRes.ok || !ratePayload.job) {
-              throw new Error(ratePayload.error || `AI DUPR start failed (HTTP ${rateRes.status})`);
-            }
-            state.activeJobId = ratePayload.job.id;
-            renderJobProgress(ratePayload.job);
-            startPolling(ratePayload.job.id);
+            const startedJob = await triggerDuprAfterUpload(payload.job.id, playerAnchors);
+            state.activeJobId = startedJob.id;
+            renderJobProgress(startedJob);
+            startPolling(startedJob.id);
             fetchRecentJobs();
           } catch (err) {
             showAlert('AI DUPR Failed to Start', err.message || 'Could not start AI DUPR rating.');
@@ -1298,7 +1355,254 @@
       hideProgressPanel();
     };
 
-    xhr.send(file);
+    xhr.send(uploadFile);
+  }
+
+  async function uploadViaChunksAndServerDownsize(file, { isDuprOnly, filters, courtCorners, playerAnchors }) {
+    let uploadId = null;
+    let cancelled = false;
+    state.activeChunkUploadAbort = () => {
+      cancelled = true;
+      if (uploadId) {
+        fetch(`/api/analytics/uploads/${encodeURIComponent(uploadId)}`, { method: 'DELETE' }).catch(() => {});
+      }
+    };
+
+    const keepAudio = filters.includes('keep_audio');
+    el.progressStatusBadge.className = 'status-badge status-uploading';
+    el.progressStatusBadge.textContent = 'Uploading';
+    updateStepper('uploading');
+    el.progressBarFill.style.width = '0%';
+    el.progressStageDetail.textContent = `Initializing chunked upload (${formatBytes(file.size)}) for server auto-downsize...`;
+    el.progressEtaText.textContent = '0%';
+
+    try {
+      const initRes = await fetch('/api/analytics/uploads/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: file.name,
+          fileSizeBytes: file.size,
+          analysisMode: isDuprOnly ? 'dupr_only' : 'full',
+          preset: state.preset,
+          filters,
+          courtCorners,
+          deferStart: isDuprOnly,
+          keepAudio,
+        }),
+      });
+      const initData = await initRes.json().catch(() => ({}));
+      if (!initRes.ok || !initData.uploadId) {
+        throw new Error(getFriendlyHttpError(initRes.status, initData.error));
+      }
+      uploadId = initData.uploadId;
+      const chunkSize = Number(initData.chunkSizeBytes) || 8 * 1024 * 1024;
+      const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
+
+      for (let i = 0; i < totalChunks; i++) {
+        if (cancelled) return;
+        const start = i * chunkSize;
+        const end = Math.min(file.size, start + chunkSize);
+        const slice = file.slice(start, end);
+
+        const chunkRes = await fetch(
+          `/api/analytics/uploads/${encodeURIComponent(uploadId)}/chunk?index=${i}`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: slice,
+          }
+        );
+        const chunkData = await chunkRes.json().catch(() => ({}));
+        if (!chunkRes.ok) {
+          throw new Error(getFriendlyHttpError(chunkRes.status, chunkData.error));
+        }
+
+        const pct = Math.min(100, Math.round((end / file.size) * 100));
+        el.progressBarFill.style.width = `${pct}%`;
+        el.progressStageDetail.textContent = `Uploading ${formatBytes(end)} of ${formatBytes(file.size)} (server will auto-downsize)...`;
+        el.progressEtaText.textContent = `${pct}%`;
+      }
+
+      if (cancelled) return;
+
+      el.progressStatusBadge.className = 'status-badge status-processing';
+      el.progressStatusBadge.textContent = 'Optimizing';
+      el.progressStageDetail.textContent = 'Starting EC2 ffmpeg auto-downsize...';
+      el.progressEtaText.textContent = '2%';
+
+      const compRes = await fetch(`/api/analytics/uploads/${encodeURIComponent(uploadId)}/complete`, {
+        method: 'POST',
+      });
+      const compData = await compRes.json().catch(() => ({}));
+      if (!compRes.ok || !compData.job) {
+        throw new Error(getFriendlyHttpError(compRes.status, compData.error));
+      }
+
+      state.activeChunkUploadAbort = null;
+      const job = compData.job;
+      state.activeJobId = job.id;
+      renderJobProgress(job);
+
+      if (!isDuprOnly) {
+        startPolling(job.id);
+        fetchRecentJobs();
+        return;
+      }
+
+      // Wait for server ffmpeg downsize to finish ('uploaded'), then trigger AI DUPR
+      const waitOptimize = async () => {
+        if (state.activeJobId !== job.id) return;
+        try {
+          const pollRes = await fetch(`/api/analytics/jobs/${encodeURIComponent(job.id)}`, { cache: 'no-store' });
+          if (!pollRes.ok) throw new Error(`HTTP ${pollRes.status}`);
+          const pd = await pollRes.json();
+          const cur = pd && pd.job;
+          if (!cur) throw new Error('Missing job');
+
+          if (cur.status === 'failed') {
+            state.activeJobId = null;
+            hideProgressPanel();
+            showAlert('Auto-Downsize Failed', cur.error || 'Server failed to downsize video.');
+            fetchRecentJobs();
+            return;
+          }
+          if (cur.status === 'uploaded') {
+            const started = await triggerDuprAfterUpload(cur.id, playerAnchors);
+            renderJobProgress(started);
+            startPolling(started.id);
+            fetchRecentJobs();
+            return;
+          }
+          renderJobProgress(cur);
+          state.pollTimer = setTimeout(waitOptimize, POLL_INTERVAL_MS);
+        } catch (_) {
+          state.pollTimer = setTimeout(waitOptimize, POLL_INTERVAL_MS * 2);
+        }
+      };
+      state.pollTimer = setTimeout(waitOptimize, POLL_INTERVAL_MS);
+    } catch (err) {
+      state.activeChunkUploadAbort = null;
+      if (uploadId) {
+        fetch(`/api/analytics/uploads/${encodeURIComponent(uploadId)}`, { method: 'DELETE' }).catch(() => {});
+      }
+      if (!cancelled) {
+        showAlert('Upload Failed', err.message || 'Unable to upload large video.');
+        hideProgressPanel();
+      }
+    }
+  }
+
+  async function startUploadAndAnalyze() {
+    if (!state.selectedFile || !state.fileValid) return;
+    if (state.activeXhr || state.activeJobId || state.activeCompressionCancel || state.activeChunkUploadAbort) return;
+
+    hideAlert();
+    const origFile = state.selectedFile;
+    const isDuprOnly = state.analysisMode === 'dupr_only';
+    const filters = getSelectedFilters();
+    const filtersParam = filters.length > 0 ? filters.join(',') : 'none';
+    const keepAudio = filters.includes('keep_audio');
+    const manualCorners = !isDuprOnly && state.courtCalibration === 'manual' && Array.isArray(state.courtCorners) && state.courtCorners.length === 4
+      ? state.courtCorners
+      : null;
+
+    // Capture anchor thumbnails from the loaded local video BEFORE compressing/replacing
+    const playerAnchors = isDuprOnly && window.AnalyticsDupr ? window.AnalyticsDupr.captureAnchors() : [];
+
+    let url = isDuprOnly
+      ? `/api/analytics/jobs?filename=${encodeURIComponent(origFile.name)}&analysisMode=dupr_only&deferStart=1`
+      : `/api/analytics/jobs?filename=${encodeURIComponent(origFile.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
+    if (manualCorners) {
+      url += `&courtCorners=${encodeURIComponent(JSON.stringify(manualCorners))}`;
+    }
+
+    showProgressPanel(origFile.name, isDuprOnly ? 'AI DUPR' : state.preset);
+    if (isDuprOnly) applyDuprStepperLabels();
+    else resetStepperLabels();
+
+    if (origFile.size <= AUTO_DOWNSIZE_BYTES) {
+      sendDirectXhrUpload(origFile, { url, isDuprOnly, playerAnchors, compressedNote: null });
+      return;
+    }
+
+    // Hybrid Step 1: Browser WebCodecs downsize first
+    const compressor = window.AnalyticsCompress;
+    if (compressor && compressor.isWebCodecsSupported()) {
+      const targetResLabel = !isDuprOnly && state.preset === 'full' ? '1080p' : '720p';
+      el.progressStatusBadge.className = 'status-badge status-processing';
+      el.progressStatusBadge.textContent = 'Optimizing';
+      updateStepper('uploading');
+      el.progressBarFill.style.width = '0%';
+      el.progressStageDetail.textContent = `Auto-downsizing ${formatBytes(origFile.size)} → ${targetResLabel} H.264 in browser...`;
+      el.progressEtaText.textContent = '0%';
+
+      let userCancelled = false;
+      try {
+        const res = await compressor.compressVideoFile(
+          origFile,
+          {
+            durationSec: state.selectedDurationSec || 180,
+            width: state.selectedMeta && state.selectedMeta.width,
+            height: state.selectedMeta && state.selectedMeta.height,
+            preset: state.preset,
+            analysisMode: state.analysisMode,
+            keepAudio,
+          },
+          {
+            onController: (ctrl) => {
+              state.activeCompressionCancel = async () => {
+                userCancelled = true;
+                if (ctrl && typeof ctrl.cancel === 'function') await ctrl.cancel();
+              };
+            },
+            onProgress: (ratio) => {
+              const pct = Math.max(0, Math.min(99, Math.round(ratio * 100)));
+              el.progressBarFill.style.width = `${pct}%`;
+              el.progressStageDetail.textContent = `Auto-downsizing ${formatBytes(origFile.size)} → ${targetResLabel} H.264... ${pct}%`;
+              el.progressEtaText.textContent = `${pct}%`;
+            },
+          }
+        );
+
+        state.activeCompressionCancel = null;
+        if (userCancelled) {
+          hideProgressPanel();
+          return;
+        }
+
+        const outFile = res.file;
+        let outUrl = isDuprOnly
+          ? `/api/analytics/jobs?filename=${encodeURIComponent(outFile.name)}&analysisMode=dupr_only&deferStart=1`
+          : `/api/analytics/jobs?filename=${encodeURIComponent(outFile.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
+        if (manualCorners) {
+          outUrl += `&courtCorners=${encodeURIComponent(JSON.stringify(manualCorners))}`;
+        }
+
+        sendDirectXhrUpload(outFile, {
+          url: outUrl,
+          isDuprOnly,
+          playerAnchors,
+          compressedNote: `shrunk from ${formatBytes(origFile.size)}`,
+        });
+        return;
+      } catch (compErr) {
+        state.activeCompressionCancel = null;
+        if (userCancelled || (compErr && compErr.cancelled)) {
+          hideProgressPanel();
+          return;
+        }
+        console.warn('Browser auto-downsize falling back to server ffmpeg:', compErr && compErr.message);
+      }
+    }
+
+    // Hybrid Step 2: Chunked 8 MB upload + EC2 ffmpeg auto-downsize fallback
+    await uploadViaChunksAndServerDownsize(origFile, {
+      isDuprOnly,
+      filters,
+      courtCorners: manualCorners,
+      playerAnchors,
+    });
   }
 
   // --- Polling & Cancellation ---
@@ -1361,6 +1665,22 @@
   }
 
   async function cancelActiveJob() {
+    if (state.activeCompressionCancel) {
+      const fn = state.activeCompressionCancel;
+      state.activeCompressionCancel = null;
+      try { await fn(); } catch {}
+      hideProgressPanel();
+      return;
+    }
+
+    if (state.activeChunkUploadAbort) {
+      const fn = state.activeChunkUploadAbort;
+      state.activeChunkUploadAbort = null;
+      try { fn(); } catch {}
+      hideProgressPanel();
+      return;
+    }
+
     if (state.activeXhr) {
       state.activeXhr.abort();
       state.activeXhr = null;
