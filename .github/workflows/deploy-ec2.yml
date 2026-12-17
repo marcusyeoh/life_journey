@@ -60,6 +60,12 @@ jobs:
             --exclude="*.orig" \
             --exclude="*.patch" \
             --exclude=".env" \
+            --exclude=".venv_analytics" \
+            --exclude="analytics_data" \
+            --exclude="__pycache__" \
+            --exclude="*.pt" \
+            --exclude="node_modules" \
+            --exclude="market_insights_src/dist" \
             -e "ssh -i ~/.ssh/id_rsa -o StrictHostKeyChecking=no" \
             ./ "$EC2_USER@$EC2_HOST:/home/admin/life_journey/"
           if [ -f .env ]; then
