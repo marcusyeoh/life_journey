@@ -56,3 +56,7 @@ index
 zbpack.json
 /scratch/
 *.xlsx
+
+# Market Insights React/Vite frontend
+node_modules/
+market_insights_src/dist/
