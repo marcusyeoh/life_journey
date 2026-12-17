@@ -2,6 +2,7 @@ import React from 'react';
 import { Card } from '../tremor/Card';
 import { CategoryBar } from '../tremor/CategoryBar';
 import {
+  buildDurationBreakdown,
   computeNumericStats,
   formatNum,
   type DrilldownTarget,
@@ -88,6 +89,11 @@ export const KpiGrid: React.FC<KpiGridProps> = ({
   const durStats = computeNumericStats(
     total,
     meets.map((m) => m.hours)
+  );
+  const durationRows = buildDurationBreakdown(meets);
+  const modalDuration = durationRows.reduce<(typeof durationRows)[number] | null>(
+    (best, row) => (!best || row.count > best.count ? row : best),
+    null
   );
 
   const pricedPct = total > 0 ? Math.round((feeStats.priced_count / total) * 100) : 0;
@@ -202,6 +208,14 @@ export const KpiGrid: React.FC<KpiGridProps> = ({
           <span className="text-xs text-gray-500 dark:text-gray-400">median</span>
         </div>
         <div className="mt-3 space-y-1.5 text-xs text-gray-600 dark:text-gray-400">
+          <div className="flex items-center justify-between gap-2">
+            <span>Most popular:</span>
+            <span className="font-mono font-medium tabular-nums text-gray-900 dark:text-gray-100">
+              {modalDuration && modalDuration.count > 0
+                ? `${modalDuration.key} (${Math.round(modalDuration.share)}%)`
+                : '—'}
+            </span>
+          </div>
           <div className="flex items-center justify-between gap-2">
             <span>Peak (&gt;6pm / Wkend)</span>
             <span className="font-mono font-medium tabular-nums text-gray-900 dark:text-gray-100">

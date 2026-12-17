@@ -2,6 +2,8 @@ export type WindowMode = 'primary' | 'benchmark' | 'all';
 
 export type RegionFilter = 'all' | 'KL City' | 'Selangor / Klang Valley';
 
+export type DurationFilter = 'all' | '<=1.5h' | '2h' | '2.5h' | '3h' | '3.5h' | '4h+';
+
 export type SortKey =
   | 'date_asc'
   | 'date_desc'
@@ -17,6 +19,7 @@ export type SortKey =
 export type DrilldownType =
   | 'session_band'
   | 'hourly_band'
+  | 'duration_band'
   | 'skill'
   | 'region'
   | 'sub_area'
@@ -97,7 +100,23 @@ export interface FilterState {
   excludeCoaching: boolean;
   format: string;
   skill: string;
+  duration: DurationFilter;
   search: string;
+}
+
+export interface DurationBandDef {
+  key: Exclude<DurationFilter, 'all'>;
+  label: string;
+  match: (v: number) => boolean;
+}
+
+export interface DurationBreakdownRow {
+  key: Exclude<DurationFilter, 'all'>;
+  label: string;
+  count: number;
+  share: number;
+  medianFee: number | null;
+  medianRate: number | null;
 }
 
 export interface BandDef {
@@ -212,6 +231,15 @@ export const HOURLY_BANDS: readonly BandDef[] = [
   { key: '10-12', label: '10–12', match: (v) => v >= 10 && v < 12 },
   { key: '12-15', label: '12–15', match: (v) => v >= 12 && v < 15 },
   { key: '15+', label: '15+', match: (v) => v >= 15 },
+];
+
+export const DURATION_BANDS: readonly DurationBandDef[] = [
+  { key: '<=1.5h', label: '≤1.5h', match: (h) => h <= 1.5 },
+  { key: '2h', label: '2h', match: (h) => h > 1.5 && h <= 2.25 },
+  { key: '2.5h', label: '2.5h', match: (h) => h > 2.25 && h <= 2.75 },
+  { key: '3h', label: '3h', match: (h) => h > 2.75 && h <= 3.25 },
+  { key: '3.5h', label: '3.5h', match: (h) => h > 3.25 && h <= 3.75 },
+  { key: '4h+', label: '4h+', match: (h) => h > 3.75 },
 ];
 
 export const TIME_BUCKETS: readonly TimeBucketDef[] = [
@@ -333,6 +361,9 @@ export function filterMeets(meets: MeetRecord[], filters: Partial<FilterState>):
   const excludeCoaching = Boolean(filters.excludeCoaching);
   const format = filters.format || 'all';
   const skill = filters.skill || 'all';
+  const duration = filters.duration || 'all';
+  const durationBand =
+    duration !== 'all' ? DURATION_BANDS.find((b) => b.key === duration) ?? null : null;
   const search = (filters.search || '').trim().toLowerCase();
 
   return meets.filter((m) => {
@@ -341,6 +372,11 @@ export function filterMeets(meets: MeetRecord[], filters: Partial<FilterState>):
     if (excludeCoaching && m.is_coaching_or_drill) return false;
     if (format !== 'all' && m.primary_format !== format) return false;
     if (skill !== 'all' && m.skill_bucket !== skill) return false;
+    if (durationBand) {
+      if (typeof m.hours !== 'number' || !Number.isFinite(m.hours) || !durationBand.match(m.hours)) {
+        return false;
+      }
+    }
     if (search) {
       const hay = [
         m.title || '',
@@ -451,6 +487,32 @@ export function buildSessionBands(meets: MeetRecord[]): BandCount[] {
 
 export function buildHourlyBands(meets: MeetRecord[]): BandCount[] {
   return buildBands(meets, 'rate_per_hour_myr', HOURLY_BANDS);
+}
+
+export function buildDurationBreakdown(meets: MeetRecord[]): DurationBreakdownRow[] {
+  const withHours = meets.filter(
+    (m) => typeof m.hours === 'number' && Number.isFinite(m.hours)
+  );
+  const totalWithHours = withHours.length;
+  return DURATION_BANDS.map((band) => {
+    const subset = withHours.filter((m) => band.match(m.hours as number));
+    const feeStats = computeNumericStats(
+      subset.length,
+      subset.map((m) => m.fee_myr)
+    );
+    const rateStats = computeNumericStats(
+      subset.length,
+      subset.map((m) => m.rate_per_hour_myr)
+    );
+    return {
+      key: band.key,
+      label: band.label,
+      count: subset.length,
+      share: totalWithHours > 0 ? (round2((subset.length / totalWithHours) * 100) ?? 0) : 0,
+      medianFee: feeStats.median,
+      medianRate: rateStats.median,
+    };
+  });
 }
 
 export function buildSkillBreakdown(meets: MeetRecord[]): SkillBreakdownRow[] {
@@ -660,6 +722,13 @@ export function filterByDrilldown(
         typeof m.rate_per_hour_myr === 'number' &&
         Number.isFinite(m.rate_per_hour_myr) &&
         hBand.match(m.rate_per_hour_myr)
+    );
+  }
+  if (type === 'duration_band') {
+    const dBand = DURATION_BANDS.find((b) => b.key === value);
+    if (!dBand) return [];
+    return meets.filter(
+      (m) => typeof m.hours === 'number' && Number.isFinite(m.hours) && dBand.match(m.hours)
     );
   }
   if (type === 'skill') {

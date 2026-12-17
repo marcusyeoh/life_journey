@@ -5,6 +5,7 @@ import { BarChart } from '../tremor/BarChart';
 import { BarList, type BarListColor } from '../tremor/BarList';
 import { CategoryBar } from '../tremor/CategoryBar';
 import { DayTimeHeatmap } from './DayTimeHeatmap';
+import { DurationChartCard } from './DurationChartCard';
 import {
   FORMAT_ORDER,
   buildGeoTop,
@@ -225,7 +226,14 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
         </Card>
       </div>
 
-      {/* Row 2: Day × Time-of-Day Heatmap */}
+      {/* Row 2: Session Duration (Game Length) Supply & Pricing */}
+      <DurationChartCard
+        meets={meets}
+        selectedDrilldown={selectedDrilldown}
+        onDrilldown={onDrilldown}
+      />
+
+      {/* Row 3: Day × Time-of-Day Heatmap */}
       <DayTimeHeatmap
         meets={meets}
         windowMode={windowMode}

@@ -30,6 +30,7 @@ const DEFAULT_FILTERS: FilterState = {
   excludeCoaching: false,
   format: 'all',
   skill: 'all',
+  duration: 'all',
   search: '',
 };
 
@@ -181,6 +182,7 @@ export default function App() {
               }
               onFormatChange={(format) => setFilters((prev) => ({ ...prev, format }))}
               onSkillChange={(skill) => setFilters((prev) => ({ ...prev, skill }))}
+              onDurationChange={(duration) => setFilters((prev) => ({ ...prev, duration }))}
               onReset={handleResetFilters}
             />
 

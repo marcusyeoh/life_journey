@@ -5,8 +5,10 @@ import { Button } from '../tremor/Button';
 import { Card } from '../tremor/Card';
 import { Switch } from '../tremor/Switch';
 import {
+  DURATION_BANDS,
   FORMAT_ORDER,
   SKILL_ORDER,
+  type DurationFilter,
   type FilterState,
   type RegionFilter,
   type WindowMode,
@@ -23,6 +25,7 @@ export interface FilterBarProps {
   onExcludeCoachingChange: (exclude: boolean) => void;
   onFormatChange: (format: string) => void;
   onSkillChange: (skill: string) => void;
+  onDurationChange: (duration: DurationFilter) => void;
   onReset: () => void;
 }
 
@@ -48,6 +51,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   onExcludeCoachingChange,
   onFormatChange,
   onSkillChange,
+  onDurationChange,
   onReset,
 }) => {
   const isModified =
@@ -56,6 +60,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
     filters.excludeCoaching ||
     filters.format !== 'all' ||
     filters.skill !== 'all' ||
+    filters.duration !== 'all' ||
     filters.search.trim() !== '' ||
     hasActiveDrilldown;
 
@@ -201,6 +206,29 @@ export const FilterBar: React.FC<FilterBarProps> = ({
               {SKILL_ORDER.map((tier) => (
                 <option key={tier} value={tier}>
                   {tier}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label htmlFor="filter-duration" className="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-400">
+            <span className="font-medium text-gray-700 dark:text-gray-300">Duration</span>
+            <select
+              id="filter-duration"
+              name="duration"
+              aria-label="Filter by session duration"
+              value={filters.duration}
+              onChange={(e) => onDurationChange(e.target.value as DurationFilter)}
+              className={cx(
+                'rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-800 shadow-xs transition-colors',
+                'dark:border-gray-800 dark:bg-gray-950 dark:text-gray-200',
+                focusInput
+              )}
+            >
+              <option value="all">All Durations</option>
+              {DURATION_BANDS.map((band) => (
+                <option key={band.key} value={band.key}>
+                  {band.label}
                 </option>
               ))}
             </select>
