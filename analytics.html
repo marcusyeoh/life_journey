@@ -13,7 +13,7 @@
   <meta property="og:title" content="Video Analytics - Life Journey Pickleball">
   <meta property="og:description" content="Analyze pickleball match footage for rallies, court zones, kitchen presence, and heatmaps.">
   <meta property="og:image" content="https://life-journey-pickle.vercel.app/favicon.png">
-  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="icon" type="image/png" href="logo_transparent.png">
 
   <!-- Material Symbols Outlined -->
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet">
@@ -25,7 +25,7 @@
 
   <!-- Design System & Studio CSS -->
   <link rel="stylesheet" href="index.css?v=2.57">
-  <link rel="stylesheet" href="analytics.css?v=2.5">
+  <link rel="stylesheet" href="analytics.css?v=2.6">
 
   <script>
     // Initialize theme based on preference, defaulting to light mode (daylight)
@@ -68,44 +68,6 @@
       <div class="studio-status-pill" id="queue-status-pill">
         <span class="pulse-dot"></span>
         <span id="queue-status-text">Engine Ready · Saved Until Deleted</span>
-      </div>
-      <!-- Optional Player Visual ID Tagging Card (AI DUPR Mode) -->
-      <div id="dupr-tag-card" class="court-calibration-card dupr-tag-card view-hidden">
-        <div class="calib-header">
-          <div class="calib-title-group">
-            <div class="calib-title-row">
-              <span class="material-symbols-outlined calib-icon">person_pin_circle</span>
-              <h4 class="calib-title">Tap Player to Lock Identity</h4>
-              <span class="limits-pill">Optional</span>
-            </div>
-            <p class="calib-subtitle" id="dupr-tag-status">Optional: click directly on the player you want to rate, or leave untagged for AI auto-detect.</p>
-          </div>
-          <div class="dupr-slot-pills" id="dupr-slot-pills">
-            <button type="button" class="calib-mode-btn dupr-slot-pill active" data-player="P1">P1</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P2">P2</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P3">P3</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P4">P4</button>
-          </div>
-        </div>
-
-        <div class="calib-toolbar">
-          <input type="text" id="dupr-clothing-note" class="dupr-clothing-input" placeholder='Optional gear cue for P1 (e.g., "Navy shirt, near-right")'>
-          <div class="calib-controls-right">
-            <label class="calib-scrubber-label" for="dupr-frame-slider">
-              <span>Frame</span>
-              <input type="range" id="dupr-frame-slider" min="0" max="95" value="5" step="1">
-              <span id="dupr-frame-time" class="calib-frame-time">0:00</span>
-            </label>
-            <button type="button" id="dupr-clear-tag-btn" class="action-pill-btn secondary-pill calib-reset-btn">
-              <span class="material-symbols-outlined">backspace</span>
-              <span>Clear Tag</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="calib-canvas-wrap">
-          <canvas id="dupr-tag-canvas" aria-label="Click to tag player for AI DUPR rating"></canvas>
-        </div>
       </div>
     </section>
 
@@ -479,6 +441,7 @@
           <div class="progress-badge-row">
             <span class="status-badge status-processing" id="progress-status-badge">Uploading</span>
             <span class="preset-chip" id="progress-preset-pill">balanced</span>
+            <span class="preset-chip savings-chip view-hidden" id="progress-savings-pill"></span>
           </div>
           <h3 class="section-title" id="progress-filename">match_video.mp4</h3>
         </div>
@@ -490,6 +453,10 @@
 
       <!-- Stage Stepper -->
       <div class="stage-stepper" id="stage-stepper">
+        <div class="stage-step view-hidden" data-step="optimizing" id="step-optimizing">
+          <span class="stage-dot"></span>
+          <span class="stage-label" id="step-optimizing-label">Optimizing</span>
+        </div>
         <div class="stage-step active" data-step="uploading">
           <span class="stage-dot"></span>
           <span class="stage-label">Uploading</span>
@@ -519,44 +486,6 @@
         <div class="progress-stats-row">
           <span id="progress-stage-detail">Preparing upload...</span>
           <span id="progress-eta-text">0%</span>
-        </div>
-      </div>
-      <!-- Optional Player Visual ID Tagging Card (AI DUPR Mode) -->
-      <div id="dupr-tag-card" class="court-calibration-card dupr-tag-card view-hidden">
-        <div class="calib-header">
-          <div class="calib-title-group">
-            <div class="calib-title-row">
-              <span class="material-symbols-outlined calib-icon">person_pin_circle</span>
-              <h4 class="calib-title">Tap Player to Lock Identity</h4>
-              <span class="limits-pill">Optional</span>
-            </div>
-            <p class="calib-subtitle" id="dupr-tag-status">Optional: click directly on the player you want to rate, or leave untagged for AI auto-detect.</p>
-          </div>
-          <div class="dupr-slot-pills" id="dupr-slot-pills">
-            <button type="button" class="calib-mode-btn dupr-slot-pill active" data-player="P1">P1</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P2">P2</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P3">P3</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P4">P4</button>
-          </div>
-        </div>
-
-        <div class="calib-toolbar">
-          <input type="text" id="dupr-clothing-note" class="dupr-clothing-input" placeholder='Optional gear cue for P1 (e.g., "Navy shirt, near-right")'>
-          <div class="calib-controls-right">
-            <label class="calib-scrubber-label" for="dupr-frame-slider">
-              <span>Frame</span>
-              <input type="range" id="dupr-frame-slider" min="0" max="95" value="5" step="1">
-              <span id="dupr-frame-time" class="calib-frame-time">0:00</span>
-            </label>
-            <button type="button" id="dupr-clear-tag-btn" class="action-pill-btn secondary-pill calib-reset-btn">
-              <span class="material-symbols-outlined">backspace</span>
-              <span>Clear Tag</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="calib-canvas-wrap">
-          <canvas id="dupr-tag-canvas" aria-label="Click to tag player for AI DUPR rating"></canvas>
         </div>
       </div>
     </section>
@@ -990,44 +919,6 @@
           </article>
         </div>
       </div>
-      <!-- Optional Player Visual ID Tagging Card (AI DUPR Mode) -->
-      <div id="dupr-tag-card" class="court-calibration-card dupr-tag-card view-hidden">
-        <div class="calib-header">
-          <div class="calib-title-group">
-            <div class="calib-title-row">
-              <span class="material-symbols-outlined calib-icon">person_pin_circle</span>
-              <h4 class="calib-title">Tap Player to Lock Identity</h4>
-              <span class="limits-pill">Optional</span>
-            </div>
-            <p class="calib-subtitle" id="dupr-tag-status">Optional: click directly on the player you want to rate, or leave untagged for AI auto-detect.</p>
-          </div>
-          <div class="dupr-slot-pills" id="dupr-slot-pills">
-            <button type="button" class="calib-mode-btn dupr-slot-pill active" data-player="P1">P1</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P2">P2</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P3">P3</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P4">P4</button>
-          </div>
-        </div>
-
-        <div class="calib-toolbar">
-          <input type="text" id="dupr-clothing-note" class="dupr-clothing-input" placeholder='Optional gear cue for P1 (e.g., "Navy shirt, near-right")'>
-          <div class="calib-controls-right">
-            <label class="calib-scrubber-label" for="dupr-frame-slider">
-              <span>Frame</span>
-              <input type="range" id="dupr-frame-slider" min="0" max="95" value="5" step="1">
-              <span id="dupr-frame-time" class="calib-frame-time">0:00</span>
-            </label>
-            <button type="button" id="dupr-clear-tag-btn" class="action-pill-btn secondary-pill calib-reset-btn">
-              <span class="material-symbols-outlined">backspace</span>
-              <span>Clear Tag</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="calib-canvas-wrap">
-          <canvas id="dupr-tag-canvas" aria-label="Click to tag player for AI DUPR rating"></canvas>
-        </div>
-      </div>
     </section>
 
     <!-- Recent Analyses Gallery -->
@@ -1047,44 +938,6 @@
         <div class="recent-empty-state">
           <span class="material-symbols-outlined">sync</span>
           <p>Loading recent analyses...</p>
-        </div>
-      </div>
-      <!-- Optional Player Visual ID Tagging Card (AI DUPR Mode) -->
-      <div id="dupr-tag-card" class="court-calibration-card dupr-tag-card view-hidden">
-        <div class="calib-header">
-          <div class="calib-title-group">
-            <div class="calib-title-row">
-              <span class="material-symbols-outlined calib-icon">person_pin_circle</span>
-              <h4 class="calib-title">Tap Player to Lock Identity</h4>
-              <span class="limits-pill">Optional</span>
-            </div>
-            <p class="calib-subtitle" id="dupr-tag-status">Optional: click directly on the player you want to rate, or leave untagged for AI auto-detect.</p>
-          </div>
-          <div class="dupr-slot-pills" id="dupr-slot-pills">
-            <button type="button" class="calib-mode-btn dupr-slot-pill active" data-player="P1">P1</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P2">P2</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P3">P3</button>
-            <button type="button" class="calib-mode-btn dupr-slot-pill view-hidden" data-player="P4">P4</button>
-          </div>
-        </div>
-
-        <div class="calib-toolbar">
-          <input type="text" id="dupr-clothing-note" class="dupr-clothing-input" placeholder='Optional gear cue for P1 (e.g., "Navy shirt, near-right")'>
-          <div class="calib-controls-right">
-            <label class="calib-scrubber-label" for="dupr-frame-slider">
-              <span>Frame</span>
-              <input type="range" id="dupr-frame-slider" min="0" max="95" value="5" step="1">
-              <span id="dupr-frame-time" class="calib-frame-time">0:00</span>
-            </label>
-            <button type="button" id="dupr-clear-tag-btn" class="action-pill-btn secondary-pill calib-reset-btn">
-              <span class="material-symbols-outlined">backspace</span>
-              <span>Clear Tag</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="calib-canvas-wrap">
-          <canvas id="dupr-tag-canvas" aria-label="Click to tag player for AI DUPR rating"></canvas>
         </div>
       </div>
     </section>
@@ -1209,9 +1062,9 @@
     </div>
   </div>
 
-  <script src="analytics-compress.js?v=1.0"></script>
-  <script src="analytics-dupr.js?v=2.4"></script>
-  <script src="analytics.js?v=2.4"></script>
+  <script src="analytics-compress.js?v=1.1"></script>
+  <script src="analytics-dupr.js?v=2.6"></script>
+  <script src="analytics.js?v=2.6"></script>
 </body>
 
 </html>

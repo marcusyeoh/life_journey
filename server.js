@@ -2,6 +2,7 @@ const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { URL } = require('url');
@@ -747,17 +748,22 @@ function processNextAnalyticsJob() {
     args.push('--court-corners', JSON.stringify(job.courtCorners));
   }
 
+  const analyticsThreads = String(process.env.ANALYTICS_THREADS || '1');
   let child;
   try {
     child = spawn(pythonBin, args, {
       cwd: ROOT_DIR,
       env: {
         ...process.env,
-        OMP_NUM_THREADS: '2',
-        OPENBLAS_NUM_THREADS: '2',
+        OMP_NUM_THREADS: analyticsThreads,
+        OPENBLAS_NUM_THREADS: analyticsThreads,
+        MKL_NUM_THREADS: analyticsThreads,
+        NUMEXPR_NUM_THREADS: analyticsThreads,
+        ORT_DISABLE_CPU_MEM_ARENA: '1',
         PYTHONUNBUFFERED: '1'
       }
     });
+    try { if (child.pid) os.setPriority(child.pid, 10); } catch {}
   } catch (err) {
     cleanupRawInput(jobDir);
     job.status = 'failed';
@@ -1891,9 +1897,12 @@ function transcodeVideoWithFfmpeg({
     const bufKbps = vKbps * 2;
     const scaleFilter = `scale='if(gt(iw,ih),-2,min(iw,${targetShortSide}))':'if(gt(iw,ih),min(ih,${targetShortSide}),-2)'`;
 
+    const ffmpegThreads = String(process.env.FFMPEG_THREADS || '1');
     const args = [
       '-y',
       '-hide_banner',
+      '-threads',
+      ffmpegThreads,
       '-i',
       rawPath,
       '-vf',
@@ -1904,6 +1913,8 @@ function transcodeVideoWithFfmpeg({
       'libx264',
       '-preset',
       'veryfast',
+      '-threads',
+      ffmpegThreads,
       '-pix_fmt',
       'yuv420p',
       '-b:v',
@@ -1923,6 +1934,7 @@ function transcodeVideoWithFfmpeg({
     args.push(outPath);
 
     const child = spawn(ffmpegBin, args, { cwd: ROOT_DIR });
+    try { if (child.pid) os.setPriority(child.pid, 10); } catch {}
     if (jobCtx) jobCtx.child = child;
     let stderrTail = '';
 

@@ -15,9 +15,12 @@ def create_ort_session(model_path: str) -> ort.InferenceSession:
     if not os.path.isfile(model_path):
         raise FileNotFoundError(f"ONNX model not found: {model_path}")
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = int(os.environ.get("OMP_NUM_THREADS", "2"))
+    opts.intra_op_num_threads = int(os.environ.get("OMP_NUM_THREADS", "1"))
     opts.inter_op_num_threads = 1
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    if os.environ.get("ORT_DISABLE_CPU_MEM_ARENA", "1") != "0":
+        opts.enable_cpu_mem_arena = False
+        opts.enable_mem_pattern = False
     return ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
 
 

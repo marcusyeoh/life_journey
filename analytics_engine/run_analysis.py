@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import os
@@ -798,6 +799,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 last_emit_t = now
     finally:
         cap.release()
+
+    # Explicitly release ONNX detector sessions/weights before trajectory post-processing and H.264 encoding
+    court_detector = None
+    player_tracker = None
+    ball_tracker = None
+    gc.collect()
 
     if processed_frames == 0:
         emit({"type": "error", "message": "No frames could be decoded from video."})

@@ -38,6 +38,8 @@
     activeCompressionCancel: null,
     activeChunkUploadAbort: null,
     activeJobId: null,
+    optimizingUsed: false,
+    optimizingJobId: null,
     selectedResultJobId: null,
     selectedResultJob: null,
     repinCorners: DEFAULT_COURT_CORNERS.map((pt) => [...pt]),
@@ -96,9 +98,12 @@
     progressSection: document.getElementById('progress-section'),
     progressStatusBadge: document.getElementById('progress-status-badge'),
     progressPresetPill: document.getElementById('progress-preset-pill'),
+    progressSavingsPill: document.getElementById('progress-savings-pill'),
     progressFilename: document.getElementById('progress-filename'),
     cancelJobBtn: document.getElementById('cancel-job-btn'),
     stageStepper: document.getElementById('stage-stepper'),
+    stepOptimizing: document.getElementById('step-optimizing'),
+    stepOptimizingLabel: document.getElementById('step-optimizing-label'),
     stepQueuedLabel: document.getElementById('step-queued-label'),
     stepAnalyzingLabel: document.getElementById('step-analyzing-label'),
     progressBarFill: document.getElementById('progress-bar-fill'),
@@ -1083,7 +1088,58 @@
   }
 
   // --- Progress & Stepper UI ---
-  const STEP_ORDER = ['uploading', 'queued', 'analyzing', 'transcoding', 'completed'];
+  const STEP_ORDER = ['optimizing', 'uploading', 'queued', 'analyzing', 'transcoding', 'completed'];
+  const PROGRESS_PHASE_CLASSES = ['is-optimizing', 'is-uploading', 'is-analyzing', 'is-completed', 'is-indeterminate'];
+  const VALID_PROGRESS_PHASES = new Set(['optimizing', 'uploading', 'analyzing', 'completed']);
+
+  function setProgressBar(percent, { instant = false, phase = 'uploading', indeterminate = false } = {}) {
+    if (!el.progressBarFill) return;
+    const fill = el.progressBarFill;
+    const wasIndeterminate = fill.classList.contains('is-indeterminate');
+
+    fill.classList.remove(...PROGRESS_PHASE_CLASSES);
+    const safePhase = VALID_PROGRESS_PHASES.has(phase) ? phase : 'uploading';
+    fill.classList.add(`is-${safePhase}`);
+
+    if (indeterminate) {
+      fill.classList.add('is-indeterminate');
+      fill.style.width = '';
+      return;
+    }
+
+    const clamped = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
+    const useInstant = Boolean(instant || wasIndeterminate);
+    if (useInstant) {
+      fill.classList.add('is-instant');
+      fill.style.width = `${clamped}%`;
+      void fill.offsetWidth;
+      requestAnimationFrame(() => {
+        fill.classList.remove('is-instant');
+      });
+    } else {
+      fill.style.width = `${clamped}%`;
+    }
+  }
+
+  function setOptimizingStepVisible(visible) {
+    if (!el.stepOptimizing) return;
+    el.stepOptimizing.classList.toggle('view-hidden', !visible);
+  }
+
+  function resetProgressSavingsPill() {
+    if (!el.progressSavingsPill) return;
+    el.progressSavingsPill.textContent = '';
+    el.progressSavingsPill.classList.add('view-hidden');
+  }
+
+  function formatJobErrorText(rawError) {
+    const msg = String(rawError || '').trim();
+    if (!msg) return 'Analysis failed';
+    if (msg === 'Server restarted before analysis completed.') {
+      return 'Interrupted by server restart — retry with Balanced or Fast Preview';
+    }
+    return msg;
+  }
 
   function updateStepper(activeStep, job = null) {
     const activeIdx = STEP_ORDER.indexOf(activeStep);
@@ -1098,6 +1154,10 @@
         stepEl.classList.add('active');
       }
     });
+
+    if (el.stepOptimizingLabel) {
+      el.stepOptimizingLabel.textContent = 'Optimizing';
+    }
 
     if (job && job.queuePosition && job.status === 'queued') {
       el.stepQueuedLabel.textContent = `Queued (#${job.queuePosition})`;
@@ -1116,7 +1176,9 @@
   }
 
   function showProgressPanel(filename, preset) {
-    el.progressFilename.textContent = filename || 'Video Upload';
+    const label = filename || 'Video Upload';
+    el.progressFilename.textContent = label;
+    el.progressFilename.title = label;
     el.progressPresetPill.textContent = preset || 'balanced';
     el.progressSection.classList.remove('view-hidden');
     el.analyzeBtn.disabled = true;
@@ -1129,6 +1191,7 @@
 
   function resetStepperLabels() {
     const labels = {
+      optimizing: 'Optimizing',
       uploading: 'Uploading',
       queued: 'Queued',
       analyzing: 'Analyzing',
@@ -1144,6 +1207,7 @@
 
   function applyDuprStepperLabels() {
     const labels = {
+      optimizing: 'Optimizing',
       uploading: 'Uploading',
       queued: 'Gemini Upload',
       analyzing: 'Pass 1 · Rallies',
@@ -1158,23 +1222,31 @@
   }
 
   function renderJobProgress(job) {
+    const isDuprOnly = job.analysisMode === 'dupr_only' || String(job.stage || '').startsWith('dupr_');
+    let pct = Number.isFinite(job.percent) ? Math.max(0, Math.min(100, job.percent)) : 0;
+
+    showProgressPanel(job.filename, isDuprOnly ? 'AI DUPR' : job.preset);
+    el.progressStatusBadge.className = 'status-badge';
+
     if (job.stage === 'optimizing') {
+      state.optimizingUsed = true;
+      if (job.id) state.optimizingJobId = job.id;
+      setOptimizingStepVisible(true);
       resetStepperLabels();
       el.progressStatusBadge.classList.add('status-processing');
       el.progressStatusBadge.textContent = 'Optimizing';
-      updateStepper('uploading', job);
+      updateStepper('optimizing', job);
       const optPct = Math.max(2, Math.min(99, pct || 2));
-      el.progressBarFill.style.width = `${optPct.toFixed(0)}%`;
+      setProgressBar(optPct, { phase: 'optimizing' });
       el.progressStageDetail.textContent = `Auto-downsizing large video via EC2 ffmpeg... ${optPct.toFixed(0)}%`;
       el.progressEtaText.textContent = `${optPct.toFixed(0)}%`;
       return;
     }
 
-    const isDuprOnly = job.analysisMode === 'dupr_only' || String(job.stage || '').startsWith('dupr_');
-    showProgressPanel(job.filename, isDuprOnly ? 'AI DUPR' : job.preset);
-
-    el.progressStatusBadge.className = 'status-badge';
-    let pct = Number.isFinite(job.percent) ? Math.max(0, Math.min(100, job.percent)) : 0;
+    const showOptStep = (job.id && job.id === state.optimizingJobId)
+      || (!job.id && state.optimizingUsed)
+      || (Number(job.fileSizeBytes) > AUTO_DOWNSIZE_BYTES);
+    setOptimizingStepVisible(Boolean(showOptStep));
 
     if (isDuprOnly) {
       applyDuprStepperLabels();
@@ -1183,7 +1255,7 @@
         el.progressStatusBadge.classList.add('status-completed');
         el.progressStatusBadge.textContent = 'Ready';
         updateStepper('completed', job);
-        el.progressBarFill.style.width = '100%';
+        setProgressBar(100, { phase: 'completed' });
         el.progressStageDetail.textContent = 'AI DUPR rating complete! Results loaded below.';
         el.progressEtaText.textContent = '100%';
       } else {
@@ -1199,7 +1271,7 @@
           el.progressStatusBadge.textContent = 'Pass 2/3 · DUPR';
           updateStepper('transcoding', job);
         }
-        el.progressBarFill.style.width = `${pct.toFixed(0)}%`;
+        setProgressBar(pct, { phase: 'analyzing' });
         el.progressStageDetail.textContent = job.duprStageLabel || 'Evaluating doubles rallies with Gemini 3...';
         el.progressEtaText.textContent = `${pct.toFixed(0)}%`;
       }
@@ -1211,7 +1283,7 @@
       el.progressStatusBadge.classList.add('status-queued');
       el.progressStatusBadge.textContent = `Queued #${job.queuePosition || 1}`;
       updateStepper('queued', job);
-      el.progressBarFill.style.width = '5%';
+      setProgressBar(5, { instant: true, phase: 'uploading' });
       el.progressStageDetail.textContent = `Waiting in queue (position #${job.queuePosition || 1})...`;
       el.progressEtaText.textContent = 'Queued';
     } else if (job.status === 'processing') {
@@ -1220,13 +1292,13 @@
         el.progressStatusBadge.textContent = 'Encoding H.264';
         updateStepper('transcoding', job);
         pct = Math.max(92, pct);
-        el.progressBarFill.style.width = `${pct.toFixed(1)}%`;
+        setProgressBar(pct, { phase: 'analyzing' });
         el.progressStageDetail.textContent = 'Transcoding composite overlay to H.264 MP4...';
         el.progressEtaText.textContent = job.etaSec ? `${pct.toFixed(0)}% · ETA ~${Math.ceil(job.etaSec)}s` : `${pct.toFixed(0)}%`;
       } else if (job.stage === 'rendering') {
         el.progressStatusBadge.textContent = 'Rendering Overlays';
         updateStepper('analyzing', job);
-        el.progressBarFill.style.width = `${pct.toFixed(1)}%`;
+        setProgressBar(pct, { phase: 'analyzing' });
         el.progressStageDetail.textContent = job.totalFrames > 0
           ? `Rendering bounce & player overlays (${job.processedFrames || 0}/${job.totalFrames} frames)...`
           : 'Rendering bounce & player trail overlays...';
@@ -1236,7 +1308,11 @@
       } else {
         el.progressStatusBadge.textContent = 'Analyzing';
         updateStepper('analyzing', job);
-        el.progressBarFill.style.width = `${pct.toFixed(1)}%`;
+        if (pct > 0) {
+          setProgressBar(pct, { phase: 'analyzing' });
+        } else {
+          setProgressBar(0, { phase: 'analyzing', indeterminate: true });
+        }
         const frameInfo = job.totalFrames > 0
           ? `Analyzing frame ${job.processedFrames || 0} of ${job.totalFrames}...`
           : 'Initializing ONNX court, player & ball models...';
@@ -1249,7 +1325,7 @@
       el.progressStatusBadge.classList.add('status-completed');
       el.progressStatusBadge.textContent = 'Ready';
       updateStepper('completed', job);
-      el.progressBarFill.style.width = '100%';
+      setProgressBar(100, { phase: 'completed' });
       el.progressStageDetail.textContent = 'Analysis complete! Results loaded below.';
       el.progressEtaText.textContent = '100%';
     }
@@ -1286,14 +1362,15 @@
     el.progressStatusBadge.className = 'status-badge status-uploading';
     el.progressStatusBadge.textContent = 'Uploading';
     updateStepper('uploading');
-    el.progressBarFill.style.width = '0%';
+    setProgressBar(0, { instant: true, phase: 'uploading', indeterminate: true });
     el.progressStageDetail.textContent = compressedNote
-      ? `Uploading 0 MB of ${formatBytes(uploadFile.size)} (${compressedNote})...`
-      : `Uploading 0 MB of ${formatBytes(uploadFile.size)}...`;
+      ? `Uploading 0 MB / ${formatBytes(uploadFile.size)} (${compressedNote})...`
+      : `Uploading 0 MB / ${formatBytes(uploadFile.size)}...`;
     el.progressEtaText.textContent = '0%';
 
     const xhr = new XMLHttpRequest();
     state.activeXhr = xhr;
+    const startMs = performance.now();
 
     xhr.open('POST', url, true);
     xhr.setRequestHeader('Content-Type', uploadFile.type || 'application/octet-stream');
@@ -1301,10 +1378,16 @@
     xhr.upload.onprogress = (evt) => {
       if (!evt.lengthComputable) return;
       const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
-      el.progressBarFill.style.width = `${pct}%`;
+      const elapsedSec = Math.max(0.1, (performance.now() - startMs) / 1000);
+      const mbps = (evt.loaded / (1024 * 1024)) / elapsedSec;
+      if (pct > 0) {
+        setProgressBar(pct, { phase: 'uploading' });
+      } else {
+        setProgressBar(0, { phase: 'uploading', indeterminate: true });
+      }
       el.progressStageDetail.textContent = compressedNote
-        ? `Uploading ${formatBytes(evt.loaded)} of ${formatBytes(evt.total)} (${compressedNote})...`
-        : `Uploading ${formatBytes(evt.loaded)} of ${formatBytes(evt.total)}...`;
+        ? `Uploading ${formatBytes(evt.loaded)} / ${formatBytes(evt.total)} · ${mbps.toFixed(1)} MB/s (${compressedNote})`
+        : `Uploading ${formatBytes(evt.loaded)} / ${formatBytes(evt.total)} · ${mbps.toFixed(1)} MB/s`;
       el.progressEtaText.textContent = `${pct}%`;
     };
 
@@ -1318,6 +1401,9 @@
       }
 
       if (xhr.status >= 200 && xhr.status < 300 && payload && payload.job) {
+        if (state.optimizingUsed) {
+          state.optimizingJobId = payload.job.id;
+        }
         if (isDuprOnly) {
           try {
             const startedJob = await triggerDuprAfterUpload(payload.job.id, playerAnchors);
@@ -1372,7 +1458,7 @@
     el.progressStatusBadge.className = 'status-badge status-uploading';
     el.progressStatusBadge.textContent = 'Uploading';
     updateStepper('uploading');
-    el.progressBarFill.style.width = '0%';
+    setProgressBar(0, { instant: true, phase: 'uploading', indeterminate: true });
     el.progressStageDetail.textContent = `Initializing chunked upload (${formatBytes(file.size)}) for server auto-downsize...`;
     el.progressEtaText.textContent = '0%';
 
@@ -1398,6 +1484,7 @@
       uploadId = initData.uploadId;
       const chunkSize = Number(initData.chunkSizeBytes) || 8 * 1024 * 1024;
       const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
+      const uploadStartMs = performance.now();
 
       for (let i = 0; i < totalChunks; i++) {
         if (cancelled) return;
@@ -1419,8 +1506,14 @@
         }
 
         const pct = Math.min(100, Math.round((end / file.size) * 100));
-        el.progressBarFill.style.width = `${pct}%`;
-        el.progressStageDetail.textContent = `Uploading ${formatBytes(end)} of ${formatBytes(file.size)} (server will auto-downsize)...`;
+        const elapsedSec = Math.max(0.1, (performance.now() - uploadStartMs) / 1000);
+        const mbps = (end / (1024 * 1024)) / elapsedSec;
+        if (pct > 0) {
+          setProgressBar(pct, { phase: 'uploading' });
+        } else {
+          setProgressBar(0, { phase: 'uploading', indeterminate: true });
+        }
+        el.progressStageDetail.textContent = `Uploading ${formatBytes(end)} / ${formatBytes(file.size)} · ${mbps.toFixed(1)} MB/s (server auto-downsize)`;
         el.progressEtaText.textContent = `${pct}%`;
       }
 
@@ -1428,6 +1521,9 @@
 
       el.progressStatusBadge.className = 'status-badge status-processing';
       el.progressStatusBadge.textContent = 'Optimizing';
+      setOptimizingStepVisible(true);
+      updateStepper('optimizing');
+      setProgressBar(2, { instant: true, phase: 'optimizing' });
       el.progressStageDetail.textContent = 'Starting EC2 ffmpeg auto-downsize...';
       el.progressEtaText.textContent = '2%';
 
@@ -1442,6 +1538,8 @@
       state.activeChunkUploadAbort = null;
       const job = compData.job;
       state.activeJobId = job.id;
+      state.optimizingUsed = true;
+      state.optimizingJobId = job.id;
       renderJobProgress(job);
 
       if (!isDuprOnly) {
@@ -1517,11 +1615,17 @@
       url += `&courtCorners=${encodeURIComponent(JSON.stringify(manualCorners))}`;
     }
 
+    const needsOptimize = origFile.size > AUTO_DOWNSIZE_BYTES;
+    state.optimizingUsed = needsOptimize;
+    state.optimizingJobId = null;
+    resetProgressSavingsPill();
+    setOptimizingStepVisible(needsOptimize);
     showProgressPanel(origFile.name, isDuprOnly ? 'AI DUPR' : state.preset);
+    el.progressFilename.title = origFile.name;
     if (isDuprOnly) applyDuprStepperLabels();
     else resetStepperLabels();
 
-    if (origFile.size <= AUTO_DOWNSIZE_BYTES) {
+    if (!needsOptimize) {
       sendDirectXhrUpload(origFile, { url, isDuprOnly, playerAnchors, compressedNote: null });
       return;
     }
@@ -1532,8 +1636,8 @@
       const targetResLabel = !isDuprOnly && state.preset === 'full' ? '1080p' : '720p';
       el.progressStatusBadge.className = 'status-badge status-processing';
       el.progressStatusBadge.textContent = 'Optimizing';
-      updateStepper('uploading');
-      el.progressBarFill.style.width = '0%';
+      updateStepper('optimizing');
+      setProgressBar(0, { instant: true, phase: 'optimizing', indeterminate: true });
       el.progressStageDetail.textContent = `Auto-downsizing ${formatBytes(origFile.size)} → ${targetResLabel} H.264 in browser...`;
       el.progressEtaText.textContent = '0%';
 
@@ -1558,7 +1662,11 @@
             },
             onProgress: (ratio) => {
               const pct = Math.max(0, Math.min(99, Math.round(ratio * 100)));
-              el.progressBarFill.style.width = `${pct}%`;
+              if (pct > 0) {
+                setProgressBar(pct, { phase: 'optimizing' });
+              } else {
+                setProgressBar(0, { phase: 'optimizing', indeterminate: true });
+              }
               el.progressStageDetail.textContent = `Auto-downsizing ${formatBytes(origFile.size)} → ${targetResLabel} H.264... ${pct}%`;
               el.progressEtaText.textContent = `${pct}%`;
             },
@@ -1572,6 +1680,15 @@
         }
 
         const outFile = res.file;
+        if (el.progressSavingsPill && outFile && outFile.size > 0) {
+          const ratio = (origFile.size / outFile.size).toFixed(1);
+          el.progressSavingsPill.textContent = `${formatBytes(outFile.size)} · ${ratio}× smaller`;
+          el.progressSavingsPill.classList.remove('view-hidden');
+        }
+        if (el.progressFilename) {
+          el.progressFilename.title = origFile.name;
+        }
+
         let outUrl = isDuprOnly
           ? `/api/analytics/jobs?filename=${encodeURIComponent(outFile.name)}&analysisMode=dupr_only&deferStart=1`
           : `/api/analytics/jobs?filename=${encodeURIComponent(outFile.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
@@ -1648,7 +1765,7 @@
           stopPolling();
           state.activeJobId = null;
           hideProgressPanel();
-          showAlert('Analysis Failed', job.error || 'Video analysis failed during processing.');
+          showAlert('Analysis Failed', formatJobErrorText(job.error || 'Video analysis failed during processing.'));
           fetchRecentJobs();
           return;
         }
@@ -2333,9 +2450,19 @@
       if (job.id === state.selectedResultJobId) {
         card.classList.add('is-selected');
       }
+      if (job.status === 'failed') {
+        card.classList.add('is-failed');
+      } else if (job.status === 'processing' || job.status === 'queued') {
+        card.classList.add('is-processing');
+      }
 
       const thumbBox = document.createElement('div');
       thumbBox.className = 'recent-thumb-box';
+      if (job.status === 'failed') {
+        thumbBox.classList.add('is-failed');
+      } else if (job.status === 'processing' || job.status === 'queued') {
+        thumbBox.classList.add('is-processing');
+      }
       if (job.status === 'completed' && job.urls && job.urls.thumbnail) {
         const img = document.createElement('img');
         img.src = job.urls.thumbnail;
@@ -2360,7 +2487,9 @@
 
       const nameEl = document.createElement('div');
       nameEl.className = 'recent-job-name';
-      nameEl.textContent = job.filename || 'Untitled video';
+      const displayName = job.filename || 'Untitled video';
+      nameEl.textContent = displayName;
+      nameEl.title = displayName;
 
       const badge = document.createElement('span');
       badge.className = `status-badge status-${escapeHtml(job.status || 'queued')}`;
@@ -2368,12 +2497,23 @@
 
       top.appendChild(nameEl);
       top.appendChild(badge);
+      if (job.storage === 'r2') {
+        const storageChip = document.createElement('span');
+        storageChip.className = 'storage-chip';
+        storageChip.textContent = 'Cloud R2';
+        top.appendChild(storageChip);
+      }
 
       const meta = document.createElement('div');
       meta.className = 'recent-job-meta';
       const ts = formatTimestamp(job.createdAt);
       const preset = job.analysisMode === 'dupr_only' ? 'AI DUPR' : (job.preset || 'balanced');
-      meta.textContent = `${preset}${ts ? ` · ${ts}` : ''}`;
+      const metaParts = [preset];
+      if (Number.isFinite(job.fileSizeBytes) && job.fileSizeBytes > 0) {
+        metaParts.push(formatBytes(job.fileSizeBytes));
+      }
+      if (ts) metaParts.push(ts);
+      meta.textContent = metaParts.join(' · ');
 
       const snippet = document.createElement('div');
       snippet.className = 'recent-job-snippet';
@@ -2400,7 +2540,9 @@
               ? `${job.duprStageLabel || 'AI DUPR Running'} (${Math.round(job.duprProgressPct || 0)}%)`
               : `Processing (${Math.round(job.percent || 0)}%) · Click to monitor`);
       } else if (job.status === 'failed') {
-        snippet.textContent = job.error || 'Analysis failed';
+        const rawErr = job.error || 'Analysis failed';
+        snippet.textContent = formatJobErrorText(rawErr);
+        snippet.title = rawErr;
         snippet.style.color = 'var(--red)';
       }
 
@@ -2451,12 +2593,17 @@
             el.resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }
         } else if (job.status === 'processing' || job.status === 'queued') {
+          if (state.activeJobId !== job.id && state.optimizingJobId !== job.id) {
+            state.optimizingUsed = (job.stage === 'optimizing') || (Number(job.fileSizeBytes) > AUTO_DOWNSIZE_BYTES);
+            state.optimizingJobId = state.optimizingUsed ? job.id : null;
+            resetProgressSavingsPill();
+          }
           state.activeJobId = job.id;
           renderJobProgress(job);
           startPolling(job.id);
           el.progressSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
         } else if (job.status === 'failed') {
-          showAlert('Previous Job Failed', job.error || 'This analysis run failed.');
+          showAlert('Previous Job Failed', formatJobErrorText(job.error || 'This analysis run failed.'));
         }
       });
 
