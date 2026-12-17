@@ -21,7 +21,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400&display=swap" rel="stylesheet">
 
   <!-- Market Insights Styles -->
-  <link rel="stylesheet" href="/market_insights.css?v=2.0">
+  <link rel="stylesheet" href="/market_insights.css?v=2.1">
 
   <script>
     (function () {
@@ -212,7 +212,7 @@
       <section class="mi-section" aria-label="Rate and supply distributions">
         <div class="mi-section-head">
           <h2 class="mi-section-title">Rate and Supply Distributions</h2>
-          <span class="mi-section-note">Hover or tap any bar for exact session counts and medians</span>
+          <span class="mi-section-note">Hover for summary; click any bar to inspect meets in that category</span>
         </div>
 
         <div class="mi-charts-grid">
@@ -402,7 +402,51 @@
   <!-- Floating SVG Chart Tooltip -->
   <div id="chart-tooltip" class="mi-tooltip is-hidden" role="tooltip" aria-hidden="true"></div>
 
-  <script src="/market_insights.js?v=2.0" defer></script>
+  <!-- Category Drill-Down Drawer -->
+  <div id="drilldown-backdrop" class="mi-drawer-backdrop is-hidden" aria-hidden="true"></div>
+  <aside id="drilldown-drawer" class="mi-drawer is-hidden" role="dialog" aria-modal="true" aria-labelledby="drilldown-title" aria-hidden="true">
+    <div class="mi-drawer-header">
+      <div class="mi-drawer-heading">
+        <h2 id="drilldown-title" class="mi-drawer-title">Category Meets</h2>
+        <div id="drilldown-subtitle" class="mi-drawer-sub mi-mono">0 meets</div>
+      </div>
+      <button type="button" id="drilldown-close-btn" class="mi-btn mi-btn--icon" aria-label="Close category drawer" title="Close">
+        <span class="material-symbols-outlined">close</span>
+      </button>
+    </div>
+
+    <div class="mi-drawer-stats" id="drilldown-stats">
+      <!-- Populated dynamically -->
+    </div>
+
+    <div class="mi-drawer-controls">
+      <div class="mi-search-wrap mi-drawer-search">
+        <span class="material-symbols-outlined">search</span>
+        <label for="drilldown-search" class="sr-only">Filter meets within category</label>
+        <input type="search" id="drilldown-search" class="mi-input" placeholder="Filter within category…" autocomplete="off">
+      </div>
+      <div class="mi-drawer-sort">
+        <label for="drilldown-sort" class="sr-only">Sort category meets</label>
+        <select id="drilldown-sort" class="mi-select">
+          <option value="fee_desc">Fee MYR (High to Low)</option>
+          <option value="fee_asc">Fee MYR (Low to High)</option>
+          <option value="rate_desc">MYR / hr (High to Low)</option>
+          <option value="rate_asc">MYR / hr (Low to High)</option>
+          <option value="date_asc">Date / Time (Earliest)</option>
+        </select>
+      </div>
+      <button type="button" id="drilldown-export-btn" class="mi-btn">
+        <span class="material-symbols-outlined">download</span>
+        <span>CSV</span>
+      </button>
+    </div>
+
+    <div class="mi-drawer-body" id="drilldown-list">
+      <!-- Populated dynamically -->
+    </div>
+  </aside>
+
+  <script src="/market_insights.js?v=2.1" defer></script>
 </body>
 
 </html>
