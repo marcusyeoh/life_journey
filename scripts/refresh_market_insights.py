@@ -1022,6 +1022,195 @@ def extract_format_tags(title: str, full_text: str) -> tuple[bool, bool, bool, l
     return is_dupr, is_king, is_social, tags
 
 
+_COURT_WORD_NUMS: dict[str, int] = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
+
+_EXPLICIT_PAX_RANGE_RE = re.compile(
+    r"\b(\d{1,2})\s*[-–/to]+\s*(\d{1,2})\s*(?:pax|p|players?|persons?|ppl)?\s*(?:/|per)\s*(?:court|ct|crt)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_PAX_SINGLE_RE = re.compile(
+    r"(?<![\d.])(\d{1,2}(?:\.\d+)?)\s*(?:pax|p|players?|persons?|ppl)?\s*(?:/|per)\s*(?:court|ct|crt)\b",
+    re.IGNORECASE,
+)
+_COURT_QTY_RE = re.compile(
+    r"(?<!per\s)(?<!/\s)\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+    r"(?:covered|indoor|outdoor|vip|v\.i\.p\.?|social|king|elite|tournament|standard|pro|pickleball|training|aircond|shaded|open|new)?\s*"
+    r"(?:courts?|cts?)\b(?!\s*per\b)",
+    re.IGNORECASE,
+)
+_COURT_LIST_LINE_RE = re.compile(
+    r"\bcourts?\s*[:\-–#]?\s*([^\n]+)",
+    re.IGNORECASE,
+)
+_COURT_RANGE_RE = re.compile(
+    r"\b(\d{1,2})\s*[-–to]+\s*(\d{1,2})\b(?!\s*(?:am|pm|hr|hrs|hours?|min|mins|pax|pts?|points?))",
+    re.IGNORECASE,
+)
+
+
+def _normalize_court_text(text: str) -> str:
+    # Normalize emoji keycaps (e.g., 3⃣,4⃣,5⃣ -> 3,4,5)
+    cleaned = text.replace("\ufe0f", "").replace("\u20e3", "")
+    return cleaned
+
+
+def parse_court_count(text: str) -> tuple[int | None, bool]:
+    """Infer total court count from notes/title text: (court_count, is_single_named_id)."""
+    if not text:
+        return None, False
+    norm = _normalize_court_text(text)
+
+    # 1. Explicit numeric/word court quantities across lines (e.g. "2 Covered courts", "1 King Court + 4 Social Courts")
+    qty_sum = 0
+    qty_hits = 0
+    for line in norm.splitlines():
+        line_s = line.strip()
+        if not line_s:
+            continue
+        # Skip ratios like "6 pax per court" or "RM20/court"
+        if re.search(r"(?:pax|players?|persons?|ppl|rm)\s*/?\s*(?:per\s+)?courts?\b", line_s, re.IGNORECASE):
+            # Still inspect substrings not attached to per-court
+            line_s = re.sub(
+                r"\b\d+\s*(?:pax|p|players?|persons?|ppl)?\s*(?:/|per)\s*(?:courts?|cts?)\b",
+                "",
+                line_s,
+                flags=re.IGNORECASE,
+            )
+        for m in _COURT_QTY_RE.finditer(line_s):
+            raw_num = m.group(1).lower()
+            val = _COURT_WORD_NUMS.get(raw_num) if raw_num in _COURT_WORD_NUMS else int(raw_num)
+            if 1 <= val <= 20:
+                qty_sum += val
+                qty_hits += 1
+    if qty_hits > 0 and 1 <= qty_sum <= 24:
+        return qty_sum, False
+
+    # 2. Explicit enumerated court lists (e.g., "Court: Elite 1,2,3, s8,s9", "Court 1-4", "ViP Court #5, #6 & #11")
+    best_list_count: int | None = None
+    saw_single_named = False
+    for line in norm.splitlines():
+        for m in _COURT_LIST_LINE_RE.finditer(line):
+            seg = m.group(1).strip()
+            # Cut off trailing parenthetical explanations/fees/times
+            seg = re.split(r"\b(?:RM|fee|time|date|max|limit|pax|players?|tbc|will\s+be)\b|\(|\|", seg, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+            if not seg or re.search(r"\btbc\b|\btba\b|\brandom\b", seg, re.IGNORECASE):
+                continue
+            # Check explicit numeric range like "1-4" or "3 - 6"
+            rng_m = _COURT_RANGE_RE.search(seg)
+            if rng_m:
+                lo, hi = int(rng_m.group(1)), int(rng_m.group(2))
+                if 1 <= lo <= 30 and lo < hi <= 30 and (hi - lo) <= 15:
+                    cnt = hi - lo + 1
+                    best_list_count = max(best_list_count or 0, cnt)
+                    continue
+            # Split by comma / & / and / /
+            parts = [p.strip(" .#:-") for p in re.split(r"[,&/]|\band\b", seg, flags=re.IGNORECASE)]
+            valid_tokens = [
+                p for p in parts
+                if p and len(p) <= 18 and re.search(r"(?:^#?\d{1,2}$|^[a-z]{1,4}\s*#?\d{1,2}$|\b\d{1,2}$|^[A-Za-z]$)", p, re.IGNORECASE)
+            ]
+            if len(valid_tokens) >= 2:
+                best_list_count = max(best_list_count or 0, min(len(valid_tokens), 20))
+            elif len(valid_tokens) == 1:
+                if best_list_count is None:
+                    best_list_count = 1
+                    saw_single_named = True
+
+    if best_list_count is not None:
+        return best_list_count, (best_list_count == 1 and saw_single_named)
+    return None, False
+
+
+def extract_court_density(
+    title: str,
+    notes: str,
+    num_players: Any = None,
+    match_config: Any = None,
+) -> dict[str, Any]:
+    """Extract max_players, court_count, pax_per_court, pax_per_court_source, and is_singles."""
+    is_singles = bool(re.search(r"\bsingles?\b", title or "", re.IGNORECASE))
+    max_players = int(num_players) if isinstance(num_players, (int, float)) and not isinstance(num_players, bool) and int(num_players) > 0 else None
+
+    pax_per_court: float | None = None
+    court_count: int | None = None
+    source: str | None = None
+
+    # Priority 1: Explicit "X pax/court" or "X/court" in title first, then notes
+    for blob in (_normalize_court_text(title or ""), _normalize_court_text(notes or "")):
+        if not blob:
+            continue
+        rm = _EXPLICIT_PAX_RANGE_RE.search(blob)
+        if rm:
+            a, b = float(rm.group(1)), float(rm.group(2))
+            if 2.0 <= a <= 14.0 and 2.0 <= b <= 14.0 and abs(b - a) <= 4.0:
+                pax_per_court = round((a + b) / 2.0, 1)
+                source = "explicit"
+                break
+        sm = _EXPLICIT_PAX_SINGLE_RE.search(blob)
+        if sm:
+            val = float(sm.group(1))
+            if 2.0 <= val <= 14.0:
+                pax_per_court = round(val, 1)
+                source = "explicit"
+                break
+
+    if pax_per_court is not None and max_players:
+        court_count = max(1, round(max_players / pax_per_court))
+
+    # Priority 2: Reclub matchConfig.sublocations court count
+    if pax_per_court is None and isinstance(match_config, dict) and max_players:
+        subs = match_config.get("sublocations")
+        if isinstance(subs, list) and 1 <= len(subs) <= 24:
+            c = len(subs)
+            ratio = round(max_players / c, 1)
+            min_ok = 2.0 if is_singles else 3.0
+            if min_ok <= ratio <= 12.0:
+                court_count = c
+                pax_per_court = ratio
+                source = "match_config"
+
+    # Priority 3: Notes / title court count + max_players division
+    parsed_c, is_single_named = parse_court_count(f"{title or ''}\n{notes or ''}")
+    if pax_per_court is None and parsed_c is not None and parsed_c >= 1 and max_players:
+        if not (is_single_named and max_players > 10):
+            ratio = round(max_players / parsed_c, 1)
+            min_ok = 2.0 if is_singles else 3.5
+            if min_ok <= ratio <= 11.5:
+                court_count = parsed_c
+                pax_per_court = ratio
+                source = "notes_courts"
+
+    # Priority 4: Single-court cap directly implied by small max_players
+    if pax_per_court is None and max_players:
+        cap_ok = (2 <= max_players <= 6) if is_singles else (4 <= max_players <= 9)
+        if cap_ok and (parsed_c is None or parsed_c == 1):
+            court_count = 1
+            pax_per_court = float(max_players)
+            source = "single_court_cap"
+
+    if court_count is None and parsed_c is not None:
+        court_count = parsed_c
+
+    return {
+        "max_players": max_players,
+        "court_count": court_count,
+        "pax_per_court": round(pax_per_court, 1) if pax_per_court is not None else None,
+        "pax_per_court_source": source,
+        "is_singles": is_singles,
+    }
+
+
 def _parse_bool(val: Any) -> bool:
     if isinstance(val, str):
         return val.strip().lower() == "true"
@@ -1157,6 +1346,7 @@ def _parse_meet_from_nuxt(
     )
 
     is_dupr_rated, is_king_court, is_social, format_tags = extract_format_tags(title, notes)
+    density = extract_court_density(title, notes, meet.get("numPlayers"), meet.get("matchConfig"))
     window_bucket = classify_window_bucket(date_iso, is_ended, False, ref_date, days)
 
     return {
@@ -1188,6 +1378,7 @@ def _parse_meet_from_nuxt(
         "is_king_court": is_king_court,
         "is_social": is_social,
         "format_tags": ", ".join(format_tags),
+        **density,
     }, None
 
 
@@ -1274,6 +1465,7 @@ def parse_meet_page(
     )
     dupr_min, dupr_max, skill_raw, skill_bucket = parse_dupr_and_skill("", title, clean_text)
     is_dupr_rated, is_king_court, is_social, format_tags = extract_format_tags(title, clean_text)
+    density = extract_court_density(title, clean_text, None, None)
     window_bucket = classify_window_bucket(date_iso, is_ended, False, ref_date, days)
 
     return {
@@ -1305,6 +1497,7 @@ def parse_meet_page(
         "is_king_court": is_king_court,
         "is_social": is_social,
         "format_tags": ", ".join(format_tags),
+        **density,
     }, None
 
 
@@ -1575,6 +1768,55 @@ def normalize_for_dashboard(raw: dict[str, Any], start_date: date, days: int) ->
 
     primary_format, format_tags, is_coaching_or_drill = classify_format_fields(raw)
 
+    raw_max_players = raw.get("max_players")
+    max_players: int | None = (
+        int(raw_max_players)
+        if isinstance(raw_max_players, (int, float))
+        and not isinstance(raw_max_players, bool)
+        and int(raw_max_players) > 0
+        else None
+    )
+    raw_court_count = raw.get("court_count")
+    court_count: int | None = (
+        int(raw_court_count)
+        if isinstance(raw_court_count, (int, float))
+        and not isinstance(raw_court_count, bool)
+        and int(raw_court_count) > 0
+        else None
+    )
+    pax_per_court = to_float(raw.get("pax_per_court"))
+    pax_per_court_source = (
+        str(raw.get("pax_per_court_source")).strip()
+        if raw.get("pax_per_court_source")
+        else None
+    )
+    is_singles = (
+        bool(raw.get("is_singles"))
+        if isinstance(raw.get("is_singles"), bool)
+        else bool(re.search(r"\bsingles?\b", title, re.IGNORECASE))
+    )
+
+    if pax_per_court is None:
+        fallback_density = extract_court_density(title, "", max_players, None)
+        pax_per_court = fallback_density["pax_per_court"]
+        if court_count is None:
+            court_count = fallback_density["court_count"]
+        if pax_per_court_source is None:
+            pax_per_court_source = fallback_density["pax_per_court_source"]
+        is_singles = fallback_density["is_singles"]
+
+    play_time_ratio: float | None = None
+    effective_play_hours: float | None = None
+    effective_rate_per_hour_myr: float | None = None
+
+    if primary_format in ("Social", "King Court", "DUPR-Rated") and pax_per_court is not None and pax_per_court > 0:
+        active_slots = 2.0 if is_singles else 4.0
+        play_time_ratio = round(min(1.0, active_slots / pax_per_court), 4)
+        if duration_hours is not None and duration_hours > 0:
+            effective_play_hours = round(duration_hours * play_time_ratio, 2)
+            if fee_myr is not None and effective_play_hours > 0:
+                effective_rate_per_hour_myr = round(fee_myr / effective_play_hours, 2)
+
     return {
         "code": meet_code,
         "title": title,
@@ -1597,6 +1839,14 @@ def normalize_for_dashboard(raw: dict[str, Any], start_date: date, days: int) ->
         "primary_format": primary_format,
         "format_tags": format_tags,
         "is_coaching_or_drill": is_coaching_or_drill,
+        "max_players": max_players,
+        "court_count": court_count,
+        "pax_per_court": round(pax_per_court, 1) if pax_per_court is not None else None,
+        "pax_per_court_source": pax_per_court_source,
+        "is_singles": is_singles,
+        "play_time_ratio": play_time_ratio,
+        "effective_play_hours": effective_play_hours,
+        "effective_rate_per_hour_myr": effective_rate_per_hour_myr,
     }
 
 
@@ -1766,7 +2016,7 @@ def build_market_insights_payload(
 
     return {
         "meta": {
-            "schema_version": "1.0.0",
+            "schema_version": "1.1.0",
             "generated_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "generated_at_myt": now_myt.strftime("%Y-%m-%d %H:%M MYT"),
             "source_mode": source_mode,
@@ -1811,6 +2061,81 @@ def write_json_atomic(payload: dict[str, Any], out_path: Path) -> int:
     return out_path.stat().st_size
 
 
+def enrich_raw_records_live(
+    raw_records: list[dict[str, Any]],
+    max_workers: int,
+    delay: float,
+) -> tuple[int, int]:
+    """Fetch each meet's Reclub SSR payload concurrently to enrich pax/court & capacity fields."""
+    fetcher = PoliteFetcher(delay_sec=delay, timeout_sec=15.0, retries=1)
+    targets: list[tuple[int, str, str]] = []
+    for idx, rec in enumerate(raw_records):
+        if not isinstance(rec, dict):
+            continue
+        url = str(rec.get("url") or "").strip()
+        code = str(rec.get("meet_code") or "").strip().upper()
+        if not url and code:
+            url = f"https://reclub.co/m/{code}"
+        if url and code:
+            targets.append((idx, code, url))
+
+    total = len(targets)
+    print(f"Enriching {total} raw meets from Reclub SSR (workers={max_workers}, delay={delay}s)...", flush=True)
+
+    def _fetch_density(item: tuple[int, str, str]) -> tuple[int, dict[str, Any] | None]:
+        idx, _code, url = item
+        rec = raw_records[idx]
+        html_txt, _st, _err = fetcher.fetch(url)
+        if not html_txt:
+            return idx, None
+        parser = ReclubHTMLInspector()
+        try:
+            parser.feed(html_txt)
+            parser.close()
+        except Exception:
+            return idx, None
+
+        title = str(rec.get("title") or "")
+        notes = ""
+        num_players: Any = None
+        match_config: Any = None
+
+        if parser.nuxt_data_raw:
+            root = decode_nuxt_payload(parser.nuxt_data_raw)
+            data = root.get("data") if isinstance(root, dict) else None
+            if isinstance(data, dict):
+                for k, v in data.items():
+                    if k.startswith("meet-") and isinstance(v, dict) and isinstance(v.get("meet"), dict):
+                        m = v["meet"]
+                        title = " ".join(str(m.get("name") or title).split())
+                        notes = str(m.get("notes") or "")
+                        num_players = m.get("numPlayers")
+                        match_config = m.get("matchConfig")
+                        break
+        if not notes:
+            notes = parser.get_clean_text()
+
+        return idx, extract_court_density(title, notes, num_players, match_config)
+
+    ok = 0
+    err = 0
+    done = 0
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futs = [pool.submit(_fetch_density, t) for t in targets]
+        for fut in as_completed(futs):
+            done += 1
+            idx, density = fut.result()
+            if density is not None:
+                raw_records[idx].update(density)
+                ok += 1
+            else:
+                err += 1
+            if done % 150 == 0 or done == total:
+                print(f"  Enriched {done}/{total} meets (ok={ok}, missed={err})", flush=True)
+
+    return ok, err
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Refresh Greater KL / Klang Valley Reclub pickleball market_insights_data.json."
@@ -1819,6 +2144,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--from-raw",
         default=None,
         help="Offline mode: read an existing kl_meets_raw.json instead of crawling Reclub live.",
+    )
+    p.add_argument(
+        "--enrich-raw",
+        action="store_true",
+        help="With --from-raw, re-fetch Reclub SSR pages to enrich max_players/court_count/pax_per_court and save back to --from-raw.",
     )
     p.add_argument(
         "--start-date",
@@ -1880,7 +2210,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"Error: unsupported JSON root in {raw_path}", file=sys.stderr)
             return 2
-        source_mode = "raw"
+        if args.enrich_raw:
+            ok_cnt, err_cnt = enrich_raw_records_live(raw_records, args.max_workers, args.delay)
+            if ok_cnt > 0:
+                write_json_atomic(raw_obj, raw_path)
+                print(f"Saved enriched raw dataset to {raw_path} (ok={ok_cnt}, missed={err_cnt})", flush=True)
+            source_mode = "raw_enriched"
+        else:
+            source_mode = "raw"
     else:
         raw_records = collect_live_meets(start_date, args.days, args.max_workers, args.delay)
         if len(raw_records) < 20:

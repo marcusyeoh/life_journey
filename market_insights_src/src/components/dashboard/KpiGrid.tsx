@@ -86,6 +86,14 @@ export const KpiGrid: React.FC<KpiGridProps> = ({
     total,
     meets.map((m) => m.rate_per_hour_myr)
   );
+  const effRateStats = computeNumericStats(
+    total,
+    meets.map((m) => m.effective_rate_per_hour_myr)
+  );
+  const playRatioStats = computeNumericStats(
+    total,
+    meets.map((m) => m.play_time_ratio)
+  );
   const durStats = computeNumericStats(
     total,
     meets.map((m) => m.hours)
@@ -139,6 +147,21 @@ export const KpiGrid: React.FC<KpiGridProps> = ({
           </span>
         </div>
         <IqrRangeBar stats={rateStats} />
+        {effRateStats.median !== null && (
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-gray-100 pt-2 text-xs dark:border-gray-800/80">
+            <span className="text-gray-500 dark:text-gray-400">
+              True Play-Hr{' '}
+              {playRatioStats.median !== null && (
+                <span className="font-mono text-[11px] text-gray-400 dark:text-gray-500">
+                  ({Math.round(playRatioStats.median * 100)}% play · {effRateStats.priced_count})
+                </span>
+              )}
+            </span>
+            <span className="font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+              RM {formatNum(effRateStats.median, 2)}/play
+            </span>
+          </div>
+        )}
       </Card>
 
       {/* 3. Active Meets + KL City vs Selangor CategoryBar */}

@@ -5,6 +5,7 @@ import { BarChart } from '../tremor/BarChart';
 import { BarList, type BarListColor } from '../tremor/BarList';
 import { CategoryBar } from '../tremor/CategoryBar';
 import { DayTimeHeatmap } from './DayTimeHeatmap';
+import { DensityChartCard } from './DensityChartCard';
 import { DurationChartCard } from './DurationChartCard';
 import {
   FORMAT_ORDER,
@@ -228,6 +229,13 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
 
       {/* Row 2: Session Duration (Game Length) Supply & Pricing */}
       <DurationChartCard
+        meets={meets}
+        selectedDrilldown={selectedDrilldown}
+        onDrilldown={onDrilldown}
+      />
+
+      {/* Row 2b: Court Density (Pax / Court) & Effective Play Cost */}
+      <DensityChartCard
         meets={meets}
         selectedDrilldown={selectedDrilldown}
         onDrilldown={onDrilldown}

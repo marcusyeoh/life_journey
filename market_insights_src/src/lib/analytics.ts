@@ -4,6 +4,8 @@ export type RegionFilter = 'all' | 'KL City' | 'Selangor / Klang Valley';
 
 export type DurationFilter = 'all' | '<=1.5h' | '2h' | '2.5h' | '3h' | '3.5h' | '4h+';
 
+export type DensityFilter = 'all' | '<=5' | '6' | '7' | '8' | '9+' | 'unspecified';
+
 export type SortKey =
   | 'date_asc'
   | 'date_desc'
@@ -11,6 +13,8 @@ export type SortKey =
   | 'fee_desc'
   | 'rate_asc'
   | 'rate_desc'
+  | 'eff_rate_asc'
+  | 'eff_rate_desc'
   | 'duration_asc'
   | 'duration_desc'
   | 'skill_asc'
@@ -20,6 +24,7 @@ export type DrilldownType =
   | 'session_band'
   | 'hourly_band'
   | 'duration_band'
+  | 'density_band'
   | 'skill'
   | 'region'
   | 'sub_area'
@@ -50,6 +55,14 @@ export interface MeetRecord {
   primary_format: string;
   format_tags: string[];
   is_coaching_or_drill: boolean;
+  max_players?: number | null;
+  court_count?: number | null;
+  pax_per_court?: number | null;
+  pax_per_court_source?: string | null;
+  is_singles?: boolean;
+  play_time_ratio?: number | null;
+  effective_play_hours?: number | null;
+  effective_rate_per_hour_myr?: number | null;
 }
 
 export interface NumericStats {
@@ -101,7 +114,33 @@ export interface FilterState {
   format: string;
   skill: string;
   duration: DurationFilter;
+  density: DensityFilter;
   search: string;
+}
+
+export interface DensityBandDef {
+  key: Exclude<DensityFilter, 'all' | 'unspecified'>;
+  label: string;
+  playNote: string;
+  match: (paxPerCourt: number) => boolean;
+}
+
+export interface DensityBreakdownRow {
+  key: Exclude<DensityFilter, 'all' | 'unspecified'>;
+  label: string;
+  playNote: string;
+  count: number;
+  share: number;
+  gameCount: number;
+  medianNominalRate: number | null;
+  medianEffectiveRate: number | null;
+  medianEffectiveHours: number | null;
+}
+
+export interface DensityBreakdownSummary {
+  rows: DensityBreakdownRow[];
+  taggedCount: number;
+  untaggedCount: number;
 }
 
 export interface DurationBandDef {
@@ -243,6 +282,20 @@ export const DURATION_BANDS: readonly DurationBandDef[] = [
   { key: '4h+', label: '4h+', match: (h) => h > 3.75 },
 ];
 
+export const DENSITY_BANDS: readonly DensityBandDef[] = [
+  { key: '<=5', label: '≤5/ct', playNote: '80–100% play', match: (p) => p <= 5.4 },
+  { key: '6', label: '6/ct', playNote: '67% · Play 2 Sit 1', match: (p) => p > 5.4 && p <= 6.4 },
+  { key: '7', label: '7/ct', playNote: '57% · Balanced', match: (p) => p > 6.4 && p <= 7.4 },
+  { key: '8', label: '8/ct', playNote: '50% · Play 1 Sit 1', match: (p) => p > 7.4 && p <= 8.4 },
+  { key: '9+', label: '9+/ct', playNote: '≤44% · Crowded', match: (p) => p > 8.4 },
+];
+
+export function formatPaxPerCourt(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  const rounded = Math.round(val * 10) / 10;
+  return `${Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)}/ct`;
+}
+
 export const TIME_BUCKETS: readonly TimeBucketDef[] = [
   {
     key: 'morning',
@@ -365,6 +418,11 @@ export function filterMeets(meets: MeetRecord[], filters: Partial<FilterState>):
   const duration = filters.duration || 'all';
   const durationBand =
     duration !== 'all' ? DURATION_BANDS.find((b) => b.key === duration) ?? null : null;
+  const density = filters.density || 'all';
+  const densityBand =
+    density !== 'all' && density !== 'unspecified'
+      ? DENSITY_BANDS.find((b) => b.key === density) ?? null
+      : null;
   const search = (filters.search || '').trim().toLowerCase();
 
   return meets.filter((m) => {
@@ -375,6 +433,19 @@ export function filterMeets(meets: MeetRecord[], filters: Partial<FilterState>):
     if (skill !== 'all' && m.skill_bucket !== skill) return false;
     if (durationBand) {
       if (typeof m.hours !== 'number' || !Number.isFinite(m.hours) || !durationBand.match(m.hours)) {
+        return false;
+      }
+    }
+    if (density === 'unspecified') {
+      if (typeof m.pax_per_court === 'number' && Number.isFinite(m.pax_per_court)) {
+        return false;
+      }
+    } else if (densityBand) {
+      if (
+        typeof m.pax_per_court !== 'number' ||
+        !Number.isFinite(m.pax_per_court) ||
+        !densityBand.match(m.pax_per_court)
+      ) {
         return false;
       }
     }
@@ -441,6 +512,20 @@ export function sortMeets(meets: MeetRecord[], sortKey: SortKey | string): MeetR
     } else if (sortKey === 'rate_desc') {
       const r2 = compareNullableNumbers(a.rate_per_hour_myr, b.rate_per_hour_myr, false);
       if (r2 !== 0) return r2;
+    } else if (sortKey === 'eff_rate_asc') {
+      const e1 = compareNullableNumbers(
+        a.effective_rate_per_hour_myr,
+        b.effective_rate_per_hour_myr,
+        true
+      );
+      if (e1 !== 0) return e1;
+    } else if (sortKey === 'eff_rate_desc') {
+      const e2 = compareNullableNumbers(
+        a.effective_rate_per_hour_myr,
+        b.effective_rate_per_hour_myr,
+        false
+      );
+      if (e2 !== 0) return e2;
     } else if (sortKey === 'duration_asc') {
       const h1 = compareNullableNumbers(a.hours, b.hours, true);
       if (h1 !== 0) return h1;
@@ -514,6 +599,50 @@ export function buildDurationBreakdown(meets: MeetRecord[]): DurationBreakdownRo
       medianRate: rateStats.median,
     };
   });
+}
+
+export function buildDensityBreakdown(meets: MeetRecord[]): DensityBreakdownSummary {
+  const tagged = meets.filter(
+    (m) => typeof m.pax_per_court === 'number' && Number.isFinite(m.pax_per_court)
+  );
+  const taggedCount = tagged.length;
+  const untaggedCount = meets.length - taggedCount;
+
+  const rows: DensityBreakdownRow[] = DENSITY_BANDS.map((band) => {
+    const subset = tagged.filter((m) => band.match(m.pax_per_court as number));
+    const gameSubset = subset.filter(
+      (m) =>
+        m.primary_format === 'Social' ||
+        m.primary_format === 'King Court' ||
+        m.primary_format === 'DUPR-Rated'
+    );
+    const nomStats = computeNumericStats(
+      gameSubset.length,
+      gameSubset.map((m) => m.rate_per_hour_myr)
+    );
+    const effStats = computeNumericStats(
+      gameSubset.length,
+      gameSubset.map((m) => m.effective_rate_per_hour_myr)
+    );
+    const effHrsStats = computeNumericStats(
+      gameSubset.length,
+      gameSubset.map((m) => m.effective_play_hours)
+    );
+
+    return {
+      key: band.key,
+      label: band.label,
+      playNote: band.playNote,
+      count: subset.length,
+      share: taggedCount > 0 ? (round2((subset.length / taggedCount) * 100) ?? 0) : 0,
+      gameCount: gameSubset.length,
+      medianNominalRate: nomStats.median,
+      medianEffectiveRate: effStats.median,
+      medianEffectiveHours: effHrsStats.median,
+    };
+  });
+
+  return { rows, taggedCount, untaggedCount };
 }
 
 export function buildSkillBreakdown(meets: MeetRecord[]): SkillBreakdownRow[] {
@@ -730,6 +859,21 @@ export function filterByDrilldown(
     if (!dBand) return [];
     return meets.filter(
       (m) => typeof m.hours === 'number' && Number.isFinite(m.hours) && dBand.match(m.hours)
+    );
+  }
+  if (type === 'density_band') {
+    if (value === 'unspecified') {
+      return meets.filter(
+        (m) => typeof m.pax_per_court !== 'number' || !Number.isFinite(m.pax_per_court)
+      );
+    }
+    const pBand = DENSITY_BANDS.find((b) => b.key === value);
+    if (!pBand) return [];
+    return meets.filter(
+      (m) =>
+        typeof m.pax_per_court === 'number' &&
+        Number.isFinite(m.pax_per_court) &&
+        pBand.match(m.pax_per_court)
     );
   }
   if (type === 'skill') {

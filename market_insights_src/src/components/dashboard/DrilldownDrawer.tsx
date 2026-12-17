@@ -17,12 +17,13 @@ import {
   computeNumericStats,
   formatMyr,
   formatNum,
+  formatPaxPerCourt,
   sortMeets,
   type DrilldownTarget,
   type MeetRecord,
   type SortKey,
 } from '../../lib/analytics';
-import { formatBadgeVariant, skillBadgeVariant } from './SessionDirectory';
+import { densityBadgeVariant, formatBadgeVariant, skillBadgeVariant } from './SessionDirectory';
 import { cx, focusInput, focusRing } from '../../lib/utils';
 
 export interface DrilldownDrawerProps {
@@ -100,6 +101,14 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
       ),
     [filtered]
   );
+  const effRateStats = React.useMemo(
+    () =>
+      computeNumericStats(
+        filtered.length,
+        filtered.map((m) => m.effective_rate_per_hour_myr)
+      ),
+    [filtered]
+  );
 
   const klCount = filtered.filter((m) => m.region === 'KL City').length;
   const selCount = filtered.filter((m) => m.region === 'Selangor / Klang Valley').length;
@@ -147,6 +156,11 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
               <div className="mt-1 whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-blue-700 dark:text-blue-400">
                 {rateStats.median !== null ? `RM ${formatNum(rateStats.median, 2)}/hr` : '—'}
               </div>
+              {effRateStats.median !== null && (
+                <div className="mt-0.5 whitespace-nowrap font-mono text-[11px] font-medium tabular-nums text-emerald-700 dark:text-emerald-400">
+                  RM {formatNum(effRateStats.median, 2)}/play
+                </div>
+              )}
             </div>
 
             <div className="rounded-md border border-gray-200 bg-gray-50/70 p-2.5 dark:border-gray-800 dark:bg-gray-900">
@@ -199,6 +213,8 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
               <option value="fee_desc">Fee: High → Low</option>
               <option value="rate_asc">Rate: Low → High</option>
               <option value="rate_desc">Rate: High → Low</option>
+              <option value="eff_rate_asc">Play Rate: Low → High</option>
+              <option value="eff_rate_desc">Play Rate: High → Low</option>
             </select>
           </div>
 
@@ -243,6 +259,15 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
                           ? `RM ${formatNum(m.rate_per_hour_myr, 2)}/hr`
                           : '—'}
                       </div>
+                      {m.effective_rate_per_hour_myr !== null &&
+                        m.effective_rate_per_hour_myr !== undefined && (
+                          <div className="font-mono text-[11px] tabular-nums text-emerald-700 dark:text-emerald-400">
+                            RM {formatNum(m.effective_rate_per_hour_myr, 2)}/play
+                            {m.effective_play_hours !== null && m.effective_play_hours !== undefined
+                              ? ` (${formatNum(m.effective_play_hours, 2)}h)`
+                              : ''}
+                          </div>
+                        )}
                     </div>
                   </div>
 
@@ -254,6 +279,11 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
                       <Badge variant={skillBadgeVariant(m.skill_bucket)}>
                         {m.dupr ? `DUPR ${m.dupr}` : SKILL_SHORT[m.skill_bucket] || m.skill_bucket}
                       </Badge>
+                      {m.pax_per_court !== null && m.pax_per_court !== undefined && (
+                        <Badge variant={densityBadgeVariant(m.pax_per_court)}>
+                          {formatPaxPerCourt(m.pax_per_court)}
+                        </Badge>
+                      )}
                       {m.hours !== null && (
                         <span className="font-mono text-[11px] tabular-nums text-gray-500 dark:text-gray-400">
                           {formatNum(m.hours, 1)}h

@@ -31,6 +31,7 @@ const DEFAULT_FILTERS: FilterState = {
   format: 'all',
   skill: 'all',
   duration: 'all',
+  density: 'all',
   search: '',
 };
 
@@ -183,6 +184,7 @@ export default function App() {
               onFormatChange={(format) => setFilters((prev) => ({ ...prev, format }))}
               onSkillChange={(skill) => setFilters((prev) => ({ ...prev, skill }))}
               onDurationChange={(duration) => setFilters((prev) => ({ ...prev, duration }))}
+              onDensityChange={(density) => setFilters((prev) => ({ ...prev, density }))}
               onReset={handleResetFilters}
             />
 

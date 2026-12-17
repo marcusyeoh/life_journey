@@ -16,6 +16,7 @@ import {
   SKILL_SHORT,
   formatMyr,
   formatNum,
+  formatPaxPerCourt,
   type MeetRecord,
   type SortKey,
 } from '../../lib/analytics';
@@ -38,6 +39,8 @@ const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
   { value: 'fee_desc', label: 'Session Fee (High → Low)' },
   { value: 'rate_asc', label: 'Hourly Rate (Low → High)' },
   { value: 'rate_desc', label: 'Hourly Rate (High → Low)' },
+  { value: 'eff_rate_asc', label: 'True Play Rate (Low → High)' },
+  { value: 'eff_rate_desc', label: 'True Play Rate (High → Low)' },
   { value: 'duration_asc', label: 'Duration (Shortest)' },
   { value: 'duration_desc', label: 'Duration (Longest)' },
   { value: 'skill_asc', label: 'Skill Tier (Open → Adv.)' },
@@ -58,6 +61,14 @@ export function skillBadgeVariant(skillBucket: string): BadgeVariant {
   if (skillBucket === 'Low Intermediate (2.5–2.99)') return 'blue';
   if (skillBucket === 'Beginner (<2.5)') return 'emerald';
   return 'neutral';
+}
+
+export function densityBadgeVariant(pax: number | null | undefined): BadgeVariant {
+  if (pax === null || pax === undefined || !Number.isFinite(pax)) return 'neutral';
+  if (pax <= 6.4) return 'emerald';
+  if (pax <= 7.4) return 'blue';
+  if (pax <= 8.4) return 'amber';
+  return 'error';
 }
 
 function formatShortDate(dateStr: string): string {
@@ -274,7 +285,21 @@ export const SessionDirectory: React.FC<SessionDirectoryProps> = ({
                     </TableCell>
 
                     <TableCell className="whitespace-nowrap text-right font-mono tabular-nums text-gray-700 dark:text-gray-300">
-                      {m.hours !== null ? `${formatNum(m.hours, 1)}h` : '—'}
+                      <div>{m.hours !== null ? `${formatNum(m.hours, 1)}h` : '—'}</div>
+                      {m.pax_per_court !== null && m.pax_per_court !== undefined && (
+                        <div
+                          className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400"
+                          title={[
+                            m.max_players ? `${m.max_players} max pax` : null,
+                            m.court_count ? `${m.court_count} courts` : null,
+                            m.effective_play_hours ? `~${formatNum(m.effective_play_hours, 2)}h play` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        >
+                          {formatPaxPerCourt(m.pax_per_court)}
+                        </div>
+                      )}
                     </TableCell>
 
                     <TableCell className="whitespace-nowrap text-right font-mono font-medium tabular-nums text-gray-900 dark:text-gray-100">
@@ -282,9 +307,17 @@ export const SessionDirectory: React.FC<SessionDirectoryProps> = ({
                     </TableCell>
 
                     <TableCell className="whitespace-nowrap text-right font-mono font-medium tabular-nums text-blue-700 dark:text-blue-400">
-                      {m.rate_per_hour_myr !== null
-                        ? `RM ${formatNum(m.rate_per_hour_myr, 2)}`
-                        : '—'}
+                      <div>
+                        {m.rate_per_hour_myr !== null
+                          ? `RM ${formatNum(m.rate_per_hour_myr, 2)}`
+                          : '—'}
+                      </div>
+                      {m.effective_rate_per_hour_myr !== null &&
+                        m.effective_rate_per_hour_myr !== undefined && (
+                          <div className="mt-0.5 text-[11px] font-normal text-emerald-700 dark:text-emerald-400">
+                            RM {formatNum(m.effective_rate_per_hour_myr, 2)}/play
+                          </div>
+                        )}
                     </TableCell>
 
                     <TableCell className="whitespace-nowrap text-right">
