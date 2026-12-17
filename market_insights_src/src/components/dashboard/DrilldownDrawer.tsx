@@ -32,6 +32,9 @@ export interface DrilldownDrawerProps {
   onClose: () => void;
 }
 
+const INITIAL_VISIBLE = 25;
+const LOAD_STEP = 30;
+
 export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
   open,
   drilldown,
@@ -40,24 +43,46 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
 }) => {
   const [search, setSearch] = React.useState('');
   const [sortKey, setSortKey] = React.useState<SortKey>('date_asc');
+  const [visibleCount, setVisibleCount] = React.useState(INITIAL_VISIBLE);
+
+  // Preserve the active slice while the slide-out exit animation plays
+  const cachedRef = React.useRef<{ drilldown: DrilldownTarget | null; meets: MeetRecord[] }>({
+    drilldown,
+    meets,
+  });
+  if (open && drilldown) {
+    cachedRef.current = { drilldown, meets };
+  }
+  const activeDrilldown = open && drilldown ? drilldown : cachedRef.current.drilldown;
+  const activeMeets = open && drilldown ? meets : cachedRef.current.meets;
 
   React.useEffect(() => {
     setSearch('');
     setSortKey('date_asc');
+    setVisibleCount(INITIAL_VISIBLE);
   }, [drilldown?.type, drilldown?.value]);
+
+  React.useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE);
+  }, [search, sortKey]);
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = q
-      ? meets.filter((m) =>
+      ? activeMeets.filter((m) =>
           [m.title, m.venue, m.club, m.sub_area, m.dupr, m.code]
             .join(' ')
             .toLowerCase()
             .includes(q)
         )
-      : meets;
+      : activeMeets;
     return sortMeets(list, sortKey);
-  }, [meets, search, sortKey]);
+  }, [activeMeets, search, sortKey]);
+
+  const visibleMeets = React.useMemo(
+    () => filtered.slice(0, visibleCount),
+    [filtered, visibleCount]
+  );
 
   const feeStats = React.useMemo(
     () =>
@@ -91,7 +116,7 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <DrawerTitle className="truncate">
-                {drilldown?.label || 'Category Breakdown'}
+                {activeDrilldown?.label || 'Category Breakdown'}
               </DrawerTitle>
               <Badge variant="blue" className="font-mono tabular-nums">
                 {filtered.length.toLocaleString()} {filtered.length === 1 ? 'meet' : 'meets'}
@@ -105,36 +130,36 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
 
         <DrawerBody className="space-y-4">
           {/* 3-cell summary */}
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="rounded-md border border-gray-200 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-900">
+          <div className="grid grid-cols-3 gap-2">
+            <div className="rounded-md border border-gray-200 bg-gray-50/70 p-2.5 dark:border-gray-800 dark:bg-gray-900">
               <div className="text-[11px] font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
                 Median Fee
               </div>
-              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-gray-50">
+              <div className="mt-1 whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-gray-50">
                 {feeStats.median !== null ? `RM ${formatNum(feeStats.median, 2)}` : '—'}
               </div>
             </div>
 
-            <div className="rounded-md border border-gray-200 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-900">
+            <div className="rounded-md border border-gray-200 bg-gray-50/70 p-2.5 dark:border-gray-800 dark:bg-gray-900">
               <div className="text-[11px] font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                Median RM / hr
+                Median / hr
               </div>
-              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-blue-700 dark:text-blue-400">
+              <div className="mt-1 whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-blue-700 dark:text-blue-400">
                 {rateStats.median !== null ? `RM ${formatNum(rateStats.median, 2)}/hr` : '—'}
               </div>
             </div>
 
-            <div className="rounded-md border border-gray-200 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-900">
+            <div className="rounded-md border border-gray-200 bg-gray-50/70 p-2.5 dark:border-gray-800 dark:bg-gray-900">
               <div className="text-[11px] font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                KL / Selangor
+                KL / Sel
               </div>
-              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-gray-50">
+              <div className="mt-1 whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-gray-50">
                 {klCount} / {selCount}
               </div>
             </div>
           </div>
 
-          {/* Search, Sort & Export */}
+          {/* Search & Sort */}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <div className="relative flex-1">
               <Search
@@ -150,7 +175,7 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
                 placeholder="Filter inside this slice…"
                 aria-label="Search within drill-down meets"
                 className={cx(
-                  'w-full rounded-md border border-gray-200 bg-white py-1.5 pl-8 pr-3 text-xs text-gray-900 placeholder:text-gray-400',
+                  'w-full rounded-md border border-gray-200 bg-white py-1.5 pl-8 pr-3 text-base text-gray-900 placeholder:text-gray-400 sm:text-xs',
                   'dark:border-gray-800 dark:bg-gray-900 dark:text-gray-100 dark:placeholder:text-gray-500',
                   focusInput
                 )}
@@ -164,7 +189,7 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
               value={sortKey}
               onChange={(e) => setSortKey(e.target.value as SortKey)}
               className={cx(
-                'rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-800',
+                'rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-base font-medium text-gray-800 sm:text-xs',
                 'dark:border-gray-800 dark:bg-gray-900 dark:text-gray-200',
                 focusInput
               )}
@@ -184,7 +209,7 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {filtered.map((m) => (
+              {visibleMeets.map((m) => (
                 <div
                   key={m.code}
                   className="rounded-lg border border-gray-200 bg-white p-3.5 transition-colors hover:border-gray-300 dark:border-gray-800 dark:bg-gray-900/70 dark:hover:border-gray-700"
@@ -252,6 +277,19 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
                   </div>
                 </div>
               ))}
+
+              {filtered.length > visibleCount && (
+                <div className="pt-1 text-center">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setVisibleCount((prev) => prev + LOAD_STEP)}
+                  >
+                    Show more ({Math.min(LOAD_STEP, filtered.length - visibleCount)} of{' '}
+                    {filtered.length - visibleCount} remaining)
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </DrawerBody>

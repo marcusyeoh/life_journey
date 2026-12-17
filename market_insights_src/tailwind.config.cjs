@@ -10,22 +10,37 @@ module.exports = {
       },
       keyframes: {
         drawerSlideIn: {
-          from: { transform: 'translateX(100%)' },
-          to: { transform: 'translateX(0)' },
+          from: { transform: 'translate3d(100%, 0, 0)' },
+          to: { transform: 'translate3d(0, 0, 0)' },
         },
         drawerSlideOut: {
-          from: { transform: 'translateX(0)' },
-          to: { transform: 'translateX(100%)' },
+          from: { transform: 'translate3d(0, 0, 0)' },
+          to: { transform: 'translate3d(100%, 0, 0)' },
+        },
+        drawerSheetIn: {
+          from: { transform: 'translate3d(0, 100%, 0)' },
+          to: { transform: 'translate3d(0, 0, 0)' },
+        },
+        drawerSheetOut: {
+          from: { transform: 'translate3d(0, 0, 0)' },
+          to: { transform: 'translate3d(0, 100%, 0)' },
         },
         fadeIn: {
           from: { opacity: '0' },
           to: { opacity: '1' },
         },
+        fadeOut: {
+          from: { opacity: '1' },
+          to: { opacity: '0' },
+        },
       },
       animation: {
-        drawerSlideIn: 'drawerSlideIn 200ms cubic-bezier(0.16, 1, 0.3, 1)',
-        drawerSlideOut: 'drawerSlideOut 150ms cubic-bezier(0.16, 1, 0.3, 1)',
-        fadeIn: 'fadeIn 150ms ease-out',
+        drawerSlideIn: 'drawerSlideIn 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards',
+        drawerSlideOut: 'drawerSlideOut 200ms cubic-bezier(0.4, 0, 1, 1) forwards',
+        drawerSheetIn: 'drawerSheetIn 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards',
+        drawerSheetOut: 'drawerSheetOut 220ms cubic-bezier(0.4, 0, 1, 1) forwards',
+        fadeIn: 'fadeIn 240ms ease-out forwards',
+        fadeOut: 'fadeOut 200ms ease-in forwards',
       },
     },
   },
