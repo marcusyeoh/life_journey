@@ -50,6 +50,10 @@
     repinBusy: false,
     pollTimer: null,
     duprPollTimer: null,
+    workerStatusTimer: null,
+    executionMode: 'local',
+    workerOnline: false,
+    workerName: null,
     jobs: []
   };
 
@@ -57,6 +61,7 @@
   const el = {
     themeToggle: document.getElementById('theme-toggle'),
     themeIcon: document.getElementById('theme-icon'),
+    queueStatusPill: document.getElementById('queue-status-pill'),
     queueStatusText: document.getElementById('queue-status-text'),
 
     alertBox: document.getElementById('analytics-alert'),
@@ -1239,7 +1244,9 @@
       updateStepper('optimizing', job);
       const optPct = Math.max(2, Math.min(99, pct || 2));
       setProgressBar(optPct, { phase: 'optimizing' });
-      el.progressStageDetail.textContent = `Auto-downsizing large video via EC2 ffmpeg... ${optPct.toFixed(0)}%`;
+      el.progressStageDetail.textContent = state.executionMode === 'remote'
+        ? `Auto-downsizing large video on ${state.workerName || 'Windows PC'}... ${optPct.toFixed(0)}%`
+        : `Auto-downsizing large video via EC2 ffmpeg... ${optPct.toFixed(0)}%`;
       el.progressEtaText.textContent = `${optPct.toFixed(0)}%`;
       return;
     }
@@ -1282,11 +1289,25 @@
     resetStepperLabels();
     if (job.status === 'queued') {
       el.progressStatusBadge.classList.add('status-queued');
-      el.progressStatusBadge.textContent = `Queued #${job.queuePosition || 1}`;
       updateStepper('queued', job);
-      setProgressBar(5, { instant: true, phase: 'uploading' });
-      el.progressStageDetail.textContent = `Waiting in queue (position #${job.queuePosition || 1})...`;
-      el.progressEtaText.textContent = 'Queued';
+      if (state.executionMode === 'remote') {
+        if (!state.workerOnline) {
+          el.progressStatusBadge.textContent = 'Waiting for PC';
+          setProgressBar(8, { instant: true, phase: 'uploading', indeterminate: true });
+          el.progressStageDetail.textContent = 'Saved in Cloud R2 · Will auto-start when your Windows PC comes online.';
+          el.progressEtaText.textContent = 'Waiting';
+        } else {
+          el.progressStatusBadge.textContent = `Queued #${job.queuePosition || 1}`;
+          setProgressBar(8, { instant: true, phase: 'uploading' });
+          el.progressStageDetail.textContent = `Queued for ${state.workerName || 'Windows PC'} (position #${job.queuePosition || 1})...`;
+          el.progressEtaText.textContent = 'Queued';
+        }
+      } else {
+        el.progressStatusBadge.textContent = `Queued #${job.queuePosition || 1}`;
+        setProgressBar(5, { instant: true, phase: 'uploading' });
+        el.progressStageDetail.textContent = `Waiting in queue (position #${job.queuePosition || 1})...`;
+        el.progressEtaText.textContent = 'Queued';
+      }
     } else if (job.status === 'processing') {
       el.progressStatusBadge.classList.add('status-processing');
       if (job.stage === 'transcoding') {
@@ -2595,14 +2616,43 @@
     });
   }
 
-  function renderRecentJobs(jobs, activeJobId, queueLength, storageMode) {
+  function renderRecentJobs(jobs, activeJobId, queueLength, storageMode, workerMeta = null) {
     state.jobs = Array.isArray(jobs) ? jobs : [];
+    if (workerMeta) {
+      state.executionMode = workerMeta.executionMode || 'local';
+      state.workerOnline = Boolean(workerMeta.workerOnline);
+      state.workerName = workerMeta.workerName || null;
+    }
 
-    if (activeJobId || queueLength > 0) {
+    if (el.queueStatusPill) {
+      el.queueStatusPill.classList.remove('is-online', 'is-offline', 'is-busy');
+    }
+
+    if (state.executionMode === 'remote') {
+      const workerLabel = state.workerName || 'Windows Worker';
+      if (activeJobId) {
+        if (el.queueStatusPill) el.queueStatusPill.classList.add('is-busy', 'is-online');
+        el.queueStatusText.textContent = queueLength > 0
+          ? `${workerLabel} Active · ${queueLength} in queue`
+          : `${workerLabel} Active · Live`;
+      } else if (state.workerOnline) {
+        if (el.queueStatusPill) el.queueStatusPill.classList.add('is-online');
+        el.queueStatusText.textContent = queueLength > 0
+          ? `${workerLabel} Online · ${queueLength} queued`
+          : `${workerLabel} Online · Cloud R2`;
+      } else {
+        if (el.queueStatusPill) el.queueStatusPill.classList.add('is-offline');
+        el.queueStatusText.textContent = queueLength > 0
+          ? `Windows Worker Offline · ${queueLength} queued in R2`
+          : 'Windows Worker Offline · Uploads Queue to R2';
+      }
+    } else if (activeJobId || queueLength > 0) {
+      if (el.queueStatusPill) el.queueStatusPill.classList.add('is-busy');
       el.queueStatusText.textContent = queueLength > 0
         ? `Analyzing · ${queueLength} in queue`
         : 'Analysis Running · Live';
     } else {
+      if (el.queueStatusPill) el.queueStatusPill.classList.add('is-online');
       el.queueStatusText.textContent = storageMode === 'r2'
         ? 'Engine Ready · Cloud R2'
         : 'Engine Ready · Local Disk';
@@ -2806,7 +2856,19 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       const jobs = Array.isArray(data.jobs) ? data.jobs : [];
-      renderRecentJobs(jobs, data.activeJobId, data.queueLength || 0, data.storageMode || 'local');
+      renderRecentJobs(jobs, data.activeJobId, data.queueLength || 0, data.storageMode || 'local', {
+        executionMode: data.executionMode || 'local',
+        workerOnline: Boolean(data.workerOnline),
+        workerName: data.workerName || null,
+      });
+
+      if (data.executionMode === 'remote' && !state.workerStatusTimer) {
+        state.workerStatusTimer = setInterval(() => {
+          if (document.visibilityState === 'visible' && !state.activeXhr && !state.activeCompressionCancel && !state.activeChunkUploadAbort) {
+            fetchRecentJobs(false);
+          }
+        }, 20000);
+      }
 
       if (reconnectActive && !state.activeJobId && !state.activeXhr) {
         const running = jobs.find((j) => j.status === 'processing' || j.status === 'queued');

@@ -146,12 +146,82 @@ const activeDuprJobs = new Map();
 const activeOptimizeJobs = new Map();
 const activeChunkUploads = new Map();
 const r2SyncLocks = new Map();
+const remoteWorkers = new Map();
+const WORKER_ONLINE_TTL_MS = 45 * 1000;
+const REMOTE_LEASE_TIMEOUT_MS = 90 * 1000;
+const REMOTE_MAX_ATTEMPTS = 3;
+const REMOTE_PUT_ASSET_NAMES = [
+  'Main_overlay.mp4',
+  'input.mp4',
+  'summary.json',
+  'telemetry.json',
+  'detections_cache.json',
+  'thumbnail.jpg',
+  'reference_frame.jpg',
+  'player_heatmap.png',
+  'ball_heatmap.png',
+  'kitchen_zones.png',
+  'bounce_map.png',
+  'player_scatter.png'
+];
 let cachedFfmpegBin = null;
 let activeAnalyticsJob = null;
 let duprRunnerPromise = null;
 let r2IndexSyncTimer = null;
 let r2IndexSyncInFlight = Promise.resolve();
 let r2HydrationPromise = null;
+
+function getAnalyticsExecutionMode() {
+  const mode = String(process.env.ANALYTICS_EXECUTION_MODE || 'local').trim().toLowerCase();
+  const hasSecret = Boolean((process.env.ANALYTICS_WORKER_SECRET || '').trim());
+  return mode === 'remote' && hasSecret && r2.isEnabled() ? 'remote' : 'local';
+}
+
+function isRemoteWorkerMode() {
+  return getAnalyticsExecutionMode() === 'remote';
+}
+
+function verifyWorkerAuth(req) {
+  const expected = String(process.env.ANALYTICS_WORKER_SECRET || '').trim();
+  if (!expected) return false;
+  let token = '';
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (/^Bearer\s+/i.test(authHeader)) {
+    token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  } else if (req.headers['x-worker-secret']) {
+    token = String(req.headers['x-worker-secret']).trim();
+  }
+  if (!token) return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(token, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function getRemoteWorkerSummary() {
+  const now = Date.now();
+  let best = null;
+  for (const w of remoteWorkers.values()) {
+    if (!best || (w.lastSeenMs || 0) > (best.lastSeenMs || 0)) {
+      best = w;
+    }
+  }
+  if (!best) {
+    return {
+      online: false,
+      workerName: null,
+      lastSeenAt: null,
+      activeJobId: null,
+    };
+  }
+  const online = now - (best.lastSeenMs || 0) <= WORKER_ONLINE_TTL_MS;
+  return {
+    online,
+    workerName: best.name || 'Windows Worker',
+    lastSeenAt: best.lastSeenAt || null,
+    activeJobId: online ? (best.activeJobId || null) : null,
+  };
+}
 
 function loadDuprRunner() {
   if (!duprRunnerPromise) {
@@ -202,11 +272,15 @@ function resolveAnalyticsPython() {
   if (process.env.ANALYTICS_PYTHON) {
     return process.env.ANALYTICS_PYTHON;
   }
+  const winVenv = path.join(ROOT_DIR, '.venv_analytics', 'Scripts', 'python.exe');
+  if (fs.existsSync(winVenv)) {
+    return winVenv;
+  }
   const venvPython = path.join(ROOT_DIR, '.venv_analytics', 'bin', 'python3');
   if (fs.existsSync(venvPython)) {
     return venvPython;
   }
-  return 'python3';
+  return process.platform === 'win32' ? 'python' : 'python3';
 }
 
 function ensureAnalyticsDirs() {
@@ -260,6 +334,22 @@ function normalizeLoadedJobRecord(job) {
     job.status === 'uploading' ||
     job.status === 'uploaded'
   ) {
+    if (
+      isRemoteWorkerMode() &&
+      job.r2InputFile &&
+      (job.status === 'queued' || job.status === 'processing')
+    ) {
+      const wasActive = job.status !== 'queued' || job.workerId || job.claimedAt;
+      job.status = 'queued';
+      job.stage = 'queued';
+      job.percent = 0;
+      job.etaSec = null;
+      job.workerId = null;
+      job.claimedAt = null;
+      job.lastHeartbeatAt = null;
+      if (wasActive) dirty = true;
+      return { job, dirty };
+    }
     job.status = 'failed';
     job.stage = 'failed';
     job.error =
@@ -274,6 +364,18 @@ function normalizeLoadedJobRecord(job) {
     dirty = true;
   }
   return { job, dirty };
+}
+
+function requeuePendingRemoteJobs() {
+  if (!isRemoteWorkerMode()) return;
+  const queuedSet = new Set(analyticsQueue);
+  const pending = Array.from(analyticsJobs.values())
+    .filter((j) => j.status === 'queued' && j.r2InputFile && !queuedSet.has(j.id))
+    .sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0));
+  for (const job of pending) {
+    analyticsQueue.push(job.id);
+    queuedSet.add(job.id);
+  }
 }
 
 function saveAnalyticsIndex({ syncR2 = true } = {}) {
@@ -540,6 +642,7 @@ async function hydrateAnalyticsIndexFromR2() {
       saveAnalyticsIndex({ syncR2: false });
     }
     pruneAnalyticsJobs();
+    requeuePendingRemoteJobs();
   } catch (err) {
     console.warn('Failed to hydrate analytics jobs index from R2:', err.message);
   }
@@ -596,11 +699,38 @@ function initAnalyticsStore() {
     console.warn('Failed to load analytics jobs index:', err.message);
   }
   pruneAnalyticsJobs();
+  requeuePendingRemoteJobs();
   if (r2.isEnabled()) {
     const status = r2.getStatus();
-    console.log(`☁️ Cloudflare R2 analytics persistence enabled (bucket=${status.bucket}, prefix=${status.prefix || '/'})`);
+    console.log(`☁️ Cloudflare R2 analytics persistence enabled (bucket=${status.bucket}, prefix=${status.prefix || '/'}, mode=${getAnalyticsExecutionMode()})`);
     ensureAnalyticsHydrated();
   }
+}
+
+async function enqueueRemoteAnalyticsJob(job, localInputPath, { needsOptimize = false, inputName = null } = {}) {
+  const remoteName = inputName || `input${job.ext || '.mp4'}`;
+  const ext = path.extname(remoteName).toLowerCase();
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  const key = r2.objectKey(job.id, remoteName);
+  await r2.putFile(key, localInputPath, contentType);
+
+  job.r2InputFile = remoteName;
+  job.needsOptimize = Boolean(needsOptimize);
+  job.r2Synced = true;
+  job.r2Files = Array.from(new Set([...(Array.isArray(job.r2Files) ? job.r2Files : []), remoteName])).sort();
+  job.remoteAttempts = Number(job.remoteAttempts) || 0;
+  job.workerId = null;
+  job.claimedAt = null;
+  job.lastHeartbeatAt = null;
+  job.status = 'queued';
+  job.stage = 'queued';
+  job.percent = 0;
+
+  removeJobDir(job.id);
+  if (!analyticsQueue.includes(job.id)) {
+    analyticsQueue.push(job.id);
+  }
+  saveAnalyticsIndex();
 }
 
 function readDuprReportFile(jobDir) {
@@ -1103,7 +1233,7 @@ function handleCreateAnalyticsJob(req, res, parsedUrl) {
   req.on('end', () => {
     uploadEnded = true;
     if (aborted) return;
-    writeStream.end(() => {
+    writeStream.end(async () => {
       if (aborted) return;
       if (bytesReceived === 0) {
         cleanupUpload();
@@ -1154,6 +1284,17 @@ function handleCreateAnalyticsJob(req, res, parsedUrl) {
         return;
       }
 
+      if (isRemoteWorkerMode()) {
+        try {
+          await enqueueRemoteAnalyticsJob(job, inputPath, { needsOptimize: false });
+          return sendJson(res, 202, { job: serializeAnalyticsJob(job) });
+        } catch (err) {
+          analyticsJobs.delete(jobId);
+          cleanupUpload();
+          return sendJson(res, 502, { error: `Failed handing off video to Cloud R2: ${err.message}` });
+        }
+      }
+
       analyticsQueue.push(jobId);
       saveAnalyticsIndex();
       processNextAnalyticsJob();
@@ -1168,13 +1309,23 @@ async function handleListAnalyticsJobs(req, res) {
   const jobs = Array.from(analyticsJobs.values())
     .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))
     .map((job) => serializeAnalyticsJob(job, { includeDuprReport: false }));
+  const workerSummary = getRemoteWorkerSummary();
+  const activeRemoteJob = Array.from(analyticsJobs.values()).find(
+    (j) => j.status === 'processing' && Boolean(j.workerId)
+  );
   sendJson(res, 200, {
     jobs,
-    activeJobId: activeAnalyticsJob ? activeAnalyticsJob.jobId : null,
+    activeJobId: activeAnalyticsJob
+      ? activeAnalyticsJob.jobId
+      : (activeRemoteJob ? activeRemoteJob.id : null),
     activeDuprCount: activeDuprJobs.size,
     queueLength: analyticsQueue.length,
     storageMode: r2.isEnabled() ? 'r2' : 'local',
     retentionLabel: r2.isEnabled() ? 'Cloud R2 · Manual Delete' : 'Saved Until Deleted',
+    executionMode: getAnalyticsExecutionMode(),
+    workerOnline: workerSummary.online,
+    workerName: workerSummary.workerName,
+    workerLastSeenAt: workerSummary.lastSeenAt,
     serverStartedAt: SERVER_STARTED_AT,
     serverUptimeSec: Math.round(process.uptime())
   });
@@ -2415,19 +2566,75 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
       return sendJson(res, 201, { job: serializeAnalyticsJob(job) });
     }
 
+    if (isRemoteWorkerMode()) {
+      try {
+        await enqueueRemoteAnalyticsJob(job, directInputPath, { needsOptimize: false });
+        return sendJson(res, 201, { job: serializeAnalyticsJob(job) });
+      } catch (err) {
+        analyticsJobs.delete(jobId);
+        removeJobDir(jobId);
+        return sendJson(res, 502, { error: `Failed handing off video to Cloud R2: ${err.message}` });
+      }
+    }
+
     analyticsQueue.push(jobId);
     saveAnalyticsIndex();
     processNextAnalyticsJob();
     return sendJson(res, 201, { job: serializeAnalyticsJob(job) });
   }
 
-  // Server Downsize Path: assemble raw chunks then transcode on EC2
+  // Server Downsize Path: assemble raw chunks then offload (remote) or transcode on EC2 (local)
   try {
     await assembleChunksToFile(session.uploadDir, sortedIndices, session.rawPath);
   } catch (asmErr) {
     removeChunkUploadDir(uploadId);
     removeJobDir(jobId);
     return sendJson(res, 500, { error: `Failed to assemble uploaded chunks: ${asmErr.message}` });
+  }
+
+  if (isRemoteWorkerMode()) {
+    const remoteOptJob = {
+      id: jobId,
+      analysisMode: session.analysisMode,
+      status: 'queued',
+      stage: 'queued',
+      percent: 0,
+      processedFrames: 0,
+      totalFrames: 0,
+      etaSec: null,
+      filename: session.filename,
+      ext: session.ext,
+      fileSizeBytes: totalBytes,
+      preset: isDuprOnly ? 'dupr_only' : session.preset,
+      courtCorners: isDuprOnly ? null : session.courtCorners,
+      filters: session.filters,
+      deferStart: Boolean(session.deferStart),
+      keepAudio: session.keepAudio !== false,
+      duprStatus: 'idle',
+      duprStageLabel: null,
+      duprProgressPct: 0,
+      duprError: null,
+      duprConfig: null,
+      duprSummary: null,
+      createdAt: new Date().toISOString(),
+      completedAt: null,
+      error: null,
+      summary: null,
+    };
+    analyticsJobs.set(jobId, remoteOptJob);
+    try {
+      await enqueueRemoteAnalyticsJob(remoteOptJob, session.rawPath, {
+        needsOptimize: true,
+        inputName: `raw${session.ext || '.mp4'}`,
+      });
+      removeChunkUploadDir(uploadId);
+      return sendJson(res, 202, { job: serializeAnalyticsJob(remoteOptJob) });
+    } catch (err) {
+      analyticsJobs.delete(jobId);
+      removeChunkUploadDir(uploadId);
+      removeJobDir(jobId);
+      return sendJson(res, 502, { error: `Failed handing off raw video to Cloud R2: ${err.message}` });
+    }
   }
 
   const job = {
@@ -2538,15 +2745,326 @@ function handleAbortChunkUpload(req, res, uploadId) {
   sendJson(res, 200, { ok: true });
 }
 
+function recordWorkerPresence(body = {}) {
+  const workerId = String(body.workerId || 'win-worker-default').slice(0, 64);
+  const name = String(body.name || body.hostname || 'Windows Worker').slice(0, 64);
+  const activeJobId = body.activeJobId && ANALYTICS_JOB_ID_RE.test(String(body.activeJobId))
+    ? String(body.activeJobId)
+    : null;
+  const nowMs = Date.now();
+  remoteWorkers.set(workerId, {
+    workerId,
+    name,
+    activeJobId,
+    lastSeenMs: nowMs,
+    lastSeenAt: new Date(nowMs).toISOString(),
+  });
+  return { workerId, name, activeJobId, nowMs };
+}
+
+async function handleWorkerHeartbeat(req, res) {
+  if (!verifyWorkerAuth(req)) {
+    return sendJson(res, 401, { error: 'Unauthorized worker.' });
+  }
+  await ensureAnalyticsHydrated();
+  let body = {};
+  try {
+    body = await readJsonBody(req, 32 * 1024);
+  } catch (err) {
+    return sendJson(res, err.statusCode || 400, { error: err.message });
+  }
+
+  const { activeJobId, nowMs } = recordWorkerPresence(body);
+  let cancelled = false;
+  if (activeJobId) {
+    const job = analyticsJobs.get(activeJobId);
+    if (!job || job.status !== 'processing') {
+      cancelled = true;
+    } else {
+      job.lastHeartbeatAt = nowMs;
+    }
+  }
+  sendJson(res, 200, {
+    ok: true,
+    executionMode: getAnalyticsExecutionMode(),
+    queueLength: analyticsQueue.length,
+    cancelled,
+  });
+}
+
+async function handleWorkerClaim(req, res) {
+  if (!verifyWorkerAuth(req)) {
+    return sendJson(res, 401, { error: 'Unauthorized worker.' });
+  }
+  await ensureAnalyticsHydrated();
+  if (!r2.isEnabled()) {
+    return sendJson(res, 503, { error: 'Cloudflare R2 is not configured on server.' });
+  }
+
+  let body = {};
+  try {
+    body = await readJsonBody(req, 32 * 1024);
+  } catch (err) {
+    return sendJson(res, err.statusCode || 400, { error: err.message });
+  }
+
+  const { workerId, nowMs } = recordWorkerPresence(body);
+
+  // Pick next queued remote job from analyticsQueue or scan analyticsJobs FIFO
+  let nextJob = null;
+  while (analyticsQueue.length > 0) {
+    const candId = analyticsQueue.shift();
+    const cand = analyticsJobs.get(candId);
+    if (cand && cand.status === 'queued' && cand.r2InputFile) {
+      nextJob = cand;
+      break;
+    }
+  }
+  if (!nextJob) {
+    const candidates = Array.from(analyticsJobs.values())
+      .filter((j) => j.status === 'queued' && j.r2InputFile)
+      .sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0));
+    nextJob = candidates[0] || null;
+  }
+
+  if (!nextJob) {
+    res.writeHead(204, { 'Cache-Control': 'no-store' });
+    res.end();
+    return;
+  }
+
+  nextJob.status = 'processing';
+  nextJob.stage = nextJob.needsOptimize ? 'optimizing' : 'analyzing';
+  nextJob.workerId = workerId;
+  nextJob.claimedAt = new Date(nowMs).toISOString();
+  nextJob.lastHeartbeatAt = nowMs;
+  nextJob.remoteAttempts = (Number(nextJob.remoteAttempts) || 0) + 1;
+  nextJob.percent = Math.max(1, Number(nextJob.percent) || 1);
+  saveAnalyticsIndex();
+
+  const wEntry = remoteWorkers.get(workerId);
+  if (wEntry) wEntry.activeJobId = nextJob.id;
+
+  const inputUrl = r2.presignGetUrl(r2.objectKey(nextJob.id, nextJob.r2InputFile), { expiresSec: 7200 });
+  const uploadUrls = {};
+  for (const name of REMOTE_PUT_ASSET_NAMES) {
+    uploadUrls[name] = r2.presignPutUrl(r2.objectKey(nextJob.id, name), { expiresSec: 7200 });
+  }
+
+  sendJson(res, 200, {
+    job: {
+      id: nextJob.id,
+      filename: nextJob.filename,
+      ext: nextJob.ext || path.extname(nextJob.r2InputFile) || '.mp4',
+      analysisMode: nextJob.analysisMode || 'full',
+      preset: nextJob.preset || 'balanced',
+      filters: nextJob.filters || {},
+      courtCorners: Array.isArray(nextJob.courtCorners) ? nextJob.courtCorners : null,
+      needsOptimize: Boolean(nextJob.needsOptimize),
+      deferStart: Boolean(nextJob.deferStart),
+      keepAudio: nextJob.filters ? nextJob.filters.keep_audio !== false : true,
+      r2InputFile: nextJob.r2InputFile,
+      inputUrl,
+      uploadUrls,
+    },
+  });
+}
+
+async function handleWorkerJobProgress(req, res, jobId) {
+  if (!verifyWorkerAuth(req)) {
+    return sendJson(res, 401, { error: 'Unauthorized worker.' });
+  }
+  await ensureAnalyticsHydrated();
+  let body = {};
+  try {
+    body = await readJsonBody(req, 32 * 1024);
+  } catch (err) {
+    return sendJson(res, err.statusCode || 400, { error: err.message });
+  }
+
+  recordWorkerPresence({ ...body, activeJobId: jobId });
+  const job = analyticsJobs.get(jobId);
+  if (!job || job.status !== 'processing') {
+    return sendJson(res, 404, { cancelled: true, error: 'Job cancelled or not processing.' });
+  }
+
+  if (typeof body.stage === 'string' && body.stage) job.stage = body.stage;
+  if (Number.isFinite(Number(body.percent))) {
+    job.percent = Math.max(0, Math.min(100, Number(Number(body.percent).toFixed(1))));
+  }
+  if (Number.isFinite(Number(body.processedFrames))) job.processedFrames = Number(body.processedFrames);
+  if (Number.isFinite(Number(body.totalFrames))) job.totalFrames = Number(body.totalFrames);
+  if (body.etaSec !== undefined && body.etaSec !== null && Number.isFinite(Number(body.etaSec))) {
+    job.etaSec = Math.max(0, Math.round(Number(body.etaSec)));
+  }
+  job.lastHeartbeatAt = Date.now();
+
+  sendJson(res, 200, { ok: true, cancelled: false });
+}
+
+async function handleWorkerJobComplete(req, res, jobId) {
+  if (!verifyWorkerAuth(req)) {
+    return sendJson(res, 401, { error: 'Unauthorized worker.' });
+  }
+  await ensureAnalyticsHydrated();
+  let body = {};
+  try {
+    body = await readJsonBody(req, 1024 * 1024);
+  } catch (err) {
+    return sendJson(res, err.statusCode || 400, { error: err.message });
+  }
+
+  recordWorkerPresence({ ...body, activeJobId: null });
+  const job = analyticsJobs.get(jobId);
+  if (!job) {
+    return sendJson(res, 404, { error: 'Analytics job not found.' });
+  }
+
+  const prevInputFile = job.r2InputFile;
+  const finalStatus = String(body.status || '').toLowerCase();
+  const uploadedFiles = Array.isArray(body.uploadedFiles) ? body.uploadedFiles.map(String) : [];
+
+  if (finalStatus === 'uploaded') {
+    job.status = 'uploaded';
+    job.stage = 'uploaded';
+    job.percent = 100;
+    job.etaSec = 0;
+    job.ext = '.mp4';
+    if (Number.isFinite(Number(body.fileSizeBytes)) && Number(body.fileSizeBytes) > 0) {
+      job.fileSizeBytes = Number(body.fileSizeBytes);
+    }
+    job.r2Synced = true;
+    job.r2VideoFile = 'input.mp4';
+    job.r2Files = Array.from(new Set(['input.mp4', ...uploadedFiles])).sort();
+    job.r2InputFile = null;
+    job.needsOptimize = false;
+    job.workerId = null;
+    job.lastHeartbeatAt = null;
+    saveAnalyticsIndex();
+    if (prevInputFile && prevInputFile !== 'input.mp4' && r2.isEnabled()) {
+      r2.deleteObject(r2.objectKey(jobId, prevInputFile)).catch(() => {});
+    }
+    return sendJson(res, 200, { job: serializeAnalyticsJob(job) });
+  }
+
+  if (finalStatus === 'completed') {
+    job.status = 'completed';
+    job.stage = 'completed';
+    job.percent = 100;
+    job.etaSec = 0;
+    job.error = null;
+    job.completedAt = new Date().toISOString();
+    if (body.summary && typeof body.summary === 'object') {
+      job.summary = body.summary;
+    }
+    if (Number.isFinite(Number(body.fileSizeBytes)) && Number(body.fileSizeBytes) > 0) {
+      job.fileSizeBytes = Number(body.fileSizeBytes);
+    }
+    job.r2Synced = true;
+    job.r2VideoFile = uploadedFiles.includes('Main_overlay.mp4') || !prevInputFile
+      ? 'Main_overlay.mp4'
+      : prevInputFile;
+    const cleanedExisting = (Array.isArray(job.r2Files) ? job.r2Files : [])
+      .filter((n) => n !== prevInputFile);
+    job.r2Files = Array.from(new Set([...cleanedExisting, ...uploadedFiles])).sort();
+    job.r2InputFile = null;
+    job.needsOptimize = false;
+    job.workerId = null;
+    job.lastHeartbeatAt = null;
+    saveAnalyticsIndex();
+    pruneAnalyticsJobs();
+    if (prevInputFile && !uploadedFiles.includes(prevInputFile) && r2.isEnabled()) {
+      r2.deleteObject(r2.objectKey(jobId, prevInputFile)).catch(() => {});
+    }
+    return sendJson(res, 200, { job: serializeAnalyticsJob(job) });
+  }
+
+  job.status = 'failed';
+  job.stage = 'failed';
+  job.error = String(body.error || 'Windows worker failed during processing.').slice(0, 350);
+  job.completedAt = new Date().toISOString();
+  job.r2InputFile = null;
+  job.workerId = null;
+  job.lastHeartbeatAt = null;
+  saveAnalyticsIndex();
+  pruneAnalyticsJobs();
+  if (prevInputFile && r2.isEnabled()) {
+    r2.deleteObject(r2.objectKey(jobId, prevInputFile)).catch(() => {});
+  }
+  return sendJson(res, 200, { job: serializeAnalyticsJob(job) });
+}
+
+setInterval(() => {
+  if (!isRemoteWorkerMode()) return;
+  const now = Date.now();
+  let dirty = false;
+  for (const job of analyticsJobs.values()) {
+    if (job.status !== 'processing' || !job.workerId) continue;
+    const lastBeat = Number(job.lastHeartbeatAt) || Date.parse(job.claimedAt) || 0;
+    if (!lastBeat || now - lastBeat <= REMOTE_LEASE_TIMEOUT_MS) continue;
+    const attempts = Number(job.remoteAttempts) || 1;
+    if (attempts < REMOTE_MAX_ATTEMPTS && job.r2InputFile) {
+      job.status = 'queued';
+      job.stage = 'queued';
+      job.percent = 0;
+      job.etaSec = null;
+      job.workerId = null;
+      job.claimedAt = null;
+      job.lastHeartbeatAt = null;
+      if (!analyticsQueue.includes(job.id)) analyticsQueue.push(job.id);
+      console.warn(`Re-queued stale remote job ${job.id} after worker lease timeout (attempt ${attempts}/${REMOTE_MAX_ATTEMPTS}).`);
+    } else {
+      job.status = 'failed';
+      job.stage = 'failed';
+      job.error = 'Windows worker disconnected before finishing after 3 attempts.';
+      job.completedAt = new Date().toISOString();
+      job.workerId = null;
+      job.lastHeartbeatAt = null;
+    }
+    dirty = true;
+  }
+  if (dirty) saveAnalyticsIndex();
+}, 30 * 1000).unref();
+
 function handleAnalyticsRoutes(req, res, parsedUrl) {
   const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/analytics/worker/heartbeat' || pathname === '/api/analytics/worker/heartbeat/') {
+    if (req.method === 'POST') return handleWorkerHeartbeat(req, res);
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  if (pathname === '/api/analytics/worker/claim' || pathname === '/api/analytics/worker/claim/') {
+    if (req.method === 'POST') return handleWorkerClaim(req, res);
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  let match = /^\/api\/analytics\/worker\/jobs\/([^/]+)\/progress\/?$/.exec(pathname);
+  if (match) {
+    const jobId = match[1];
+    if (!ANALYTICS_JOB_ID_RE.test(jobId)) {
+      return sendJson(res, 400, { error: 'Invalid job ID.' });
+    }
+    if (req.method === 'POST') return handleWorkerJobProgress(req, res, jobId);
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  match = /^\/api\/analytics\/worker\/jobs\/([^/]+)\/complete\/?$/.exec(pathname);
+  if (match) {
+    const jobId = match[1];
+    if (!ANALYTICS_JOB_ID_RE.test(jobId)) {
+      return sendJson(res, 400, { error: 'Invalid job ID.' });
+    }
+    if (req.method === 'POST') return handleWorkerJobComplete(req, res, jobId);
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
 
   if (pathname === '/api/analytics/uploads/init' || pathname === '/api/analytics/uploads/init/') {
     if (req.method === 'POST') return handleInitChunkUpload(req, res);
     return sendJson(res, 405, { error: 'Method not allowed.' });
   }
 
-  let match = /^\/api\/analytics\/uploads\/([^/]+)\/chunk\/?$/.exec(pathname);
+  match = /^\/api\/analytics\/uploads\/([^/]+)\/chunk\/?$/.exec(pathname);
   if (match) {
     const uploadId = match[1];
     if (!ANALYTICS_UPLOAD_ID_RE.test(uploadId)) {

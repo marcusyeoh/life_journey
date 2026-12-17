@@ -182,9 +182,10 @@ function signHeaders({
   return { parsed, reqPath, headers: outHeaders };
 }
 
-function presignGetUrl(
+function presignUrl(
+  method,
   key,
-  { expiresSec = 900, downloadFilename = null, contentType = null, now = new Date() } = {}
+  { expiresSec = 900, queryParams: extraQuery = null, now = new Date() } = {}
 ) {
   const cfg = getConfig();
   if (!isEnabled()) {
@@ -201,19 +202,13 @@ function presignGetUrl(
     'X-Amz-Date': amzDate,
     'X-Amz-Expires': String(ttl),
     'X-Amz-SignedHeaders': 'host',
+    ...(extraQuery || {}),
   };
-  if (downloadFilename) {
-    const safeName = String(downloadFilename).replace(/["\r\n]/g, '_');
-    queryParams['response-content-disposition'] = `attachment; filename="${safeName}"`;
-  }
-  if (contentType) {
-    queryParams['response-content-type'] = contentType;
-  }
 
   const canonicalUri = buildTargetPath(cfg, key);
   const canonicalQuerystring = buildCanonicalQuery(queryParams);
   const canonicalRequest = [
-    'GET',
+    String(method || 'GET').toUpperCase(),
     canonicalUri,
     canonicalQuerystring,
     `host:${parsed.host}\n`,
@@ -231,6 +226,25 @@ function presignGetUrl(
   const signingKey = deriveSigningKey(cfg.secretAccessKey, dateStamp, cfg.region, 's3');
   const signature = crypto.createHmac('sha256', signingKey).update(stringToSign).digest('hex');
   return `${parsed.origin}${canonicalUri}?${canonicalQuerystring}&X-Amz-Signature=${signature}`;
+}
+
+function presignGetUrl(
+  key,
+  { expiresSec = 900, downloadFilename = null, contentType = null, now = new Date() } = {}
+) {
+  const extraQuery = {};
+  if (downloadFilename) {
+    const safeName = String(downloadFilename).replace(/["\r\n]/g, '_');
+    extraQuery['response-content-disposition'] = `attachment; filename="${safeName}"`;
+  }
+  if (contentType) {
+    extraQuery['response-content-type'] = contentType;
+  }
+  return presignUrl('GET', key, { expiresSec, queryParams: extraQuery, now });
+}
+
+function presignPutUrl(key, { expiresSec = 3600, now = new Date() } = {}) {
+  return presignUrl('PUT', key, { expiresSec, now });
 }
 
 function sendSignedRequest({ method, key = '', queryParams = null, headers = {}, bodyBuffer = null, timeoutMs = 60000 }) {
@@ -637,6 +651,7 @@ module.exports = {
   getStatus,
   objectKey,
   presignGetUrl,
+  presignPutUrl,
   putBuffer,
   putFile,
   getBuffer,

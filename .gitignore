@@ -67,3 +67,5 @@ analytics_compress_src/node_modules/
 analytics_data/
 analytics_engine/models/*.pt
 __pycache__/
+.env.worker
+analytics_worker.log

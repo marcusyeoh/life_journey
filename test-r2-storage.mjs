@@ -177,6 +177,41 @@ await test('r2-storage: presignGetUrl emits valid SigV4 URL & download dispositi
   );
 });
 
+await test('r2-storage: presignPutUrl emits valid SigV4 URL and works with HTTP PUT', async () => {
+  const urlStr = r2.presignPutUrl('analytics/job_put/summary.json', {
+    expiresSec: 3600,
+    now: new Date('2026-12-17T07:00:00.000Z'),
+  });
+  const parsed = new URL(urlStr);
+  assert.equal(parsed.pathname, '/life-journey-videos/analytics/job_put/summary.json');
+  assert.equal(parsed.searchParams.get('X-Amz-Algorithm'), 'AWS4-HMAC-SHA256');
+  assert.equal(parsed.searchParams.get('X-Amz-Expires'), '3600');
+  assert.equal(parsed.searchParams.get('X-Amz-SignedHeaders'), 'host');
+  assert.match(parsed.searchParams.get('X-Amz-Signature') || '', /^[0-9a-f]{64}$/);
+
+  const { server } = createMockS3Server();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const prevEndpoint = process.env.R2_ENDPOINT;
+  process.env.R2_ENDPOINT = `http://127.0.0.1:${port}`;
+  try {
+    const putUrl = r2.presignPutUrl('analytics/job_put/summary.json', { expiresSec: 1200 });
+    const putRes = await fetch(putUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"ok":true,"remote":1}',
+    });
+    assert.equal(putRes.status, 200);
+    const getUrl = r2.presignGetUrl('analytics/job_put/summary.json', { expiresSec: 1200 });
+    const getRes = await fetch(getUrl);
+    assert.equal(getRes.status, 200);
+    assert.equal(await getRes.text(), '{"ok":true,"remote":1}');
+  } finally {
+    process.env.R2_ENDPOINT = prevEndpoint;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 await test('r2-storage: mock S3 server roundtrip (put/get/file/range-proxy/list/deletePrefix)', async () => {
   const { server, store } = createMockS3Server();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
