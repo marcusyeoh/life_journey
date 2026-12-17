@@ -5,6 +5,8 @@
     { "source": "/admin", "destination": "/admin/index.html" },
     { "source": "/market_insights", "destination": "/market_insights.html" },
     { "source": "/market_insights/", "destination": "/market_insights.html" },
+    { "source": "/analytics", "destination": "/analytics.html" },
+    { "source": "/analystic", "destination": "/analytics.html" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }

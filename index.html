@@ -87,6 +87,77 @@
 
   <!-- Custom CSS -->
   <link rel="stylesheet" href="index.css?v=2.57">
+  <style>
+    .app-bar-analytics-link {
+      position: absolute;
+      right: 68px;
+      top: 12px;
+      height: 40px;
+      padding: 0 14px;
+      border-radius: 20px;
+      border: 1px solid var(--border-gloss);
+      background: var(--surface);
+      color: var(--text-primary);
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      backdrop-filter: blur(20px) saturate(200%);
+      -webkit-backdrop-filter: blur(20px) saturate(200%);
+      box-shadow: var(--shadow-glass);
+      transition: all 0.25s ease;
+    }
+    .app-bar-analytics-link:hover {
+      border-color: var(--neon);
+      color: var(--neon);
+    }
+    .app-bar-analytics-link .material-symbols-outlined {
+      font-size: 18px;
+      color: var(--neon);
+    }
+    .standby-analytics-btn {
+      width: auto;
+      padding: 0 22px;
+      border-radius: 20px;
+      height: 44px;
+      font-size: 13px;
+      border: 1px solid var(--border-gloss);
+      background: var(--surface);
+      color: var(--text-primary);
+      font-weight: 700;
+      box-shadow: var(--shadow-glass);
+      backdrop-filter: blur(20px) saturate(200%);
+      -webkit-backdrop-filter: blur(20px) saturate(200%);
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: all 0.2s ease;
+    }
+    .standby-analytics-btn:hover {
+      border-color: var(--neon);
+    }
+    @media (max-width: 640px) {
+      .app-bar-analytics-link {
+        width: 40px;
+        padding: 0;
+        justify-content: center;
+        border-radius: 50%;
+      }
+      .app-bar-analytics-label {
+        display: none;
+      }
+      header.app-bar h1 {
+        padding: 0 96px 0 48px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+    }
+  </style>
   <script>
     // Initialize theme based on preference, defaulting to light mode (daylight)
     (function () {
@@ -111,6 +182,10 @@
       <span class="material-symbols-outlined">arrow_back</span>
     </button>
     <h1 id="app-bar-title">Life Journey Pickleball</h1>
+    <a href="/analytics" class="app-bar-analytics-link neon-glow-active" aria-label="Video Analytics Studio" title="Video Analytics Studio">
+      <span class="material-symbols-outlined">video_stable</span>
+      <span class="app-bar-analytics-label">Analytics</span>
+    </a>
   </header>
 
   <!-- SCREEN 0: USER STANDBY LANDING -->
@@ -164,11 +239,17 @@
         Syncing Active</span>
     </div>
 
-    <!-- Help Button on Standby Page -->
-    <button class="add-players-btn neon-glow-active" id="btn-standby-help" style="width: auto; padding: 0 24px; border-radius: 20px; height: 44px; font-size: 13px; border: 1px solid var(--neon); background: rgba(255, 214, 10, 0.05); color: var(--neon); font-weight: 700; box-shadow: var(--shadow-glass); margin-top: 12px;">
-      <span class="material-symbols-outlined" style="font-size: 18px;">help</span>
-      How the Mixer Works
-    </button>
+    <!-- Standby Action Buttons -->
+    <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; margin-top: 12px;">
+      <button class="add-players-btn neon-glow-active" id="btn-standby-help" style="width: auto; padding: 0 24px; border-radius: 20px; height: 44px; font-size: 13px; border: 1px solid var(--neon); background: rgba(255, 214, 10, 0.05); color: var(--neon); font-weight: 700; box-shadow: var(--shadow-glass);">
+        <span class="material-symbols-outlined" style="font-size: 18px;">help</span>
+        How the Mixer Works
+      </button>
+      <a href="/analytics" class="standby-analytics-btn neon-glow-active">
+        <span class="material-symbols-outlined" style="font-size: 18px; color: var(--neon);">analytics</span>
+        Video Analytics
+      </a>
+    </div>
   </main>
 
   <!-- SCREEN 1: COURT SETUP -->

@@ -2,6 +2,8 @@ const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
 const { URL } = require('url');
 
 const PORT = Number(process.env.PORT) || 8082;
@@ -27,7 +29,10 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf'
+  '.ttf': 'font/ttf',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime'
 };
 
 // Zero-dependency .env parser
@@ -65,10 +70,14 @@ const extractRateLimits = new Map();
 const ALLOWED_STATIC_FILES = new Set([
   '/index.html',
   '/history.html',
+  '/analytics.html',
   '/admin/index.html',
   '/app.js',
   '/history.js',
+  '/analytics.js',
+  '/analytics-dupr.js',
   '/index.css',
+  '/analytics.css',
   '/market_insights.html',
   '/market_insights.css',
   '/market_insights.js',
@@ -77,23 +86,1355 @@ const ALLOWED_STATIC_FILES = new Set([
 const ALLOWED_ROOT_MEDIA_RE = /^\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|svg|ico|woff|woff2|ttf)$/i;
 const ROOT_DIR = path.resolve(__dirname);
 
-function isRateLimited(req) {
+const ANALYTICS_DATA_DIR = path.join(ROOT_DIR, 'analytics_data');
+const ANALYTICS_JOBS_DIR = path.join(ANALYTICS_DATA_DIR, 'jobs');
+const ANALYTICS_INDEX_PATH = path.join(ANALYTICS_DATA_DIR, 'jobs.json');
+const ANALYTICS_MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+const ANALYTICS_MAX_QUEUE_DEPTH = 5;
+const ANALYTICS_JOB_MAX_TIMEOUT_MS = 45 * 60 * 1000;
+const ANALYTICS_JOB_STALL_TIMEOUT_MS = 4 * 60 * 1000;
+const ANALYTICS_JOB_TRANSCODE_STALL_MS = 8 * 60 * 1000;
+const ANALYTICS_RETENTION_MS = 24 * 60 * 60 * 1000;
+const ANALYTICS_MAX_KEPT_FINISHED = 10;
+const ANALYTICS_UPLOAD_WINDOW_MS = 15 * 60 * 1000;
+const ANALYTICS_UPLOAD_MAX_REQUESTS = 10;
+const ANALYTICS_JOB_ID_RE = /^[a-zA-Z0-9_-]{6,64}$/;
+const ANALYTICS_ALLOWED_EXTS = new Set(['.mp4', '.mov', '.webm']);
+const ANALYTICS_PRESETS = new Set(['balanced', 'fast', 'full']);
+const ANALYTICS_MODES = new Set(['full', 'dupr_only']);
+const DUPR_MAX_CONCURRENT = 2;
+const DUPR_ACTIVE_STATES = new Set(['ingesting', 'segmenting', 'evaluating', 'scoring']);
+const DUPR_MAX_BODY_BYTES = 8 * 1024 * 1024;
+const ANALYTICS_FILTER_KEYS = [
+  'player_heatmap',
+  'ball_heatmap',
+  'kitchen_detection',
+  'court_zone',
+  'bounce_detection',
+  'player_tracking',
+  'keep_audio'
+];
+const ANALYTICS_ALLOWED_ASSETS = {
+  'player_heatmap.png': 'image/png',
+  'ball_heatmap.png': 'image/png',
+  'kitchen_zones.png': 'image/png',
+  'bounce_map.png': 'image/png',
+  'player_scatter.png': 'image/png',
+  'telemetry.json': 'application/json; charset=utf-8',
+  'dupr_report.json': 'application/json; charset=utf-8',
+  'thumbnail.jpg': 'image/jpeg',
+  'reference_frame.jpg': 'image/jpeg'
+};
+
+const uploadRateLimits = new Map();
+const duprRateLimits = new Map();
+const analyticsJobs = new Map();
+const analyticsQueue = [];
+const activeDuprJobs = new Map();
+let activeAnalyticsJob = null;
+let duprRunnerPromise = null;
+
+function loadDuprRunner() {
+  if (!duprRunnerPromise) {
+    duprRunnerPromise = import('./dupr_engine/gemini-runner.mjs').catch((err) => {
+      duprRunnerPromise = null;
+      throw err;
+    });
+  }
+  return duprRunnerPromise;
+}
+
+function getClientIp(req) {
+  const forwarded = req.headers['x-forwarded-for'];
+  return (typeof forwarded === 'string' && forwarded.split(',')[0].trim()) || req.socket.remoteAddress || 'unknown';
+}
+
+function checkRateLimit(rateMap, req, windowMs, maxRequests) {
   const now = Date.now();
-  if (extractRateLimits.size > 1000) {
-    for (const [ip, entry] of extractRateLimits.entries()) {
-      if (now > entry.resetAt) extractRateLimits.delete(ip);
+  if (rateMap.size > 1000) {
+    for (const [ip, entry] of rateMap.entries()) {
+      if (now > entry.resetAt) rateMap.delete(ip);
     }
   }
-  const forwarded = req.headers['x-forwarded-for'];
-  const clientIp = (typeof forwarded === 'string' && forwarded.split(',')[0].trim()) || req.socket.remoteAddress || 'unknown';
-  const entry = extractRateLimits.get(clientIp);
+  const clientIp = getClientIp(req);
+  const entry = rateMap.get(clientIp);
   if (!entry || now > entry.resetAt) {
-    extractRateLimits.set(clientIp, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    rateMap.set(clientIp, { count: 1, resetAt: now + windowMs });
     return false;
   }
   entry.count += 1;
-  return entry.count > RATE_LIMIT_MAX_REQUESTS;
+  return entry.count > maxRequests;
 }
+
+function isRateLimited(req) {
+  return checkRateLimit(extractRateLimits, req, RATE_LIMIT_WINDOW_MS, RATE_LIMIT_MAX_REQUESTS);
+}
+
+function sendJson(res, statusCode, payload, extraHeaders = {}, onFlushed = null) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders
+  });
+  res.end(JSON.stringify(payload), onFlushed || undefined);
+}
+
+function resolveAnalyticsPython() {
+  if (process.env.ANALYTICS_PYTHON) {
+    return process.env.ANALYTICS_PYTHON;
+  }
+  const venvPython = path.join(ROOT_DIR, '.venv_analytics', 'bin', 'python3');
+  if (fs.existsSync(venvPython)) {
+    return venvPython;
+  }
+  return 'python3';
+}
+
+function ensureAnalyticsDirs() {
+  fs.mkdirSync(ANALYTICS_JOBS_DIR, { recursive: true });
+}
+
+function saveAnalyticsIndex() {
+  try {
+    ensureAnalyticsDirs();
+    const list = Array.from(analyticsJobs.values()).sort(
+      (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
+    );
+    const tmpPath = `${ANALYTICS_INDEX_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify({ jobs: list }, null, 2), 'utf8');
+    fs.renameSync(tmpPath, ANALYTICS_INDEX_PATH);
+  } catch (err) {
+    console.error('Failed to save analytics jobs index:', err.message);
+  }
+}
+
+function cleanupRawInput(jobDir) {
+  try {
+    if (!fs.existsSync(jobDir)) return;
+    for (const entry of fs.readdirSync(jobDir)) {
+      if (/^input\./i.test(entry)) {
+        fs.unlinkSync(path.join(jobDir, entry));
+      }
+    }
+  } catch (err) {
+    console.warn(`Failed to remove raw input in ${jobDir}:`, err.message);
+  }
+}
+
+function removeJobDir(jobId) {
+  if (!ANALYTICS_JOB_ID_RE.test(jobId)) return;
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
+  try {
+    if (fs.existsSync(jobDir)) {
+      fs.rmSync(jobDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    console.warn(`Failed to delete job dir ${jobDir}:`, err.message);
+  }
+}
+
+function pruneAnalyticsJobs() {
+  const now = Date.now();
+  const activeIds = new Set(analyticsQueue);
+  if (activeAnalyticsJob) {
+    activeIds.add(activeAnalyticsJob.jobId);
+  }
+
+  const finished = [];
+  for (const job of analyticsJobs.values()) {
+    if (
+      activeIds.has(job.id) ||
+      activeDuprJobs.has(job.id) ||
+      DUPR_ACTIVE_STATES.has(job.duprStatus) ||
+      job.status === 'queued' ||
+      job.status === 'processing'
+    ) {
+      continue;
+    }
+    finished.push(job);
+  }
+
+  finished.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+
+  let keptCount = 0;
+  let changed = false;
+  for (const job of finished) {
+    const createdMs = Date.parse(job.createdAt) || 0;
+    const isExpired = now - createdMs > ANALYTICS_RETENTION_MS;
+    if (isExpired || keptCount >= ANALYTICS_MAX_KEPT_FINISHED) {
+      analyticsJobs.delete(job.id);
+      removeJobDir(job.id);
+      changed = true;
+    } else {
+      keptCount += 1;
+    }
+  }
+
+  if (changed) {
+    saveAnalyticsIndex();
+  }
+}
+
+function initAnalyticsStore() {
+  ensureAnalyticsDirs();
+  try {
+    if (fs.existsSync(ANALYTICS_INDEX_PATH)) {
+      const raw = fs.readFileSync(ANALYTICS_INDEX_PATH, 'utf8');
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.jobs) ? parsed.jobs : []);
+      let dirty = false;
+      for (const job of list) {
+        if (!job || typeof job.id !== 'string' || !ANALYTICS_JOB_ID_RE.test(job.id)) continue;
+        if (!job.analysisMode) job.analysisMode = 'full';
+        if (!job.duprStatus) job.duprStatus = 'idle';
+        if (DUPR_ACTIVE_STATES.has(job.duprStatus)) {
+          job.duprStatus = 'failed';
+          job.duprStageLabel = 'Rating failed';
+          job.duprError = job.duprError || 'Server restarted before AI DUPR rating completed.';
+          dirty = true;
+        }
+        if (
+          job.status === 'queued' ||
+          job.status === 'processing' ||
+          job.status === 'uploading' ||
+          job.status === 'uploaded'
+        ) {
+          job.status = 'failed';
+          job.stage = 'failed';
+          job.error =
+            job.error ||
+            (job.analysisMode === 'dupr_only'
+              ? 'Server restarted before AI DUPR rating completed.'
+              : 'Server restarted before analysis completed.');
+          job.completedAt = job.completedAt || new Date().toISOString();
+          if (job.analysisMode !== 'dupr_only') {
+            cleanupRawInput(path.join(ANALYTICS_JOBS_DIR, job.id));
+          }
+          dirty = true;
+        }
+        analyticsJobs.set(job.id, job);
+      }
+      if (dirty) {
+        saveAnalyticsIndex();
+      }
+    }
+  } catch (err) {
+    console.warn('Failed to load analytics jobs index:', err.message);
+  }
+  pruneAnalyticsJobs();
+}
+
+function readDuprReportFile(jobDir) {
+  const reportPath = path.join(jobDir, 'dupr_report.json');
+  try {
+    if (!fs.existsSync(reportPath)) return null;
+    return JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function findDuprVideoSource(jobDir, ext) {
+  const rawInput = findJobInputPath(jobDir, ext);
+  if (rawInput) return rawInput;
+  const composite = path.join(jobDir, 'Main_overlay.mp4');
+  if (fs.existsSync(composite)) return composite;
+  return null;
+}
+
+function serializeAnalyticsJob(job, { includeDuprReport = false } = {}) {
+  const qIdx = analyticsQueue.indexOf(job.id);
+  const queuePosition = qIdx >= 0 ? qIdx + 1 : 0;
+  const hasManualCorners = Array.isArray(job.courtCorners) && job.courtCorners.length === 4;
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, job.id);
+  const canRecalibrate = job.status === 'completed'
+    && fs.existsSync(path.join(jobDir, 'detections_cache.json'))
+    && fs.existsSync(path.join(jobDir, 'reference_frame.jpg'));
+  const duprStatus = job.duprStatus || 'idle';
+  const canDuprRate = Boolean(findDuprVideoSource(jobDir, job.ext));
+  const duprReport = includeDuprReport && duprStatus === 'completed'
+    ? readDuprReportFile(jobDir)
+    : null;
+
+  return {
+    id: job.id,
+    analysisMode: job.analysisMode || 'full',
+    status: job.status,
+    stage: job.stage || job.status,
+    percent: typeof job.percent === 'number' ? job.percent : 0,
+    processedFrames: typeof job.processedFrames === 'number' ? job.processedFrames : 0,
+    totalFrames: typeof job.totalFrames === 'number' ? job.totalFrames : 0,
+    etaSec: typeof job.etaSec === 'number' ? job.etaSec : null,
+    queuePosition,
+    filename: job.filename,
+    fileSizeBytes: job.fileSizeBytes,
+    preset: job.preset,
+    courtCalibration: (job.summary && job.summary.court_calibration) || (hasManualCorners ? 'manual' : 'auto'),
+    courtCorners: hasManualCorners ? job.courtCorners : null,
+    canRecalibrate,
+    canDuprRate,
+    duprStatus,
+    duprStageLabel: job.duprStageLabel || null,
+    duprProgressPct: typeof job.duprProgressPct === 'number' ? job.duprProgressPct : 0,
+    duprError: job.duprError || null,
+    duprConfig: job.duprConfig || null,
+    duprSummary: job.duprSummary || null,
+    duprReport,
+    filters: job.filters,
+    createdAt: job.createdAt,
+    completedAt: job.completedAt || null,
+    error: job.error || null,
+    summary: job.summary || null,
+    urls: {
+      video: `/api/analytics/jobs/${job.id}/video`,
+      downloadVideo: `/api/analytics/jobs/${job.id}/video?download=1`,
+      playerHeatmap: `/api/analytics/jobs/${job.id}/asset/player_heatmap.png`,
+      ballHeatmap: `/api/analytics/jobs/${job.id}/asset/ball_heatmap.png`,
+      kitchenZones: `/api/analytics/jobs/${job.id}/asset/kitchen_zones.png`,
+      bounceMap: `/api/analytics/jobs/${job.id}/asset/bounce_map.png`,
+      playerScatter: `/api/analytics/jobs/${job.id}/asset/player_scatter.png`,
+      telemetry: `/api/analytics/jobs/${job.id}/asset/telemetry.json`,
+      duprReport: duprStatus === 'completed' ? `/api/analytics/jobs/${job.id}/asset/dupr_report.json` : null,
+      thumbnail: `/api/analytics/jobs/${job.id}/asset/thumbnail.jpg`,
+      referenceFrame: `/api/analytics/jobs/${job.id}/asset/reference_frame.jpg`
+    }
+  };
+}
+
+function extractConciseError(stderrBuf, exitCode) {
+  const lines = String(stderrBuf || '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean);
+  if (lines.length > 0) {
+    return lines[lines.length - 1].slice(0, 300);
+  }
+  return `Analysis process exited with code ${exitCode}.`;
+}
+
+function findJobInputPath(jobDir, ext) {
+  const preferred = path.join(jobDir, `input${ext || '.mp4'}`);
+  if (fs.existsSync(preferred)) return preferred;
+  if (fs.existsSync(jobDir)) {
+    const match = fs.readdirSync(jobDir).find(name => /^input\./i.test(name));
+    if (match) return path.join(jobDir, match);
+  }
+  return null;
+}
+
+function processNextAnalyticsJob() {
+  if (activeAnalyticsJob || analyticsQueue.length === 0) return;
+
+  const jobId = analyticsQueue.shift();
+  const job = analyticsJobs.get(jobId);
+  if (!job) {
+    processNextAnalyticsJob();
+    return;
+  }
+
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
+  const inputPath = findJobInputPath(jobDir, job.ext);
+  if (!inputPath) {
+    job.status = 'failed';
+    job.stage = 'failed';
+    job.error = 'Uploaded input video missing on disk.';
+    job.completedAt = new Date().toISOString();
+    saveAnalyticsIndex();
+    pruneAnalyticsJobs();
+    processNextAnalyticsJob();
+    return;
+  }
+
+  job.status = 'processing';
+  job.stage = 'starting';
+  job.percent = 0;
+  saveAnalyticsIndex();
+
+  const pythonBin = resolveAnalyticsPython();
+  const scriptPath = path.join(ROOT_DIR, 'analytics_engine', 'run_analysis.py');
+  const args = [
+    scriptPath,
+    '--input', inputPath,
+    '--output-dir', jobDir,
+    '--preset', job.preset,
+    '--filters', JSON.stringify(job.filters)
+  ];
+  if (Array.isArray(job.courtCorners) && job.courtCorners.length === 4) {
+    args.push('--court-corners', JSON.stringify(job.courtCorners));
+  }
+
+  let child;
+  try {
+    child = spawn(pythonBin, args, {
+      cwd: ROOT_DIR,
+      env: {
+        ...process.env,
+        OMP_NUM_THREADS: '2',
+        OPENBLAS_NUM_THREADS: '2',
+        PYTHONUNBUFFERED: '1'
+      }
+    });
+  } catch (err) {
+    cleanupRawInput(jobDir);
+    job.status = 'failed';
+    job.stage = 'failed';
+    job.error = `Failed to start analysis process: ${err.message}`;
+    job.completedAt = new Date().toISOString();
+    saveAnalyticsIndex();
+    pruneAnalyticsJobs();
+    processNextAnalyticsJob();
+    return;
+  }
+
+  const jobCtx = {
+    jobId,
+    child,
+    killedByUser: false,
+    timedOut: false,
+    timeoutReason: null,
+    maxTimeoutTimer: null,
+    stallTimeoutTimer: null
+  };
+  activeAnalyticsJob = jobCtx;
+
+  let stdoutBuf = '';
+  let stderrBuf = '';
+  let jsonError = null;
+  let handled = false;
+
+  const triggerTimeout = (reason) => {
+    if (jobCtx.timedOut || handled) return;
+    jobCtx.timedOut = true;
+    jobCtx.timeoutReason = reason;
+    clearTimeout(jobCtx.maxTimeoutTimer);
+    clearTimeout(jobCtx.stallTimeoutTimer);
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    setTimeout(() => {
+      try {
+        if (!child.killed) child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }, 3000).unref();
+  };
+
+  const resetStallTimer = () => {
+    clearTimeout(jobCtx.stallTimeoutTimer);
+    const stallMs = job.stage === 'transcoding'
+      ? ANALYTICS_JOB_TRANSCODE_STALL_MS
+      : ANALYTICS_JOB_STALL_TIMEOUT_MS;
+    jobCtx.stallTimeoutTimer = setTimeout(() => {
+      const mins = Math.round(stallMs / 60000);
+      triggerTimeout(`Analysis stalled with no progress for ${mins} minutes.`);
+    }, stallMs);
+  };
+
+  const handleStdoutLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    resetStallTimer();
+    try {
+      const msg = JSON.parse(line);
+      if (msg.type === 'meta') {
+        if (typeof msg.total_frames === 'number') job.totalFrames = msg.total_frames;
+        job.stage = 'analyzing';
+      } else if (msg.type === 'progress') {
+        if (typeof msg.stage === 'string') job.stage = msg.stage;
+        if (typeof msg.percent === 'number') {
+          job.percent = Math.max(0, Math.min(100, Number(msg.percent.toFixed(1))));
+        }
+        if (typeof msg.processed_frames === 'number') job.processedFrames = msg.processed_frames;
+        if (typeof msg.total_frames === 'number') job.totalFrames = msg.total_frames;
+        if (typeof msg.eta_sec === 'number') job.etaSec = Math.max(0, Math.round(msg.eta_sec));
+      } else if (msg.type === 'done') {
+        job.stage = 'finalizing';
+        job.percent = 99;
+      } else if (msg.type === 'error' && msg.message) {
+        jsonError = String(msg.message).slice(0, 300);
+      }
+      resetStallTimer();
+    } catch {
+      // Ignore non-JSON log lines from child stdout
+    }
+  };
+
+  child.stdout.on('data', chunk => {
+    stdoutBuf += chunk.toString('utf8');
+    const lines = stdoutBuf.split('\n');
+    stdoutBuf = lines.pop() || '';
+    for (const line of lines) {
+      handleStdoutLine(line);
+    }
+  });
+
+  child.stderr.on('data', chunk => {
+    stderrBuf += chunk.toString('utf8');
+    if (stderrBuf.length > 4096) {
+      stderrBuf = stderrBuf.slice(-4096);
+    }
+  });
+
+  jobCtx.maxTimeoutTimer = setTimeout(() => {
+    triggerTimeout('Analysis exceeded maximum 45-minute limit.');
+  }, ANALYTICS_JOB_MAX_TIMEOUT_MS);
+  resetStallTimer();
+
+  const finalize = (exitCode, spawnErr) => {
+    if (handled) return;
+    handled = true;
+    clearTimeout(jobCtx.maxTimeoutTimer);
+    clearTimeout(jobCtx.stallTimeoutTimer);
+    if (stdoutBuf) {
+      handleStdoutLine(stdoutBuf);
+      stdoutBuf = '';
+    }
+
+    activeAnalyticsJob = null;
+
+    if (jobCtx.killedByUser) {
+      removeJobDir(jobId);
+      processNextAnalyticsJob();
+      return;
+    }
+
+    cleanupRawInput(jobDir);
+
+    if (!spawnErr && exitCode === 0 && !jobCtx.timedOut && !jsonError) {
+      const summaryPath = path.join(jobDir, 'summary.json');
+      try {
+        const summaryRaw = fs.readFileSync(summaryPath, 'utf8');
+        job.summary = JSON.parse(summaryRaw);
+        job.status = 'completed';
+        job.stage = 'completed';
+        job.percent = 100;
+        job.etaSec = 0;
+        job.error = null;
+        job.completedAt = new Date().toISOString();
+      } catch (err) {
+        job.status = 'failed';
+        job.stage = 'failed';
+        job.error = `Analysis completed without valid summary.json (${err.message}).`;
+        job.completedAt = new Date().toISOString();
+      }
+    } else {
+      job.status = 'failed';
+      job.stage = 'failed';
+      job.error = jobCtx.timedOut
+        ? (jobCtx.timeoutReason || 'Analysis timed out.')
+        : (jsonError || (spawnErr ? `Failed to spawn Python: ${spawnErr.message}` : extractConciseError(stderrBuf, exitCode)));
+      job.completedAt = new Date().toISOString();
+    }
+
+    saveAnalyticsIndex();
+    pruneAnalyticsJobs();
+    processNextAnalyticsJob();
+  };
+
+  child.on('error', err => finalize(1, err));
+  child.on('close', code => finalize(code, null));
+}
+
+function sanitizeFilename(rawName) {
+  const base = path.posix.basename(String(rawName || '').replace(/\\/g, '/')).replace(/[\x00-\x1f\x7f]/g, '').trim();
+  return base.slice(0, 120) || 'video.mp4';
+}
+
+function parseAnalyticsFilters(searchParams) {
+  const filters = {};
+  if (!searchParams.has('filters')) {
+    for (const key of ANALYTICS_FILTER_KEYS) filters[key] = true;
+    return filters;
+  }
+  const raw = String(searchParams.get('filters') || '');
+  const selected = new Set(
+    raw.split(',').map(s => s.trim()).filter(Boolean)
+  );
+  for (const key of ANALYTICS_FILTER_KEYS) {
+    filters[key] = selected.has(key);
+  }
+  return filters;
+}
+
+function parseCourtCorners(rawParam) {
+  if (!rawParam) return { valid: true, corners: null };
+  let parsed;
+  try {
+    parsed = JSON.parse(rawParam);
+  } catch {
+    return { valid: false, error: 'Invalid courtCorners JSON.' };
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 4) {
+    return { valid: false, error: 'courtCorners must be an array of 4 [x, y] pairs.' };
+  }
+  const corners = [];
+  for (const pt of parsed) {
+    if (!Array.isArray(pt) || pt.length !== 2) {
+      return { valid: false, error: 'Each courtCorner must be [x, y].' };
+    }
+    const x = Number(pt[0]);
+    const y = Number(pt[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) {
+      return { valid: false, error: 'courtCorners coordinates must be normalized in [0, 1].' };
+    }
+    corners.push([Number(x.toFixed(5)), Number(y.toFixed(5))]);
+  }
+  let area = 0;
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    area += corners[i][0] * corners[j][1] - corners[j][0] * corners[i][1];
+  }
+  if (Math.abs(area) * 0.5 < 0.005) {
+    return { valid: false, error: 'courtCorners polygon area is too small or degenerate.' };
+  }
+  return { valid: true, corners };
+}
+
+function handleCreateAnalyticsJob(req, res, parsedUrl) {
+  const rejectEarly = (statusCode, message) => {
+    req.pause();
+    sendJson(res, statusCode, { error: message }, { Connection: 'close' }, () => {
+      req.destroy();
+    });
+  };
+
+  if (checkRateLimit(uploadRateLimits, req, ANALYTICS_UPLOAD_WINDOW_MS, ANALYTICS_UPLOAD_MAX_REQUESTS)) {
+    return rejectEarly(429, 'Too many uploads. Please wait before trying again.');
+  }
+
+  const analysisMode = (parsedUrl.searchParams.get('analysisMode') || 'full').toLowerCase();
+  if (!ANALYTICS_MODES.has(analysisMode)) {
+    return rejectEarly(400, 'Invalid analysisMode. Allowed: full, dupr_only.');
+  }
+  const deferStart = parsedUrl.searchParams.get('deferStart') === '1';
+
+  if (analysisMode === 'full' && analyticsQueue.length >= ANALYTICS_MAX_QUEUE_DEPTH) {
+    return rejectEarly(503, 'Analysis queue is full (max 5 queued jobs). Please try again shortly.');
+  }
+  if (analysisMode === 'dupr_only' && activeDuprJobs.size >= DUPR_MAX_CONCURRENT) {
+    return rejectEarly(503, 'AI DUPR rating queue is busy. Please try again in a minute.');
+  }
+
+  const rawFilename = parsedUrl.searchParams.get('filename') || '';
+  const safeFilename = sanitizeFilename(rawFilename);
+  const ext = path.extname(safeFilename).toLowerCase();
+  if (!rawFilename || !ANALYTICS_ALLOWED_EXTS.has(ext)) {
+    return rejectEarly(400, 'Invalid or unsupported video extension. Allowed: .mp4, .mov, .webm.');
+  }
+
+  const preset = (parsedUrl.searchParams.get('preset') || 'balanced').toLowerCase();
+  if (!ANALYTICS_PRESETS.has(preset)) {
+    return rejectEarly(400, 'Invalid preset. Allowed: balanced, fast, full.');
+  }
+
+  const parsedCorners = parseCourtCorners(parsedUrl.searchParams.get('courtCorners'));
+  if (!parsedCorners.valid) {
+    return rejectEarly(400, parsedCorners.error);
+  }
+
+  const contentLen = Number(req.headers['content-length']);
+  if (Number.isFinite(contentLen) && contentLen > ANALYTICS_MAX_UPLOAD_BYTES) {
+    return rejectEarly(413, 'Video exceeds maximum 200 MB size limit.');
+  }
+
+  const filters = parseAnalyticsFilters(parsedUrl.searchParams);
+  const jobId = `job_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
+  const inputPath = path.join(jobDir, `input${ext}`);
+
+  try {
+    fs.mkdirSync(jobDir, { recursive: true });
+  } catch (err) {
+    return rejectEarly(500, `Failed to prepare job directory: ${err.message}`);
+  }
+
+  const writeStream = fs.createWriteStream(inputPath);
+  let bytesReceived = 0;
+  let aborted = false;
+  let uploadEnded = false;
+
+  const cleanupUpload = () => {
+    try { writeStream.destroy(); } catch {}
+    try { if (fs.existsSync(inputPath)) fs.unlinkSync(inputPath); } catch {}
+    removeJobDir(jobId);
+  };
+
+  writeStream.on('error', err => {
+    if (aborted) return;
+    aborted = true;
+    cleanupUpload();
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: `Failed writing uploaded file: ${err.message}` });
+    }
+    req.destroy();
+  });
+
+  writeStream.on('drain', () => {
+    if (!aborted) req.resume();
+  });
+
+  req.on('data', chunk => {
+    if (aborted) return;
+    bytesReceived += chunk.length;
+    if (bytesReceived > ANALYTICS_MAX_UPLOAD_BYTES) {
+      aborted = true;
+      req.pause();
+      cleanupUpload();
+      sendJson(res, 413, { error: 'Video exceeds maximum 200 MB size limit.' }, { Connection: 'close' }, () => {
+        req.destroy();
+      });
+      return;
+    }
+    if (!writeStream.write(chunk)) {
+      req.pause();
+    }
+  });
+
+  req.on('aborted', () => {
+    if (aborted || uploadEnded) return;
+    aborted = true;
+    cleanupUpload();
+  });
+
+  req.on('close', () => {
+    if (!uploadEnded && !aborted) {
+      aborted = true;
+      cleanupUpload();
+    }
+  });
+
+  req.on('end', () => {
+    uploadEnded = true;
+    if (aborted) return;
+    writeStream.end(() => {
+      if (aborted) return;
+      if (bytesReceived === 0) {
+        cleanupUpload();
+        sendJson(res, 400, { error: 'Uploaded video file is empty.' });
+        return;
+      }
+      if (analysisMode === 'full' && analyticsQueue.length >= ANALYTICS_MAX_QUEUE_DEPTH) {
+        cleanupUpload();
+        sendJson(res, 503, { error: 'Analysis queue is full (max 5 queued jobs). Please try again shortly.' });
+        return;
+      }
+
+      const isDuprOnly = analysisMode === 'dupr_only';
+      const job = {
+        id: jobId,
+        analysisMode,
+        status: isDuprOnly && deferStart ? 'uploaded' : 'queued',
+        stage: isDuprOnly && deferStart ? 'uploaded' : 'queued',
+        percent: 0,
+        processedFrames: 0,
+        totalFrames: 0,
+        etaSec: null,
+        filename: safeFilename,
+        ext,
+        fileSizeBytes: bytesReceived,
+        preset: isDuprOnly ? 'dupr_only' : preset,
+        courtCorners: isDuprOnly ? null : parsedCorners.corners,
+        filters,
+        duprStatus: 'idle',
+        duprStageLabel: null,
+        duprProgressPct: 0,
+        duprError: null,
+        duprConfig: null,
+        duprSummary: null,
+        createdAt: new Date().toISOString(),
+        completedAt: null,
+        error: null,
+        summary: null
+      };
+
+      analyticsJobs.set(jobId, job);
+      if (isDuprOnly && deferStart) {
+        saveAnalyticsIndex();
+        sendJson(res, 201, { job: serializeAnalyticsJob(job) });
+        return;
+      }
+
+      analyticsQueue.push(jobId);
+      saveAnalyticsIndex();
+      processNextAnalyticsJob();
+
+      sendJson(res, 202, { job: serializeAnalyticsJob(job) });
+    });
+  });
+}
+
+function handleListAnalyticsJobs(req, res) {
+  const jobs = Array.from(analyticsJobs.values())
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))
+    .map((job) => serializeAnalyticsJob(job, { includeDuprReport: false }));
+  sendJson(res, 200, {
+    jobs,
+    activeJobId: activeAnalyticsJob ? activeAnalyticsJob.jobId : null,
+    activeDuprCount: activeDuprJobs.size,
+    queueLength: analyticsQueue.length
+  });
+}
+
+function handleGetAnalyticsJob(req, res, jobId) {
+  const job = analyticsJobs.get(jobId);
+  if (!job) {
+    return sendJson(res, 404, { error: 'Analytics job not found.' });
+  }
+  sendJson(res, 200, { job: serializeAnalyticsJob(job, { includeDuprReport: true }) });
+}
+
+function handleDeleteAnalyticsJob(req, res, jobId) {
+  const job = analyticsJobs.get(jobId);
+  if (!job) {
+    return sendJson(res, 404, { error: 'Analytics job not found.' });
+  }
+
+  const duprCtx = activeDuprJobs.get(jobId);
+  if (duprCtx) {
+    duprCtx.cancelled = true;
+  }
+
+  const qIdx = analyticsQueue.indexOf(jobId);
+  if (qIdx >= 0) {
+    analyticsQueue.splice(qIdx, 1);
+  }
+
+  if (activeAnalyticsJob && activeAnalyticsJob.jobId === jobId) {
+    const ctx = activeAnalyticsJob;
+    ctx.killedByUser = true;
+    clearTimeout(ctx.maxTimeoutTimer);
+    clearTimeout(ctx.stallTimeoutTimer);
+    try {
+      ctx.child.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    setTimeout(() => {
+      try {
+        if (!ctx.child.killed) ctx.child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }, 2000).unref();
+  }
+
+  analyticsJobs.delete(jobId);
+  removeJobDir(jobId);
+  saveAnalyticsIndex();
+  sendJson(res, 200, { ok: true });
+}
+
+function handleStreamAnalyticsVideo(req, res, jobId, parsedUrl) {
+  const job = analyticsJobs.get(jobId);
+  if (!job) {
+    return sendJson(res, 404, { error: 'Analytics job not found.' });
+  }
+
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
+  const compositePath = path.join(jobDir, 'Main_overlay.mp4');
+  const videoPath = fs.existsSync(compositePath) ? compositePath : findJobInputPath(jobDir, job.ext);
+  if (!videoPath) {
+    return sendJson(res, 404, { error: 'Video file not found.' });
+  }
+  const isComposite = videoPath === compositePath;
+  const videoExt = path.extname(videoPath).toLowerCase();
+  const contentType = MIME_TYPES[videoExt] || 'video/mp4';
+
+  fs.stat(videoPath, (err, stats) => {
+    if (err || !stats.isFile()) {
+      return sendJson(res, 404, { error: 'Analyzed video not found.' });
+    }
+
+    const fileSize = stats.size;
+    const headers = {
+      'Content-Type': contentType,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store'
+    };
+
+    if (parsedUrl.searchParams.get('download') === '1') {
+      const baseName = path.basename(job.filename || 'pickleball', path.extname(job.filename || ''));
+      const safeDownloadName = baseName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'pickleball';
+      const suffix = isComposite ? '-analytics.mp4' : (videoExt || '.mp4');
+      headers['Content-Disposition'] = `attachment; filename="${safeDownloadName}${suffix}"`;
+    }
+
+    const rangeHeader = req.headers.range;
+    if (rangeHeader) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+      if (!match || (match[1] === '' && match[2] === '')) {
+        res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+        res.end();
+        return;
+      }
+
+      let start;
+      let end;
+      if (match[1] === '') {
+        const suffixLen = Number(match[2]);
+        if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+          res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+          res.end();
+          return;
+        }
+        start = Math.max(0, fileSize - suffixLen);
+        end = fileSize - 1;
+      } else {
+        start = Number(match[1]);
+        end = match[2] === '' ? fileSize - 1 : Math.min(fileSize - 1, Number(match[2]));
+      }
+
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= fileSize || start > end) {
+        res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+        res.end();
+        return;
+      }
+
+      const chunkSize = end - start + 1;
+      res.writeHead(206, {
+        ...headers,
+        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+        'Content-Length': chunkSize
+      });
+
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+
+      const stream = fs.createReadStream(videoPath, { start, end });
+      stream.on('error', () => {
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      });
+      res.on('close', () => stream.destroy());
+      stream.pipe(res);
+      return;
+    }
+
+    res.writeHead(200, {
+      ...headers,
+      'Content-Length': fileSize
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(videoPath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  });
+}
+
+function handleServeAnalyticsAsset(req, res, jobId, assetName, parsedUrl) {
+  if (!Object.prototype.hasOwnProperty.call(ANALYTICS_ALLOWED_ASSETS, assetName)) {
+    return sendJson(res, 404, { error: 'Asset not found.' });
+  }
+  const job = analyticsJobs.get(jobId);
+  if (!job) {
+    return sendJson(res, 404, { error: 'Analytics job not found.' });
+  }
+
+  const assetPath = path.join(ANALYTICS_JOBS_DIR, jobId, assetName);
+  fs.stat(assetPath, (err, stats) => {
+    if (err || !stats.isFile()) {
+      return sendJson(res, 404, { error: 'Asset file not found.' });
+    }
+    const headers = {
+      'Content-Type': ANALYTICS_ALLOWED_ASSETS[assetName],
+      'Content-Length': stats.size,
+      'Cache-Control': 'no-store'
+    };
+    if (parsedUrl && parsedUrl.searchParams.get('download') === '1') {
+      headers['Content-Disposition'] = `attachment; filename="${assetName}"`;
+    }
+    res.writeHead(200, headers);
+    const stream = fs.createReadStream(assetPath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  });
+}
+
+function handleRecalibrateAnalyticsJob(req, res, jobId) {
+  const job = analyticsJobs.get(jobId);
+  if (!job) {
+    return sendJson(res, 404, { error: 'Analytics job not found.' });
+  }
+  if (job.status !== 'completed') {
+    return sendJson(res, 409, { error: 'Only completed jobs can be recalibrated.' });
+  }
+
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
+  if (!fs.existsSync(path.join(jobDir, 'detections_cache.json'))) {
+    return sendJson(res, 400, { error: 'This older job does not have cached detections for instant recalibration.' });
+  }
+
+  const MAX_RECAL_BODY = 16 * 1024;
+  const chunks = [];
+  let bytes = 0;
+  let aborted = false;
+
+  req.on('data', chunk => {
+    if (aborted) return;
+    bytes += chunk.length;
+    if (bytes > MAX_RECAL_BODY) {
+      aborted = true;
+      sendJson(res, 413, { error: 'Request payload too large.' });
+      req.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
+
+  req.on('end', () => {
+    if (aborted) return;
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    } catch {
+      return sendJson(res, 400, { error: 'Invalid JSON request body.' });
+    }
+
+    const parsed = parseCourtCorners(JSON.stringify(body && body.courtCorners));
+    if (!parsed.valid || !parsed.corners) {
+      return sendJson(res, 400, { error: parsed.error || 'courtCorners must contain 4 valid corners.' });
+    }
+
+    const pythonBin = resolveAnalyticsPython();
+    const scriptPath = path.join(ROOT_DIR, 'analytics_engine', 'recalibrate.py');
+    const args = [scriptPath, '--job-dir', jobDir, '--court-corners', JSON.stringify(parsed.corners)];
+
+    let child;
+    try {
+      child = spawn(pythonBin, args, {
+        cwd: ROOT_DIR,
+        env: { ...process.env, OMP_NUM_THREADS: '2', OPENBLAS_NUM_THREADS: '2', PYTHONUNBUFFERED: '1' }
+      });
+    } catch (err) {
+      return sendJson(res, 500, { error: `Failed to start recalibration: ${err.message}` });
+    }
+
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    let timedOut = false;
+    let responded = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill('SIGKILL'); } catch {}
+    }, 30000);
+
+    child.stdout.on('data', chunk => { stdoutBuf += chunk.toString('utf8'); });
+    child.stderr.on('data', chunk => {
+      stderrBuf += chunk.toString('utf8');
+      if (stderrBuf.length > 2048) stderrBuf = stderrBuf.slice(-2048);
+    });
+
+    const finish = (code, err) => {
+      if (responded) return;
+      responded = true;
+      clearTimeout(timer);
+
+      if (err || timedOut || code !== 0) {
+        let msg = timedOut ? 'Recalibration timed out.' : null;
+        if (!msg && stdoutBuf) {
+          for (const line of stdoutBuf.split('\n')) {
+            try {
+              const p = JSON.parse(line.trim());
+              if (p.type === 'error' && p.message) msg = p.message;
+            } catch {}
+          }
+        }
+        if (!msg) msg = err ? err.message : extractConciseError(stderrBuf, code);
+        return sendJson(res, 500, { error: msg });
+      }
+
+      try {
+        const updatedSummary = JSON.parse(fs.readFileSync(path.join(jobDir, 'summary.json'), 'utf8'));
+        job.summary = updatedSummary;
+        job.courtCorners = parsed.corners;
+        saveAnalyticsIndex();
+        return sendJson(res, 200, { job: serializeAnalyticsJob(job) });
+      } catch (readErr) {
+        return sendJson(res, 500, { error: `Recalibrated summary unreadable: ${readErr.message}` });
+      }
+    };
+
+    child.on('error', err => finish(1, err));
+    child.on('close', code => finish(code, null));
+  });
+}
+
+function buildDuprSummary(finalReport, qualityTier) {
+  const players = Array.isArray(finalReport?.players) ? finalReport.players : [];
+  const primary =
+    players.find((p) => p.playerId === finalReport?.primaryPlayerId) ||
+    players[0] ||
+    null;
+  if (!primary) return null;
+
+  return {
+    mode: finalReport.mode || 'single_player',
+    qualityTier: qualityTier || 'standard_flash',
+    status: primary.status || 'unrateable',
+    estimatedDupr: primary.estimatedDupr ?? null,
+    displayRange: Array.isArray(primary.displayRange) ? primary.displayRange : null,
+    confidenceTier: primary.confidenceTier || null,
+    clubTierLabel: primary.clubTier?.label || null,
+    clubTierFlag: primary.clubTier?.flag || null,
+    playerCount: players.length
+  };
+}
+
+function handleDuprRateJob(req, res, jobId) {
+  if (checkRateLimit(duprRateLimits, req, ANALYTICS_UPLOAD_WINDOW_MS, ANALYTICS_UPLOAD_MAX_REQUESTS)) {
+    return sendJson(res, 429, { error: 'Too many AI DUPR rating requests. Please wait a few minutes.' });
+  }
+
+  const job = analyticsJobs.get(jobId);
+  if (!job) {
+    return sendJson(res, 404, { error: 'Analytics job not found.' });
+  }
+  if (activeDuprJobs.has(jobId)) {
+    return sendJson(res, 409, { error: 'AI DUPR rating is already running for this video.' });
+  }
+  if (activeDuprJobs.size >= DUPR_MAX_CONCURRENT) {
+    return sendJson(res, 503, { error: 'AI DUPR rating queue is busy. Please try again in a minute.' });
+  }
+
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
+  const videoSource = findDuprVideoSource(jobDir, job.ext);
+  if (!videoSource) {
+    return sendJson(res, 404, { error: 'Video file is no longer available on disk for AI DUPR rating.' });
+  }
+
+  const chunks = [];
+  let bytes = 0;
+  let aborted = false;
+
+  req.on('data', chunk => {
+    if (aborted) return;
+    bytes += chunk.length;
+    if (bytes > DUPR_MAX_BODY_BYTES) {
+      aborted = true;
+      sendJson(res, 413, { error: 'DUPR request payload too large (max 8 MB).' }, { Connection: 'close' }, () => {
+        req.destroy();
+      });
+      return;
+    }
+    chunks.push(chunk);
+  });
+
+  req.on('end', () => {
+    if (aborted) return;
+    let body = {};
+    try {
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      body = raw ? JSON.parse(raw) : {};
+    } catch {
+      return sendJson(res, 400, { error: 'Invalid JSON request body.' });
+    }
+
+    const mode = body.mode === 'all_four' ? 'all_four' : 'single_player';
+    const qualityTier = body.qualityTier === 'pro_precision' ? 'pro_precision' : 'standard_flash';
+    const durationSec = Number(body.durationSec) > 0
+      ? Number(body.durationSec)
+      : Number(job.summary?.duration_sec) || 0;
+    const playerAnchors = Array.isArray(body.playerAnchors) ? body.playerAnchors.slice(0, 4) : [];
+    const forcePass1 = Boolean(body.forcePass1);
+
+    const ctx = { cancelled: false };
+    activeDuprJobs.set(jobId, ctx);
+
+    job.duprStatus = 'ingesting';
+    job.duprStageLabel = 'Preparing video for Gemini 3 AI DUPR rating...';
+    job.duprProgressPct = 8;
+    job.duprError = null;
+    job.duprConfig = { mode, qualityTier, anchorCount: playerAnchors.length };
+    if (job.analysisMode === 'dupr_only') {
+      job.status = 'processing';
+      job.stage = 'dupr_ingesting';
+      job.percent = 8;
+      job.error = null;
+    }
+    saveAnalyticsIndex();
+
+    sendJson(res, 202, { job: serializeAnalyticsJob(job, { includeDuprReport: false }) });
+
+    (async () => {
+      try {
+        const runner = await loadDuprRunner();
+        const pass1CachePath = path.join(jobDir, 'dupr_pass1.json');
+        const result = await runner.runVideoRatingPipeline({
+          jobId,
+          sourcePath: videoSource,
+          durationSec,
+          mode,
+          qualityTier,
+          playerAnchors,
+          pass1CachePath,
+          forcePass1,
+          isCancelled: () => ctx.cancelled || !analyticsJobs.has(jobId),
+          onProgress: async (patch) => {
+            if (ctx.cancelled || !analyticsJobs.has(jobId)) return;
+            if (patch.status) job.duprStatus = patch.status;
+            if (patch.stageLabel) job.duprStageLabel = patch.stageLabel;
+            if (typeof patch.progressPct === 'number') {
+              job.duprProgressPct = Math.max(0, Math.min(100, Math.round(patch.progressPct)));
+            }
+            if (job.analysisMode === 'dupr_only') {
+              job.stage = patch.status ? `dupr_${patch.status}` : job.stage;
+              if (typeof patch.progressPct === 'number') {
+                job.percent = job.duprProgressPct;
+              }
+            }
+            saveAnalyticsIndex();
+          }
+        });
+
+        if (ctx.cancelled || !analyticsJobs.has(jobId)) {
+          return;
+        }
+
+        const reportPayload = {
+          ...result.finalReport,
+          modelUsed: result.modelUsed,
+          qualityTier,
+          pass1CacheHit: Boolean(result.pass1CacheHit),
+          generatedAt: new Date().toISOString()
+        };
+        const reportPath = path.join(jobDir, 'dupr_report.json');
+        const tmpPath = `${reportPath}.tmp`;
+        fs.writeFileSync(tmpPath, JSON.stringify(reportPayload, null, 2), 'utf8');
+        fs.renameSync(tmpPath, reportPath);
+
+        job.duprStatus = 'completed';
+        job.duprStageLabel = 'AI DUPR rating complete';
+        job.duprProgressPct = 100;
+        job.duprError = null;
+        job.duprSummary = buildDuprSummary(reportPayload, qualityTier);
+
+        if (job.analysisMode === 'dupr_only') {
+          job.status = 'completed';
+          job.stage = 'completed';
+          job.percent = 100;
+          job.completedAt = new Date().toISOString();
+          job.error = null;
+        }
+
+        saveAnalyticsIndex();
+        pruneAnalyticsJobs();
+      } catch (err) {
+        if (ctx.cancelled || !analyticsJobs.has(jobId)) {
+          return;
+        }
+        const errMsg = String(err?.message || 'AI DUPR rating failed.').slice(0, 400);
+        job.duprStatus = 'failed';
+        job.duprStageLabel = 'Rating failed';
+        job.duprError = errMsg;
+        if (job.analysisMode === 'dupr_only') {
+          job.status = 'failed';
+          job.stage = 'failed';
+          job.error = errMsg;
+          job.completedAt = new Date().toISOString();
+        }
+        saveAnalyticsIndex();
+        pruneAnalyticsJobs();
+      } finally {
+        activeDuprJobs.delete(jobId);
+      }
+    })();
+  });
+}
+
+function handleAnalyticsRoutes(req, res, parsedUrl) {
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/analytics/jobs' || pathname === '/api/analytics/jobs/') {
+    if (req.method === 'POST') return handleCreateAnalyticsJob(req, res, parsedUrl);
+    if (req.method === 'GET') return handleListAnalyticsJobs(req, res);
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  let match = /^\/api\/analytics\/jobs\/([^/]+)\/video\/?$/.exec(pathname);
+  if (match) {
+    const jobId = match[1];
+    if (!ANALYTICS_JOB_ID_RE.test(jobId)) {
+      return sendJson(res, 400, { error: 'Invalid job ID.' });
+    }
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      return handleStreamAnalyticsVideo(req, res, jobId, parsedUrl);
+    }
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  match = /^\/api\/analytics\/jobs\/([^/]+)\/asset\/([^/]+)$/.exec(pathname);
+  if (match) {
+    const jobId = match[1];
+    const assetName = match[2];
+    if (!ANALYTICS_JOB_ID_RE.test(jobId)) {
+      return sendJson(res, 400, { error: 'Invalid job ID.' });
+    }
+    if (req.method === 'GET') {
+      return handleServeAnalyticsAsset(req, res, jobId, assetName, parsedUrl);
+    }
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  match = /^\/api\/analytics\/jobs\/([^/]+)\/recalibrate\/?$/.exec(pathname);
+  if (match) {
+    const jobId = match[1];
+    if (!ANALYTICS_JOB_ID_RE.test(jobId)) {
+      return sendJson(res, 400, { error: 'Invalid job ID.' });
+    }
+    if (req.method === 'POST') {
+      return handleRecalibrateAnalyticsJob(req, res, jobId);
+    }
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  match = /^\/api\/analytics\/jobs\/([^/]+)\/dupr-rate\/?$/.exec(pathname);
+  if (match) {
+    const jobId = match[1];
+    if (!ANALYTICS_JOB_ID_RE.test(jobId)) {
+      return sendJson(res, 400, { error: 'Invalid job ID.' });
+    }
+    if (req.method === 'POST') {
+      return handleDuprRateJob(req, res, jobId);
+    }
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  match = /^\/api\/analytics\/jobs\/([^/]+)\/?$/.exec(pathname);
+  if (match) {
+    const jobId = match[1];
+    if (!ANALYTICS_JOB_ID_RE.test(jobId)) {
+      return sendJson(res, 400, { error: 'Invalid job ID.' });
+    }
+    if (req.method === 'GET') return handleGetAnalyticsJob(req, res, jobId);
+    if (req.method === 'DELETE') return handleDeleteAnalyticsJob(req, res, jobId);
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  if (pathname.startsWith('/api/analytics/jobs/')) {
+    return sendJson(res, 400, { error: 'Invalid job ID.' });
+  }
+
+  return sendJson(res, 404, { error: 'Analytics endpoint not found.' });
+}
+
+initAnalyticsStore();
 
 const server = http.createServer((req, res) => {
   // Add robust stream error handling
@@ -111,7 +1452,7 @@ const server = http.createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key, X-AI-Provider');
 
   if (req.method === 'OPTIONS') {
@@ -120,8 +1461,24 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  const rawPathname = (req.url || '/').split('?')[0];
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname;
+
+  if (rawPathname.startsWith('/api/analytics/') && rawPathname !== pathname) {
+    return sendJson(res, 400, { error: 'Invalid job ID.' });
+  }
+
+  if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/analystic' || pathname === '/analystic/')) {
+    res.writeHead(301, { Location: '/analytics' });
+    res.end();
+    return;
+  }
+
+  if (pathname.startsWith('/api/analytics')) {
+    handleAnalyticsRoutes(req, res, parsedUrl);
+    return;
+  }
 
   // Handle the proxy extraction endpoint
   if (pathname === '/api/extract' && req.method === 'POST') {
@@ -156,6 +1513,8 @@ function handleStaticFiles(pathname, res) {
     filePath = '/history.html';
   } else if (filePath === '/market_insights' || filePath === '/market_insights/') {
     filePath = '/market_insights.html';
+  } else if (filePath === '/analytics' || filePath === '/analytics/') {
+    filePath = '/analytics.html';
   } else if (/^\/\d+\/?$/.test(filePath)) {
     filePath = '/index.html';
   }
@@ -466,6 +1825,8 @@ function proxyGemini(apiKey, clientPayload, clientRes) {
     clientRes.end(JSON.stringify({ error: `Gemini payload assembly failed: ${err.message}` }));
   }
 }
+
+server.requestTimeout = 30 * 60 * 1000;
 
 server.listen(PORT, () => {
   console.log(`==================================================`);
