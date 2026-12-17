@@ -2035,6 +2035,60 @@ header.app-bar {
   font-size: 12px;
 }
 
+.calib-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--border-gloss);
+  background: var(--input-bg);
+  color: var(--text-secondary);
+}
+
+.calib-status-pill.is-detecting {
+  color: #0284c7;
+  background: rgba(14, 165, 233, 0.14);
+  border-color: rgba(14, 165, 233, 0.35);
+}
+
+.calib-status-pill.is-detected {
+  color: #b86800;
+  background: rgba(255, 149, 0, 0.14);
+  border-color: rgba(255, 149, 0, 0.38);
+}
+
+.calib-status-pill.is-locked {
+  color: #15803d;
+  background: rgba(34, 197, 94, 0.15);
+  border-color: rgba(34, 197, 94, 0.38);
+}
+
+.calib-status-pill.is-manual {
+  color: #c2410c;
+  background: rgba(249, 115, 22, 0.14);
+  border-color: rgba(249, 115, 22, 0.35);
+}
+
+.calib-confirm-btn {
+  padding: 7px 14px;
+  font-size: 12.5px;
+}
+
+.calib-confirm-btn.is-locked {
+  background: #16a34a !important;
+  border-color: #16a34a !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 14px rgba(22, 163, 74, 0.28);
+}
+
+.analyze-cta:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .calib-canvas-wrap {
   width: 100%;
   display: flex;

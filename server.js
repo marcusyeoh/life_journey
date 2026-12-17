@@ -80,6 +80,7 @@ const ALLOWED_STATIC_FILES = new Set([
   '/analytics.js',
   '/analytics-dupr.js',
   '/analytics-compress.js',
+  '/analytics-court-detect.js',
   '/index.css',
   '/analytics.css',
   '/market_insights.html',
@@ -3026,8 +3027,40 @@ setInterval(() => {
   if (dirty) saveAnalyticsIndex();
 }, 30 * 1000).unref();
 
+function handleServeCourtModel(req, res) {
+  const modelPath = path.join(ROOT_DIR, 'analytics_engine', 'models', 'court_detection.onnx');
+  fs.stat(modelPath, (err, stats) => {
+    if (err || !stats.isFile()) {
+      return sendJson(res, 404, { error: 'Court detection ONNX model not found.' });
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': stats.size,
+      'Cache-Control': 'public, max-age=604800',
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(modelPath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  });
+}
+
 function handleAnalyticsRoutes(req, res, parsedUrl) {
   const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/analytics/models/court_detection.onnx') {
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      return handleServeCourtModel(req, res);
+    }
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
 
   if (pathname === '/api/analytics/worker/heartbeat' || pathname === '/api/analytics/worker/heartbeat/') {
     if (req.method === 'POST') return handleWorkerHeartbeat(req, res);

@@ -28,8 +28,12 @@
     selectedDurationSec: 0,
     fileValid: false,
     preset: 'balanced',
-    courtCalibration: 'auto',
+    courtCalibration: 'manual',
     courtCorners: DEFAULT_COURT_CORNERS.map((pt) => [...pt]),
+    courtConfirmed: false,
+    courtDetecting: false,
+    courtDetectRunId: 0,
+    courtDetectSource: 'none',
     calibVideoUrl: null,
     calibVideoEl: null,
     calibDuration: 0,
@@ -92,13 +96,18 @@
     analyzeBtnLabel: document.getElementById('analyze-btn-label'),
 
     courtCalibCard: document.getElementById('court-calibration-card'),
+    calibDetectBadge: document.getElementById('calib-detect-badge'),
+    calibSubtitle: document.getElementById('calib-subtitle'),
     calibPortraitBadge: document.getElementById('calib-portrait-badge'),
     calibModeAuto: document.getElementById('calib-mode-auto'),
     calibModeManual: document.getElementById('calib-mode-manual'),
     calibManualWorkspace: document.getElementById('calib-manual-workspace'),
     calibFrameSlider: document.getElementById('calib-frame-slider'),
     calibFrameTime: document.getElementById('calib-frame-time'),
+    calibRedetectBtn: document.getElementById('calib-redetect-btn'),
     calibResetBtn: document.getElementById('calib-reset-btn'),
+    calibConfirmBtn: document.getElementById('calib-confirm-btn'),
+    calibConfirmLabel: document.getElementById('calib-confirm-label'),
     courtCalibCanvas: document.getElementById('court-calib-canvas'),
 
     progressSection: document.getElementById('progress-section'),
@@ -492,7 +501,7 @@
     });
   }
 
-  function bindCornerPinCanvas(canvas, getCorners, setCorner, getDragIdx, setDragIdx, onRedraw) {
+  function bindCornerPinCanvas(canvas, getCorners, setCorner, getDragIdx, setDragIdx, onRedraw, onCommit = null) {
     if (!canvas) return;
     const toCanvasNorm = (evt) => {
       const rect = canvas.getBoundingClientRect();
@@ -540,10 +549,130 @@
       setDragIdx(-1);
       canvas.classList.remove('is-dragging');
       try { canvas.releasePointerCapture(evt.pointerId); } catch (_) {}
+      if (typeof onCommit === 'function') onCommit();
       onRedraw();
     };
     canvas.addEventListener('pointerup', endDrag);
     canvas.addEventListener('pointercancel', endDrag);
+  }
+
+  function updateCalibrationConfirmUi() {
+    if (el.calibConfirmBtn) {
+      el.calibConfirmBtn.classList.toggle('is-locked', Boolean(state.courtConfirmed));
+      el.calibConfirmBtn.disabled = Boolean(state.courtDetecting);
+    }
+    if (el.calibConfirmLabel) {
+      if (state.courtConfirmed) {
+        el.calibConfirmLabel.textContent = state.courtDetectSource === 'adjusted'
+          ? 'Court Locked (Adjusted) ✓'
+          : 'Court Locked ✓';
+      } else {
+        el.calibConfirmLabel.textContent = 'Looks Good · Lock Court';
+      }
+    }
+  }
+
+  function setCalibBadge(tone, text) {
+    if (!el.calibDetectBadge) return;
+    el.calibDetectBadge.className = 'calib-status-pill';
+    if (!text) {
+      el.calibDetectBadge.classList.add('view-hidden');
+      return;
+    }
+    if (tone) el.calibDetectBadge.classList.add(`is-${tone}`);
+    el.calibDetectBadge.textContent = text;
+  }
+
+  function updateAnalyzeButtonState() {
+    const busy = Boolean(
+      state.activeJobId || state.activeXhr || state.activeCompressionCancel || state.activeChunkUploadAbort
+    );
+    const isDuprOnly = state.analysisMode === 'dupr_only';
+    const needsCornerConfirm =
+      !isDuprOnly &&
+      state.selectedFile &&
+      state.fileValid &&
+      state.selectedMeta &&
+      state.selectedMeta.readable &&
+      state.courtCalibration === 'manual' &&
+      !state.courtConfirmed;
+
+    if (el.analyzeBtn) {
+      el.analyzeBtn.disabled = Boolean(!state.selectedFile || !state.fileValid || busy || needsCornerConfirm);
+    }
+    if (el.analyzeBtnLabel) {
+      if (isDuprOnly) {
+        el.analyzeBtnLabel.textContent = 'Run AI DUPR Rating Only';
+      } else if (needsCornerConfirm) {
+        el.analyzeBtnLabel.textContent = 'Confirm Court Corners Below First';
+      } else {
+        el.analyzeBtnLabel.textContent = 'Analyze Pickleball Video';
+      }
+    }
+    updateCalibrationConfirmUi();
+  }
+
+  async function runBrowserCourtAutoDetect() {
+    const vid = state.calibVideoEl;
+    if (!vid || !state.calibFrameCaptured || vid.readyState < 2) return;
+    if (!window.AnalyticsCourtDetect) {
+      setCalibBadge('manual', 'Manual Pin');
+      if (el.calibSubtitle) {
+        el.calibSubtitle.textContent = 'Drag the 4 pins onto your court corners, then click "Looks Good · Lock Court".';
+      }
+      return;
+    }
+
+    const runId = ++state.courtDetectRunId;
+    state.courtDetecting = true;
+    state.courtConfirmed = false;
+    state.courtDetectSource = 'detecting';
+    setCalibBadge('detecting', 'Detecting court...');
+    if (el.calibSubtitle) {
+      el.calibSubtitle.textContent = 'Running browser AI court detector (~1–2s first load)...';
+    }
+    if (el.calibRedetectBtn) el.calibRedetectBtn.disabled = true;
+    updateAnalyzeButtonState();
+
+    try {
+      const res = await window.AnalyticsCourtDetect.detectCourtFromSource(vid);
+      if (state.courtDetectRunId !== runId || state.calibVideoEl !== vid) return;
+      state.courtDetecting = false;
+      if (el.calibRedetectBtn) el.calibRedetectBtn.disabled = false;
+
+      if (res && res.detected && Array.isArray(res.corners) && res.corners.length === 4) {
+        state.courtCorners = res.corners.map((pt) => [...pt]);
+        state.courtDetectSource = 'auto_preview';
+        const pct = Math.round((res.confidence || 0) * 100);
+        setCalibBadge('detected', `Auto-detected (${pct}%) · Review`);
+        if (el.calibSubtitle) {
+          el.calibSubtitle.textContent = 'Auto-detected lines shown below. Drag any corner pin to fine-tune, or click "Looks Good · Lock Court".';
+        }
+        drawCalibrationOverlay();
+      } else {
+        state.courtDetectSource = 'fallback';
+        setCalibBadge('manual', 'Adjust Manually');
+        if (el.calibSubtitle) {
+          el.calibSubtitle.textContent = (res && res.reason) || 'Could not auto-detect lines cleanly on this frame. Drag pins onto corners, then lock.';
+        }
+      }
+    } catch (err) {
+      if (state.courtDetectRunId !== runId || state.calibVideoEl !== vid) return;
+      state.courtDetecting = false;
+      if (el.calibRedetectBtn) el.calibRedetectBtn.disabled = false;
+      state.courtDetectSource = 'fallback';
+      setCalibBadge('manual', 'Manual Pin Ready');
+      if (el.calibSubtitle) {
+        el.calibSubtitle.textContent = 'Drag the 4 pins onto your court corners, then click "Looks Good · Lock Court".';
+      }
+      console.warn('Browser court auto-detect fallback:', err && err.message);
+    } finally {
+      if (state.courtDetectRunId === runId) {
+        state.courtDetecting = false;
+        if (el.calibRedetectBtn) el.calibRedetectBtn.disabled = false;
+        updateAnalyzeButtonState();
+      }
+    }
   }
 
   function drawCalibrationOverlay() {
@@ -587,9 +716,16 @@
     destroyCalibVideo();
     if (!el.courtCalibCard) return;
 
+    state.courtDetectRunId += 1;
+    state.courtDetecting = false;
+    state.courtConfirmed = false;
+    state.courtDetectSource = 'none';
+    state.courtCorners = DEFAULT_COURT_CORNERS.map((pt) => [...pt]);
+
     if (!meta.readable) {
       el.courtCalibCard.classList.add('view-hidden');
       setCalibrationMode('auto');
+      updateAnalyzeButtonState();
       return;
     }
 
@@ -598,7 +734,8 @@
     if (el.calibPortraitBadge) {
       el.calibPortraitBadge.classList.toggle('view-hidden', !isPortraitOrAngled);
     }
-    setCalibrationMode(isPortraitOrAngled ? 'manual' : 'auto');
+    setCalibrationMode('manual');
+    updateAnalyzeButtonState();
 
     const objUrl = URL.createObjectURL(file);
     state.calibVideoUrl = objUrl;
@@ -607,6 +744,7 @@
     vid.playsInline = true;
     vid.preload = 'auto';
     state.calibVideoEl = vid;
+    let autoDetectTriggered = false;
 
     vid.addEventListener('loadeddata', () => {
       if (state.calibVideoEl !== vid) return;
@@ -626,6 +764,10 @@
       if (state.calibVideoEl !== vid) return;
       state.calibFrameCaptured = true;
       drawCalibrationOverlay();
+      if (!autoDetectTriggered && state.courtCalibration === 'manual') {
+        autoDetectTriggered = true;
+        runBrowserCourtAutoDetect();
+      }
     });
 
     vid.src = objUrl;
@@ -645,9 +787,18 @@
     if (el.calibManualWorkspace) {
       el.calibManualWorkspace.classList.toggle('view-hidden', !isManual);
     }
+    if (!isManual) {
+      setCalibBadge('', '');
+      if (el.calibSubtitle) {
+        el.calibSubtitle.textContent = 'Dynamic Auto tracks moving cameras frame-by-frame during analysis.';
+      }
+    } else if (el.calibSubtitle && !state.courtDetecting && !state.courtConfirmed && state.courtDetectSource === 'none') {
+      el.calibSubtitle.textContent = 'Auto-detecting the 4 court corners in your browser. Verify or drag the pins, then lock before processing.';
+    }
     if (isManual) {
       drawCalibrationOverlay();
     }
+    updateAnalyzeButtonState();
   }
 
   function initCalibrationControls() {
@@ -662,7 +813,32 @@
     if (el.calibResetBtn) {
       el.calibResetBtn.addEventListener('click', () => {
         state.courtCorners = DEFAULT_COURT_CORNERS.map((pt) => [...pt]);
+        state.courtConfirmed = false;
+        state.courtDetectSource = 'reset';
+        setCalibBadge('manual', 'Reset · Verify Pins');
         drawCalibrationOverlay();
+        updateAnalyzeButtonState();
+      });
+    }
+    if (el.calibRedetectBtn) {
+      el.calibRedetectBtn.addEventListener('click', () => {
+        runBrowserCourtAutoDetect();
+      });
+    }
+    if (el.calibConfirmBtn) {
+      el.calibConfirmBtn.addEventListener('click', () => {
+        state.courtConfirmed = true;
+        if (state.courtDetectSource !== 'adjusted') {
+          state.courtDetectSource = state.courtDetectSource === 'auto_preview' ? 'auto_confirmed' : 'manual_confirmed';
+        }
+        setCalibBadge('locked', 'Court Locked ✓');
+        if (el.calibSubtitle) {
+          el.calibSubtitle.textContent = 'Court corners locked. Ready to analyze pickleball video.';
+        }
+        updateAnalyzeButtonState();
+        if (el.analyzeBtn && !el.analyzeBtn.disabled) {
+          el.analyzeBtn.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
       });
     }
     if (el.calibFrameSlider) {
@@ -677,7 +853,16 @@
       (idx, pt) => { state.courtCorners[idx] = pt; },
       () => state.calibDragIdx,
       (idx) => { state.calibDragIdx = idx; },
-      drawCalibrationOverlay
+      drawCalibrationOverlay,
+      () => {
+        state.courtConfirmed = true;
+        state.courtDetectSource = 'adjusted';
+        setCalibBadge('locked', 'Adjusted & Locked ✓');
+        if (el.calibSubtitle) {
+          el.calibSubtitle.textContent = 'Custom corner adjustment locked. Ready to analyze pickleball video.';
+        }
+        updateAnalyzeButtonState();
+      }
     );
 
     bindCornerPinCanvas(
@@ -766,6 +951,11 @@
     state.selectedMeta = null;
     state.selectedDurationSec = 0;
     state.fileValid = false;
+    state.courtConfirmed = false;
+    state.courtDetecting = false;
+    state.courtDetectRunId += 1;
+    state.courtDetectSource = 'none';
+    setCalibBadge('', '');
     destroyCalibVideo();
     if (window.AnalyticsDupr) window.AnalyticsDupr.destroyTaggingVideo();
     if (el.courtCalibCard) el.courtCalibCard.classList.add('view-hidden');
@@ -773,7 +963,7 @@
     el.fileInput.value = '';
     el.filePreviewCard.classList.add('view-hidden');
     el.filePreviewCard.classList.remove('is-invalid', 'is-warning');
-    el.analyzeBtn.disabled = true;
+    updateAnalyzeButtonState();
   }
 
   function readVideoMetadata(file) {
@@ -867,9 +1057,7 @@
     }
 
     state.fileValid = true;
-    el.analyzeBtn.disabled = Boolean(
-      state.activeJobId || state.activeXhr || state.activeCompressionCancel || state.activeChunkUploadAbort
-    );
+    updateAnalyzeButtonState();
     return true;
   }
 
@@ -982,6 +1170,7 @@
     } else if (el.duprTagCard) {
       el.duprTagCard.classList.add('view-hidden');
     }
+    updateAnalyzeButtonState();
   }
 
   // --- Preset & Filter Helpers ---
@@ -1192,7 +1381,7 @@
 
   function hideProgressPanel() {
     el.progressSection.classList.add('view-hidden');
-    el.analyzeBtn.disabled = !(state.selectedFile && state.fileValid);
+    updateAnalyzeButtonState();
   }
 
   function resetStepperLabels() {

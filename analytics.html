@@ -25,7 +25,7 @@
 
   <!-- Design System & Studio CSS -->
   <link rel="stylesheet" href="index.css?v=2.57">
-  <link rel="stylesheet" href="analytics.css?v=2.7">
+  <link rel="stylesheet" href="analytics.css?v=2.8">
 
   <script>
     // Initialize theme based on preference, defaulting to light mode (daylight)
@@ -349,35 +349,44 @@
         </div>
       </div>
 
-      <!-- Optional Court Calibration Panel (Full Analytics Only) -->
+      <!-- Court Calibration Preview & Lock Panel (Full Analytics Only) -->
       <div id="court-calibration-card" class="court-calibration-card full-analytics-only view-hidden">
         <div class="calib-header">
           <div class="calib-title-group">
             <div class="calib-title-row">
               <span class="material-symbols-outlined calib-icon">straighten</span>
-              <h4 class="calib-title">Court Calibration</h4>
-              <span id="calib-portrait-badge" class="calib-recommend-badge view-hidden">Portrait / angled video · Manual Pin recommended</span>
+              <h4 class="calib-title">Step 2 · Verify Court Corners</h4>
+              <span id="calib-detect-badge" class="calib-status-pill view-hidden">Detecting...</span>
+              <span id="calib-portrait-badge" class="calib-recommend-badge view-hidden">Portrait / angled video · Adjust pins if needed</span>
             </div>
-            <p class="calib-subtitle">Use Auto Detect for centered behind-baseline footage, or tap/drag 4 court corners for portrait &amp; angled videos.</p>
+            <p class="calib-subtitle" id="calib-subtitle">Auto-detecting the 4 court corners in your browser. Verify or drag the pins, then lock before processing.</p>
           </div>
           <div class="calib-mode-switch" role="group" aria-label="Court calibration mode">
-            <button type="button" id="calib-mode-auto" class="calib-mode-btn active" data-calib-mode="auto" aria-pressed="true">Auto Detect</button>
-            <button type="button" id="calib-mode-manual" class="calib-mode-btn" data-calib-mode="manual" aria-pressed="false">Manual 4-Corner Pin</button>
+            <button type="button" id="calib-mode-manual" class="calib-mode-btn active" data-calib-mode="manual" aria-pressed="true">Preview &amp; Lock (Recommended)</button>
+            <button type="button" id="calib-mode-auto" class="calib-mode-btn" data-calib-mode="auto" aria-pressed="false">Dynamic Auto (Moving Cam)</button>
           </div>
         </div>
 
-        <div id="calib-manual-workspace" class="calib-manual-workspace view-hidden">
+        <div id="calib-manual-workspace" class="calib-manual-workspace">
           <div class="calib-toolbar">
-            <span class="calib-hint">Drag the 4 pins onto the outer corners of your court until the projected lines align.</span>
+            <span class="calib-hint">Scrub to a clear frame or drag the 4 pins onto your court&apos;s outer corners.</span>
             <div class="calib-controls-right">
               <label class="calib-scrubber-label" for="calib-frame-slider">
                 <span>Frame</span>
                 <input type="range" id="calib-frame-slider" min="0" max="90" value="5" step="1">
                 <span id="calib-frame-time" class="calib-frame-time">0:00</span>
               </label>
+              <button type="button" id="calib-redetect-btn" class="action-pill-btn secondary-pill calib-reset-btn">
+                <span class="material-symbols-outlined">auto_fix_high</span>
+                <span>Re-Detect</span>
+              </button>
               <button type="button" id="calib-reset-btn" class="action-pill-btn secondary-pill calib-reset-btn">
                 <span class="material-symbols-outlined">restart_alt</span>
                 <span>Reset Pins</span>
+              </button>
+              <button type="button" id="calib-confirm-btn" class="action-pill-btn primary-pill calib-confirm-btn neon-glow-active">
+                <span class="material-symbols-outlined">check_circle</span>
+                <span id="calib-confirm-label">Looks Good · Lock Court</span>
               </button>
             </div>
           </div>
@@ -1063,8 +1072,9 @@
   </div>
 
   <script src="analytics-compress.js?v=1.1"></script>
+  <script src="analytics-court-detect.js?v=1.0"></script>
   <script src="analytics-dupr.js?v=2.6"></script>
-  <script src="analytics.js?v=2.8"></script>
+  <script src="analytics.js?v=2.9"></script>
 </body>
 
 </html>
