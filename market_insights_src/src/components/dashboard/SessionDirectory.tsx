@@ -47,7 +47,8 @@ const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
 export function formatBadgeVariant(format: string): BadgeVariant {
   if (format === 'King Court') return 'amber';
   if (format === 'DUPR-Rated') return 'indigo';
-  if (format === 'Coaching / Drill') return 'neutral';
+  if (format === 'Drilling') return 'emerald';
+  if (format === 'Coaching') return 'neutral';
   return 'blue';
 }
 

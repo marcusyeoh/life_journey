@@ -240,13 +240,13 @@ export const FilterBar: React.FC<FilterBarProps> = ({
               name="excludeCoaching"
               checked={filters.excludeCoaching}
               onCheckedChange={onExcludeCoachingChange}
-              aria-label="Exclude Coaching and Drills"
+              aria-label="Exclude Coaching and Drilling"
             />
             <label
               htmlFor="exclude-coaching-switch"
               className="cursor-pointer select-none text-xs font-medium text-gray-700 dark:text-gray-300"
             >
-              Exclude Coaching / Drills
+              Exclude Coaching &amp; Drilling
             </label>
           </div>
         </div>

@@ -1013,8 +1013,10 @@ def extract_format_tags(title: str, full_text: str) -> tuple[bool, bool, bool, l
         tags.append("DUPR")
     if re.search(r"\bladder\b", combined, re.IGNORECASE):
         tags.append("Ladder")
-    if re.search(r"\b(?:drill|coaching|clinic)\b", combined, re.IGNORECASE):
-        tags.append("Coaching/Drill")
+    if re.search(r"\b(?:drills?|drilling|ball\s*machine|pusun)\b", combined, re.IGNORECASE):
+        tags.append("Drilling")
+    if re.search(r"\b(?:coach\w*|clinic|lessons?|masterclass|bootcamp|1[- ]?(?:to|on)[- ]?[1234]|private\s+coach)\b", combined, re.IGNORECASE):
+        tags.append("Coaching")
     if re.search(r"\b(?:tournament|league|challenge)\b", combined, re.IGNORECASE):
         tags.append("Competitive/Challenge")
     return is_dupr, is_king, is_social, tags
@@ -1410,32 +1412,75 @@ def normalize_skill_bucket(raw_bucket: str | None, dupr_min: float | None, skill
 
 def classify_format_fields(raw: dict[str, Any]) -> tuple[str, list[str], bool]:
     """Return (primary_format, format_tags, is_coaching_or_drill)."""
+    title = str(raw.get("title") or "")
     format_tags_raw = str(raw.get("format_tags") or "").lower()
-    title_blob = f"{raw.get('title') or ''} {format_tags_raw}".lower()
+    title_blob = f"{title} {format_tags_raw}".lower()
 
+    has_king_title = bool(
+        re.search(r"\b(?:king\s*(?:of\s*(?:the\s*)?)?court|koc|queen\s*court)\b", title, re.IGNORECASE)
+    )
     has_king = bool(
         raw.get("is_king_court") is True
-        or re.search(r"\b(king\s*(of\s*(the\s*)?)?court|koc|queen\s*court)\b", title_blob)
+        or has_king_title
+        or re.search(r"\b(?:king\s*(?:of\s*(?:the\s*)?)?court|koc|queen\s*court)\b", format_tags_raw)
     )
-    has_dupr = bool(raw.get("is_dupr_rated") is True or re.search(r"\bdupr\b", title_blob))
-    has_coaching = bool(
-        "coaching" in format_tags_raw
-        or "drill" in format_tags_raw
-        or re.search(r"\b(coaching|clinic|1-to-1|1 on 1|1 on 2|private coach)\b", title_blob)
+    has_dupr = bool(
+        raw.get("is_dupr_rated") is True
+        or re.search(r"\bdupr\b", title_blob)
     )
-    has_social = bool(
-        raw.get("is_social") is True
-        or re.search(r"\b(social|open\s*play|casual|mixer|fun\s*play)\b", title_blob)
+    has_social_title = bool(
+        re.search(r"\b(?:social|open\s*play|casual|mixer|fun\s*play|mega\s+party)\b", title, re.IGNORECASE)
     )
+    has_social = bool(raw.get("is_social") is True or has_social_title)
+
+    has_private_coach = bool(
+        re.search(
+            r"\b(?:1[- ]?(?:to|on|v|vs)[- ]?[1234]|private\s+(?:coach(?:ing)?|session|lesson|class|training)|lady\s+private\s+with\s+coach)\b",
+            title,
+            re.IGNORECASE,
+        )
+    )
+    has_drill_title = bool(
+        re.search(
+            r"\b(?:drills?|drilling|ball\s*machine|pusun|group\s+practice)\b",
+            title,
+            re.IGNORECASE,
+        )
+    )
+    has_coach_title = bool(
+        re.search(
+            r"\b(?:coach\w*|clinic|lessons?|masterclass|bootcamp|academy|beginner\s+class|group\s+class|class\s+with\s+coach|training\s+lab)\b",
+            title,
+            re.IGNORECASE,
+        )
+    )
+    has_pass_or_circuit = bool(
+        re.search(
+            r"\b(?:membership\s+pass|daily\s+(?:afternoon\s+)?(?:pass|membership)|circuit)\b",
+            title,
+            re.IGNORECASE,
+        )
+    )
+    has_tag_drilling = "drilling" in format_tags_raw
+    has_tag_coach_or_drill = ("coaching" in format_tags_raw or "drill" in format_tags_raw)
+
     has_ladder = bool("ladder" in format_tags_raw or "ladder" in title_blob)
     has_competitive = bool("competitive" in format_tags_raw or "challenge" in format_tags_raw)
 
-    if has_king:
+    if has_private_coach:
+        primary = "Coaching"
+    elif has_drill_title:
+        primary = "Drilling"
+    elif has_coach_title and not has_social_title and not has_king_title:
+        primary = "Coaching"
+    elif has_king:
         primary = "King Court"
     elif has_dupr:
         primary = "DUPR-Rated"
-    elif has_coaching and not has_social:
-        primary = "Coaching / Drill"
+    elif has_tag_drilling and not has_social and not has_pass_or_circuit:
+        primary = "Drilling"
+    elif has_tag_coach_or_drill and not has_social and not has_pass_or_circuit:
+        primary = "Coaching"
     else:
         primary = "Social"
 
@@ -1446,14 +1491,16 @@ def classify_format_fields(raw: dict[str, Any]) -> tuple[str, list[str], bool]:
         tags.append("King Court")
     if has_dupr:
         tags.append("DUPR")
-    if has_coaching:
-        tags.append("Coaching/Drill")
+    if has_drill_title or primary == "Drilling" or has_tag_drilling:
+        tags.append("Drilling")
+    if has_private_coach or has_coach_title or primary == "Coaching":
+        tags.append("Coaching")
     if has_ladder:
         tags.append("Ladder")
     if has_competitive:
         tags.append("Competitive")
 
-    is_coaching_or_drill = primary == "Coaching / Drill"
+    is_coaching_or_drill = primary in ("Coaching", "Drilling")
     return primary, tags, is_coaching_or_drill
 
 

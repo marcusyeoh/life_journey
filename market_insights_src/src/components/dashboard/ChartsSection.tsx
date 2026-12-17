@@ -28,7 +28,7 @@ export interface ChartsSectionProps {
 }
 
 const SKILL_COLORS: BarListColor[] = ['slate', 'emerald', 'blue', 'indigo', 'amber'];
-const FORMAT_COLORS: BarListColor[] = ['blue', 'amber', 'indigo', 'slate'];
+const FORMAT_COLORS: BarListColor[] = ['blue', 'amber', 'indigo', 'emerald', 'slate'];
 
 export const ChartsSection: React.FC<ChartsSectionProps> = ({
   meets,

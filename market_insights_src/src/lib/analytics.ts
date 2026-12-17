@@ -213,7 +213,8 @@ export const FORMAT_ORDER: readonly string[] = [
   'Social',
   'King Court',
   'DUPR-Rated',
-  'Coaching / Drill',
+  'Drilling',
+  'Coaching',
 ];
 
 export const SESSION_BANDS: readonly BandDef[] = [
