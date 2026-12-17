@@ -4,8 +4,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>KL Pickleball Market Insights — Life Journey</title>
-  <meta name="description" content="Greater KL & Klang Valley Reclub pickleball pricing, venue concentration, DUPR tier supply, and session benchmarks by Life Journey Pickleball.">
+  <title>KL Pickleball Market Insights, Life Journey</title>
+  <meta name="description" content="Greater KL and Klang Valley Reclub pickleball session pricing, hourly rates, DUPR tier supply, and venue concentration by Life Journey Pickleball.">
   <meta name="robots" content="noindex, nofollow">
 
   <link rel="icon" type="image/png" href="/logo_transparent.png">
@@ -13,13 +13,15 @@
   <!-- Material Symbols Outlined -->
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet">
 
-  <!-- Google Fonts (Plus Jakarta Sans & Hanken Grotesk) -->
+  <!-- Switzer + Geist Mono (Rim Theme Typography) -->
+  <link rel="preconnect" href="https://api.fontshare.com" crossorigin>
+  <link href="https://api.fontshare.com/v2/css?f[]=switzer@400,500&display=swap" rel="stylesheet">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400&display=swap" rel="stylesheet">
 
   <!-- Market Insights Styles -->
-  <link rel="stylesheet" href="/market_insights.css?v=1.0">
+  <link rel="stylesheet" href="/market_insights.css?v=2.0">
 
   <script>
     (function () {
@@ -32,31 +34,26 @@
 </head>
 
 <body>
-  <!-- Fixed Glass Top Bar -->
+  <!-- Sticky Minimal Top Bar -->
   <header class="mi-topbar">
     <div class="mi-topbar-inner">
       <div class="mi-brand">
-        <img src="/logo_transparent.png" alt="Life Journey Pickleball Logo" class="mi-logo" fetchpriority="high">
+        <img src="/logo_transparent.png" alt="Life Journey Pickleball" class="mi-logo" width="36" height="36" fetchpriority="high">
         <div class="mi-brand-text">
-          <span class="mi-eyebrow">LIFE JOURNEY INTELLIGENCE</span>
           <h1 class="mi-title">KL Pickleball Market Insights</h1>
+          <div class="mi-subtitle">
+            <span class="mi-window-chip" id="window-badge-text">4-Day Window</span>
+            <span class="mi-mono" id="freshness-myt">Loading MYT…</span>
+          </div>
         </div>
       </div>
 
       <div class="mi-topbar-actions">
-        <span class="mi-badge mi-badge-gold" id="window-badge">
-          <span class="mi-pulse-dot" aria-hidden="true"></span>
-          <span id="window-badge-text">4-Day Window</span>
-        </span>
-        <span class="mi-badge mi-badge-glass" id="freshness-badge" title="Last data refresh in Malaysia Time (UTC+8)">
-          <span class="material-symbols-outlined">schedule</span>
-          <span id="freshness-myt">Loading MYT...</span>
-        </span>
-        <button type="button" id="export-csv-btn" class="mi-btn mi-btn-primary" disabled>
+        <button type="button" id="export-csv-btn" class="mi-btn mi-btn--primary" disabled>
           <span class="material-symbols-outlined">download</span>
-          <span>Export Filtered CSV</span>
+          <span>Export CSV</span>
         </button>
-        <button type="button" id="theme-toggle" class="mi-icon-btn" aria-label="Toggle color theme" title="Toggle Dark / Light Theme">
+        <button type="button" id="theme-toggle" class="mi-btn mi-btn--icon" aria-label="Toggle color theme" title="Toggle Dark or Light Theme">
           <span class="material-symbols-outlined" id="theme-icon">light_mode</span>
         </button>
       </div>
@@ -64,33 +61,22 @@
   </header>
 
   <main class="mi-container">
-    <!-- Coverage & Methodology Banner -->
-    <section class="mi-card mi-coverage-banner" aria-label="Coverage note">
-      <div class="mi-coverage-icon">
-        <span class="material-symbols-outlined">radar</span>
-      </div>
-      <div class="mi-coverage-body">
-        <div class="mi-coverage-title">Public Reclub Web Intelligence Coverage</div>
-        <p class="mi-coverage-text" id="coverage-note">
-          Live snapshot harvested from public Reclub Greater KL &amp; Klang Valley club pages and meet endpoints. Private/invite-only meets visible only inside the mobile app are excluded.
-        </p>
-      </div>
-      <div class="mi-coverage-meta" id="total-pool-pill">
-        <span class="mi-meta-label">Dataset Pool</span>
-        <span class="mi-meta-value" id="total-pool-count">—</span>
-      </div>
-    </section>
+    <noscript>
+      <section class="mi-noscript-banner">
+        <div>
+          <h2>JavaScript required for interactive filters</h2>
+          <p>Enable JavaScript to inspect Greater KL Reclub session pricing, hourly rates, and DUPR supply charts.</p>
+        </div>
+      </section>
+    </noscript>
 
     <!-- Error Banner (hidden unless fetch fails) -->
-    <section id="error-banner" class="mi-card mi-error-banner is-hidden" role="alert">
-      <div class="mi-error-icon">
-        <span class="material-symbols-outlined">error</span>
-      </div>
+    <section id="error-banner" class="mi-error-banner is-hidden" role="alert">
       <div class="mi-error-body">
         <h2>Unable to load market insights data</h2>
-        <p id="error-message">Please verify your connection and try again.</p>
+        <p id="error-message">Verify your connection and retry loading the Reclub dataset.</p>
       </div>
-      <button type="button" id="retry-fetch-btn" class="mi-btn mi-btn-secondary">
+      <button type="button" id="retry-fetch-btn" class="mi-btn">
         <span class="material-symbols-outlined">refresh</span>
         <span>Retry</span>
       </button>
@@ -98,46 +84,69 @@
 
     <!-- Loading Skeleton -->
     <section id="loading-skeleton" class="mi-skeleton-wrap" aria-busy="true" aria-label="Loading dashboard">
-      <div class="mi-card mi-skeleton-filter">
-        <div class="mi-skel-line w-40"></div>
-        <div class="mi-skel-row">
-          <div class="mi-skel-pill"></div>
-          <div class="mi-skel-pill"></div>
-          <div class="mi-skel-pill"></div>
-          <div class="mi-skel-pill"></div>
-        </div>
+      <div class="mi-skel-panel">
+        <div class="mi-skel-bar mi-skel-bar--sm"></div>
+        <div class="mi-skel-bar"></div>
       </div>
-      <div class="mi-kpi-grid">
-        <div class="mi-card mi-skel-card"><div class="mi-skel-line w-50"></div><div class="mi-skel-line h-lg w-70"></div><div class="mi-skel-line w-80"></div></div>
-        <div class="mi-card mi-skel-card"><div class="mi-skel-line w-50"></div><div class="mi-skel-line h-lg w-70"></div><div class="mi-skel-line w-80"></div></div>
-        <div class="mi-card mi-skel-card"><div class="mi-skel-line w-50"></div><div class="mi-skel-line h-lg w-70"></div><div class="mi-skel-line w-80"></div></div>
-        <div class="mi-card mi-skel-card"><div class="mi-skel-line w-50"></div><div class="mi-skel-line h-lg w-70"></div><div class="mi-skel-line w-80"></div></div>
-      </div>
-      <div class="mi-charts-grid">
-        <div class="mi-card mi-skel-chart"></div>
-        <div class="mi-card mi-skel-chart"></div>
+      <div class="mi-skel-grid">
+        <div class="mi-skel-cell"><div class="mi-skel-bar mi-skel-bar--sm"></div><div class="mi-skel-bar mi-skel-bar--lg"></div><div class="mi-skel-bar"></div></div>
+        <div class="mi-skel-cell"><div class="mi-skel-bar mi-skel-bar--sm"></div><div class="mi-skel-bar mi-skel-bar--lg"></div><div class="mi-skel-bar"></div></div>
+        <div class="mi-skel-cell"><div class="mi-skel-bar mi-skel-bar--sm"></div><div class="mi-skel-bar mi-skel-bar--lg"></div><div class="mi-skel-bar"></div></div>
+        <div class="mi-skel-cell"><div class="mi-skel-bar mi-skel-bar--sm"></div><div class="mi-skel-bar mi-skel-bar--lg"></div><div class="mi-skel-bar"></div></div>
       </div>
     </section>
 
     <!-- Main Dashboard Content -->
-    <div id="dashboard-content" class="is-hidden">
+    <div id="dashboard-content" class="mi-dashboard is-hidden">
+      <!-- Signature Measured Rate Ledger (Hero Metrics) -->
+      <section class="mi-ledger mi-ticks" aria-label="Primary rate summary">
+        <article class="mi-ledger-cell mi-ledger-cell--anchor">
+          <div class="mi-ledger-label">Median fee per session</div>
+          <div class="mi-ledger-value" id="kpi-session-median">0.00</div>
+          <div class="mi-ledger-sub" id="kpi-session-mean">Mean: 0.00</div>
+          <div class="mi-range-viz" id="kpi-session-spread-bar" aria-hidden="true"></div>
+          <div class="mi-ledger-foot" id="kpi-session-iqr">P25 to P75: Pending</div>
+        </article>
+
+        <article class="mi-ledger-cell mi-ledger-cell--anchor">
+          <div class="mi-ledger-label">Median rate per hour</div>
+          <div class="mi-ledger-value" id="kpi-hourly-median">0.00</div>
+          <div class="mi-ledger-sub" id="kpi-hourly-mean">Mean: 0.00</div>
+          <div class="mi-range-viz" id="kpi-hourly-spread-bar" aria-hidden="true"></div>
+          <div class="mi-ledger-foot" id="kpi-hourly-iqr">P25 to P75: Pending</div>
+        </article>
+
+        <article class="mi-ledger-cell">
+          <div class="mi-ledger-label">Active meets in slice</div>
+          <div class="mi-ledger-value" id="kpi-meets-total">0</div>
+          <div class="mi-ledger-sub" id="kpi-meets-split">KL City: 0, Selangor: 0</div>
+          <div class="mi-ledger-foot" id="kpi-meets-priced">0 priced sessions</div>
+        </article>
+
+        <article class="mi-ledger-cell">
+          <div class="mi-ledger-label">Typical duration and peak share</div>
+          <div class="mi-ledger-value" id="kpi-duration-median">0.0 hrs</div>
+          <div class="mi-ledger-sub" id="kpi-peak-share">Peak (after 6pm or weekend): 0%</div>
+          <div class="mi-ledger-foot" id="kpi-dupr-share">DUPR-tagged: 0%</div>
+        </article>
+      </section>
+
       <!-- Interactive Filter Bar -->
-      <section class="mi-card mi-filter-bar" aria-label="Dashboard filters">
+      <section class="mi-filter-bar" aria-label="Market slice controls">
         <div class="mi-filter-top">
           <div class="mi-filter-title-wrap">
-            <span class="material-symbols-outlined">tune</span>
             <h2>Market Slice Controls</h2>
             <span class="mi-count-pill" id="filtered-count-pill">0 meets</span>
           </div>
           <div class="mi-filter-actions">
-            <label class="mi-toggle-wrap" for="filter-exclude-coaching" title="Isolate social, open-play, King Court, and DUPR sessions by excluding RM 85–250/hr coaching & drills">
-              <span class="mi-toggle-text">Exclude Coaching / Drills</span>
+            <label class="mi-toggle-wrap" for="filter-exclude-coaching" title="Isolate social, open-play, King Court, and DUPR sessions by excluding RM 85 to 250/hr coaching and drills">
+              <span>Exclude Coaching / Drills</span>
               <span class="mi-switch">
                 <input type="checkbox" id="filter-exclude-coaching">
                 <span class="mi-slider"></span>
               </span>
             </label>
-            <button type="button" id="reset-filters-btn" class="mi-btn mi-btn-ghost">
+            <button type="button" id="reset-filters-btn" class="mi-btn">
               <span class="material-symbols-outlined">restart_alt</span>
               <span>Reset Filters</span>
             </button>
@@ -145,27 +154,24 @@
         </div>
 
         <div class="mi-filter-grid">
-          <!-- Window Segmented Control -->
           <div class="mi-filter-group mi-filter-span-2">
             <span class="mi-filter-label">Time Window</span>
             <div class="mi-segmented" id="filter-window-group" role="group" aria-label="Time Window">
               <button type="button" class="mi-seg-btn is-active" data-window="primary">Primary 4-Day</button>
-              <button type="button" class="mi-seg-btn" data-window="benchmark">Benchmark (&gt; 4-Day / Recent)</button>
+              <button type="button" class="mi-seg-btn" data-window="benchmark">Benchmark</button>
               <button type="button" class="mi-seg-btn" data-window="all">All Collected</button>
             </div>
           </div>
 
-          <!-- Region Segmented Control -->
           <div class="mi-filter-group mi-filter-span-2">
             <span class="mi-filter-label">Region</span>
             <div class="mi-segmented" id="filter-region-group" role="group" aria-label="Region">
               <button type="button" class="mi-seg-btn is-active" data-region="all">All Greater KL</button>
               <button type="button" class="mi-seg-btn" data-region="KL City">KL City</button>
-              <button type="button" class="mi-seg-btn" data-region="Selangor / Klang Valley">Selangor / Klang Valley</button>
+              <button type="button" class="mi-seg-btn" data-region="Selangor / Klang Valley">Selangor</button>
             </div>
           </div>
 
-          <!-- Format Filter -->
           <div class="mi-filter-group">
             <label class="mi-filter-label" for="filter-format">Session Format</label>
             <select id="filter-format" class="mi-select">
@@ -177,102 +183,51 @@
             </select>
           </div>
 
-          <!-- Skill / DUPR Filter -->
           <div class="mi-filter-group">
             <label class="mi-filter-label" for="filter-skill">Skill / DUPR Tier</label>
             <select id="filter-skill" class="mi-select">
               <option value="all">All Skill Tiers</option>
               <option value="Open / All Levels / Unspecified">Open / All Levels / Unspecified</option>
               <option value="Beginner (<2.5)">Beginner (&lt;2.5)</option>
-              <option value="Low Intermediate (2.5–2.99)">Low Intermediate (2.5–2.99)</option>
-              <option value="Intermediate (3.0–3.49)">Intermediate (3.0–3.49)</option>
+              <option value="Low Intermediate (2.5–2.99)">Low Intermediate (2.5 to 2.99)</option>
+              <option value="Intermediate (3.0–3.49)">Intermediate (3.0 to 3.49)</option>
               <option value="Advanced (3.5+)">Advanced (3.5+)</option>
             </select>
           </div>
         </div>
       </section>
 
-      <!-- Executive KPI Strip -->
-      <section class="mi-kpi-grid" aria-label="Key Performance Indicators">
-        <article class="mi-card mi-kpi-card">
-          <div class="mi-kpi-head">
-            <span class="mi-kpi-label">Active Meets</span>
-            <span class="material-symbols-outlined mi-kpi-icon">event_available</span>
-          </div>
-          <div class="mi-kpi-value" id="kpi-meets-total">0</div>
-          <div class="mi-kpi-sub" id="kpi-meets-split">KL City: 0 • Selangor: 0</div>
-          <div class="mi-kpi-foot" id="kpi-meets-priced">0 priced sessions</div>
-        </article>
-
-        <article class="mi-card mi-kpi-card mi-kpi-highlight">
-          <div class="mi-kpi-head">
-            <span class="mi-kpi-label">MYR / Session</span>
-            <span class="material-symbols-outlined mi-kpi-icon">payments</span>
-          </div>
-          <div class="mi-kpi-value" id="kpi-session-median">—</div>
-          <div class="mi-kpi-sub" id="kpi-session-mean">Mean: —</div>
-          <div class="mi-kpi-foot" id="kpi-session-iqr">IQR P25–P75: — • Range: —</div>
-        </article>
-
-        <article class="mi-card mi-kpi-card mi-kpi-highlight">
-          <div class="mi-kpi-head">
-            <span class="mi-kpi-label">MYR / Hour</span>
-            <span class="material-symbols-outlined mi-kpi-icon">speed</span>
-          </div>
-          <div class="mi-kpi-value" id="kpi-hourly-median">—</div>
-          <div class="mi-kpi-sub" id="kpi-hourly-mean">Mean: —</div>
-          <div class="mi-kpi-foot" id="kpi-hourly-iqr">IQR P25–P75: — • Range: —</div>
-        </article>
-
-        <article class="mi-card mi-kpi-card">
-          <div class="mi-kpi-head">
-            <span class="mi-kpi-label">Duration &amp; Peak Share</span>
-            <span class="material-symbols-outlined mi-kpi-icon">timelapse</span>
-          </div>
-          <div class="mi-kpi-value" id="kpi-duration-median">—</div>
-          <div class="mi-kpi-sub" id="kpi-peak-share">Peak (&gt;6pm / Wkend): —</div>
-          <div class="mi-kpi-foot" id="kpi-dupr-share">DUPR-tagged: —</div>
-        </article>
-      </section>
-
-      <!-- Dynamic Market & Pricing Opportunity Callouts -->
-      <section class="mi-section-block" aria-label="Dynamic Market Opportunity Callouts">
-        <div class="mi-section-header">
-          <div>
-            <span class="mi-eyebrow">LIVE STRATEGIC SIGNALS</span>
-            <h2 class="mi-section-title">Market &amp; Pricing Opportunity Callouts</h2>
-          </div>
+      <!-- Market & Pricing Signals -->
+      <section class="mi-section" aria-label="Market and pricing signals">
+        <div class="mi-section-head">
+          <h2 class="mi-section-title">Market and Pricing Signals</h2>
+          <span class="mi-section-note">Recomputed live from the active filter selection</span>
         </div>
-        <div class="mi-callouts-grid" id="callouts-grid">
+        <div class="mi-signals-grid" id="callouts-grid">
           <!-- Populated dynamically by market_insights.js -->
         </div>
       </section>
 
-      <!-- Interactive SVG Charts -->
-      <section class="mi-section-block" aria-label="Interactive Market Visualizations">
-        <div class="mi-section-header">
-          <div>
-            <span class="mi-eyebrow">PRICING &amp; SUPPLY DISTRIBUTIONS</span>
-            <h2 class="mi-section-title">Interactive Market Analytics</h2>
-          </div>
-          <span class="mi-hint-text">Hover or tap bars for exact counts &amp; medians</span>
+      <!-- Rate & Supply Distributions (SVG Charts) -->
+      <section class="mi-section" aria-label="Rate and supply distributions">
+        <div class="mi-section-head">
+          <h2 class="mi-section-title">Rate and Supply Distributions</h2>
+          <span class="mi-section-note">Hover or tap any bar for exact session counts and medians</span>
         </div>
 
         <div class="mi-charts-grid">
-          <!-- Chart 1: MYR / Session Histogram -->
-          <article class="mi-card mi-chart-card">
+          <article class="mi-chart-panel">
             <div class="mi-chart-header">
               <div>
                 <h3>MYR / Session Price Bands</h3>
-                <p class="mi-chart-sub">Session fee distribution across KL &amp; Selangor</p>
+                <p class="mi-chart-sub">Flat session fee distribution across KL and Selangor</p>
               </div>
               <span class="mi-chart-pill" id="chart-session-badge">0 priced</span>
             </div>
             <div class="mi-chart-canvas" id="chart-session-bands"></div>
           </article>
 
-          <!-- Chart 2: MYR / Hour Normalized Rate -->
-          <article class="mi-card mi-chart-card">
+          <article class="mi-chart-panel">
             <div class="mi-chart-header">
               <div>
                 <h3>MYR / Hour Rate Distribution</h3>
@@ -283,23 +238,21 @@
             <div class="mi-chart-canvas" id="chart-hourly-bands"></div>
           </article>
 
-          <!-- Chart 3: DUPR / Skill Tier Distribution -->
-          <article class="mi-card mi-chart-card mi-chart-wide">
+          <article class="mi-chart-panel mi-chart-panel--wide">
             <div class="mi-chart-header">
               <div>
-                <h3>DUPR / Skill Tier Supply &amp; Median Pricing</h3>
-                <p class="mi-chart-sub">Session count alongside median MYR/session &amp; MYR/hour per tier</p>
+                <h3>DUPR / Skill Tier Supply and Median Pricing</h3>
+                <p class="mi-chart-sub">Session count alongside median MYR/session and MYR/hour per tier</p>
               </div>
             </div>
             <div class="mi-chart-canvas" id="chart-skill-tiers"></div>
           </article>
 
-          <!-- Chart 4: Geography & Venue Concentration -->
-          <article class="mi-card mi-chart-card">
+          <article class="mi-chart-panel">
             <div class="mi-chart-header">
               <div>
-                <h3>Geography &amp; Venue Concentration</h3>
-                <p class="mi-chart-sub">KL City vs Selangor split &amp; top hotspots</p>
+                <h3>Geography and Venue Concentration</h3>
+                <p class="mi-chart-sub">KL City vs Selangor split and top local hotspots</p>
               </div>
               <div class="mi-mini-toggle" role="group" aria-label="Concentration mode">
                 <button type="button" class="mi-mini-btn is-active" data-geo-mode="sub_areas">Top Sub-Areas</button>
@@ -310,12 +263,11 @@
             <div class="mi-chart-canvas" id="chart-geo-concentration"></div>
           </article>
 
-          <!-- Chart 5: Weekday vs Weekend & Format Mix -->
-          <article class="mi-card mi-chart-card">
+          <article class="mi-chart-panel">
             <div class="mi-chart-header">
               <div>
-                <h3>Day-Type &amp; Format Mix</h3>
-                <p class="mi-chart-sub">Weekday vs Weekend pricing &amp; session format share</p>
+                <h3>Day-Type and Format Mix</h3>
+                <p class="mi-chart-sub">Weekday vs Weekend pricing and session format share</p>
               </div>
             </div>
             <div class="mi-chart-canvas" id="chart-day-format"></div>
@@ -323,29 +275,29 @@
         </div>
       </section>
 
-      <!-- Searchable & Sortable Meet Explorer -->
-      <section class="mi-card mi-explorer-card" aria-label="Meet Explorer">
+      <!-- Verified Reclub Session Directory -->
+      <section class="mi-directory" aria-label="Session Directory">
         <div class="mi-explorer-top">
           <div>
-            <span class="mi-eyebrow">VERIFIED RECLUB DIRECTORY</span>
-            <h2 class="mi-section-title">Meet Explorer</h2>
+            <h2 class="mi-section-title">Session Directory</h2>
           </div>
 
           <div class="mi-explorer-controls">
             <div class="mi-search-wrap">
               <span class="material-symbols-outlined">search</span>
-              <input type="search" id="meet-search" placeholder="Search title, venue, club, sub-area..." autocomplete="off">
+              <label for="meet-search" class="sr-only">Search sessions</label>
+              <input type="search" id="meet-search" class="mi-input" placeholder="Search title, venue, club, sub-area…" autocomplete="off">
             </div>
 
             <div class="mi-sort-wrap">
-              <label for="meet-sort" class="sr-only">Sort meets by</label>
+              <label for="meet-sort" class="sr-only">Sort sessions by</label>
               <select id="meet-sort" class="mi-select">
                 <option value="date_asc">Date / Time (Earliest)</option>
                 <option value="date_desc">Date / Time (Latest)</option>
-                <option value="fee_asc">Fee MYR (Low → High)</option>
-                <option value="fee_desc">Fee MYR (High → Low)</option>
-                <option value="rate_asc">MYR / hr (Low → High)</option>
-                <option value="rate_desc">MYR / hr (High → Low)</option>
+                <option value="fee_asc">Fee MYR (Low to High)</option>
+                <option value="fee_desc">Fee MYR (High to Low)</option>
+                <option value="rate_asc">MYR / hr (Low to High)</option>
+                <option value="rate_desc">MYR / hr (High to Low)</option>
                 <option value="duration_desc">Duration (Longest)</option>
                 <option value="skill_asc">Skill / DUPR Tier</option>
               </select>
@@ -355,7 +307,7 @@
 
         <div class="mi-explorer-meta">
           <span id="explorer-showing-text">Showing 0 of 0 meets</span>
-          <span class="mi-explorer-tip">Click column headers to sort • Links open Reclub in new tab</span>
+          <span>Click column headers to sort; Reclub links open in a new tab</span>
         </div>
 
         <div class="mi-table-wrap">
@@ -368,7 +320,7 @@
                     <span class="material-symbols-outlined mi-sort-arrow">unfold_more</span>
                   </button>
                 </th>
-                <th scope="col">Meet / Club</th>
+                <th scope="col">Session &amp; Club</th>
                 <th scope="col">Location &amp; Venue</th>
                 <th scope="col">Format</th>
                 <th scope="col">
@@ -406,40 +358,51 @@
 
         <div id="explorer-empty" class="mi-empty-state is-hidden">
           <span class="material-symbols-outlined">search_off</span>
-          <p>No meets match the active filters and search query.</p>
-          <button type="button" id="empty-reset-btn" class="mi-btn mi-btn-secondary">Clear Filters</button>
+          <p>No sessions match the active filters and search query.</p>
+          <button type="button" id="empty-reset-btn" class="mi-btn">Clear Filters</button>
         </div>
 
         <div class="mi-pagination" id="explorer-pagination">
           <div class="mi-page-info" id="pagination-info">Page 1 of 1</div>
           <div class="mi-page-buttons">
-            <button type="button" id="prev-page-btn" class="mi-btn mi-btn-ghost">
+            <button type="button" id="prev-page-btn" class="mi-btn">
               <span class="material-symbols-outlined">chevron_left</span>
               <span>Prev</span>
             </button>
-            <button type="button" id="show-more-btn" class="mi-btn mi-btn-secondary">
+            <button type="button" id="show-more-btn" class="mi-btn">
               <span class="material-symbols-outlined">expand_more</span>
               <span>Show +30 More</span>
             </button>
-            <button type="button" id="next-page-btn" class="mi-btn mi-btn-ghost">
+            <button type="button" id="next-page-btn" class="mi-btn">
               <span>Next</span>
               <span class="material-symbols-outlined">chevron_right</span>
             </button>
           </div>
         </div>
       </section>
+
+      <!-- Public Coverage Disclosure Footer Bar -->
+      <section class="mi-coverage-strip" aria-label="Coverage note">
+        <p class="mi-coverage-text" id="coverage-note">
+          Harvested from public Reclub Greater KL and Klang Valley club pages and meet endpoints. Private or invite-only sessions visible only inside the mobile app are excluded.
+        </p>
+        <div class="mi-coverage-meta">
+          <span class="mi-meta-label">Dataset pool</span>
+          <span class="mi-meta-value" id="total-pool-count">0 meets</span>
+        </div>
+      </section>
     </div>
   </main>
 
   <footer class="mi-footer">
-    <span>Life Journey Pickleball • KL Market Intelligence Dashboard</span>
-    <span id="footer-build-info">Self-contained SVG analytics • Public Reclub feed</span>
+    <span>Life Journey Pickleball, KL Market Intelligence</span>
+    <span id="footer-build-info">Public Reclub feed, MYT (UTC+8)</span>
   </footer>
 
   <!-- Floating SVG Chart Tooltip -->
   <div id="chart-tooltip" class="mi-tooltip is-hidden" role="tooltip" aria-hidden="true"></div>
 
-  <script src="/market_insights.js?v=1.0" defer></script>
+  <script src="/market_insights.js?v=2.0" defer></script>
 </body>
 
 </html>

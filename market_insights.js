@@ -336,9 +336,11 @@
       els.kpiSessionMedian = document.getElementById('kpi-session-median');
       els.kpiSessionMean = document.getElementById('kpi-session-mean');
       els.kpiSessionIqr = document.getElementById('kpi-session-iqr');
+      els.kpiSessionSpreadBar = document.getElementById('kpi-session-spread-bar');
       els.kpiHourlyMedian = document.getElementById('kpi-hourly-median');
       els.kpiHourlyMean = document.getElementById('kpi-hourly-mean');
       els.kpiHourlyIqr = document.getElementById('kpi-hourly-iqr');
+      els.kpiHourlySpreadBar = document.getElementById('kpi-hourly-spread-bar');
       els.kpiDurationMedian = document.getElementById('kpi-duration-median');
       els.kpiPeakShare = document.getElementById('kpi-peak-share');
       els.kpiDuprShare = document.getElementById('kpi-dupr-share');
@@ -457,6 +459,23 @@
       }
     }
 
+    function renderSpreadBar(container, stats) {
+      if (!container) return;
+      if (!stats || stats.min === null || stats.max === null || stats.max <= stats.min) {
+        container.innerHTML = '';
+        return;
+      }
+      var span = stats.max - stats.min;
+      var p25Pct = Math.max(0, Math.min(100, ((stats.p25 - stats.min) / span) * 100));
+      var p75Pct = Math.max(p25Pct, Math.min(100, ((stats.p75 - stats.min) / span) * 100));
+      var medPct = Math.max(0, Math.min(100, ((stats.median - stats.min) / span) * 100));
+      container.innerHTML =
+        '<div class="mi-range-track">' +
+          '<div class="mi-range-iqr" style="left:' + p25Pct.toFixed(1) + '%;width:' + Math.max(2, p75Pct - p25Pct).toFixed(1) + '%;"></div>' +
+          '<div class="mi-range-med" style="left:' + medPct.toFixed(1) + '%;"></div>' +
+        '</div>';
+    }
+
     function renderKpis(meets) {
       var total = meets.length;
       var klCount = 0;
@@ -484,32 +503,40 @@
 
       els.filteredCountPill.textContent = total.toLocaleString() + (total === 1 ? ' meet' : ' meets');
       els.kpiMeetsTotal.textContent = total.toLocaleString();
-      els.kpiMeetsSplit.textContent = 'KL City: ' + klCount.toLocaleString() + ' • Selangor: ' + selCount.toLocaleString();
+      els.kpiMeetsSplit.textContent = 'KL City: ' + klCount.toLocaleString() + ', Selangor: ' + selCount.toLocaleString();
       els.kpiMeetsPriced.textContent = feeStats.priced_count.toLocaleString() + ' priced (' +
         (total > 0 ? Math.round((feeStats.priced_count / total) * 100) : 0) + '%)';
 
-      els.kpiSessionMedian.textContent = feeStats.median !== null ? 'RM ' + formatNum(feeStats.median, 2) : '—';
-      els.kpiSessionMean.textContent = feeStats.mean !== null ? 'Mean: RM ' + formatNum(feeStats.mean, 2) : 'Mean: —';
+      els.kpiSessionMedian.innerHTML = feeStats.median !== null
+        ? 'RM ' + formatNum(feeStats.median, 2) + '<span class="mi-ledger-unit">/sess</span>'
+        : '—';
+      els.kpiSessionMean.textContent = feeStats.mean !== null ? 'Mean: RM ' + formatNum(feeStats.mean, 2) : 'Mean: N/A';
       els.kpiSessionIqr.textContent = feeStats.p25 !== null
-        ? 'IQR: RM ' + formatNum(feeStats.p25, 0) + '–' + formatNum(feeStats.p75, 0) + ' • Range: ' + formatNum(feeStats.min, 0) + '–' + formatNum(feeStats.max, 0)
+        ? 'P25 to P75: RM ' + formatNum(feeStats.p25, 0) + ' to ' + formatNum(feeStats.p75, 0) + ' | Range: ' + formatNum(feeStats.min, 0) + ' to ' + formatNum(feeStats.max, 0)
         : 'No priced sessions';
+      renderSpreadBar(els.kpiSessionSpreadBar, feeStats);
 
-      els.kpiHourlyMedian.textContent = rateStats.median !== null ? 'RM ' + formatNum(rateStats.median, 2) + '/hr' : '—';
-      els.kpiHourlyMean.textContent = rateStats.mean !== null ? 'Mean: RM ' + formatNum(rateStats.mean, 2) + '/hr' : 'Mean: —';
+      els.kpiHourlyMedian.innerHTML = rateStats.median !== null
+        ? 'RM ' + formatNum(rateStats.median, 2) + '<span class="mi-ledger-unit">/hr</span>'
+        : '—';
+      els.kpiHourlyMean.textContent = rateStats.mean !== null ? 'Mean: RM ' + formatNum(rateStats.mean, 2) + '/hr' : 'Mean: N/A';
       els.kpiHourlyIqr.textContent = rateStats.p25 !== null
-        ? 'IQR: RM ' + formatNum(rateStats.p25, 2) + '–' + formatNum(rateStats.p75, 2) + ' • Range: ' + formatNum(rateStats.min, 2) + '–' + formatNum(rateStats.max, 2)
+        ? 'P25 to P75: RM ' + formatNum(rateStats.p25, 2) + ' to ' + formatNum(rateStats.p75, 2) + ' | Range: ' + formatNum(rateStats.min, 2) + ' to ' + formatNum(rateStats.max, 2)
         : 'No hourly rate data';
+      renderSpreadBar(els.kpiHourlySpreadBar, rateStats);
 
-      els.kpiDurationMedian.textContent = durStats.median !== null ? formatNum(durStats.median, 1) + ' hrs' : '—';
-      var peakPct = peakKnown > 0 ? Math.round((peakCount / peakKnown) * 100) + '%' : '—';
-      var duprPct = total > 0 ? Math.round((duprCount / total) * 100) + '%' : '—';
-      els.kpiPeakShare.textContent = 'Peak (>6pm / Wkend): ' + peakPct + ' (' + peakCount + '/' + peakKnown + ')';
-      els.kpiDuprShare.textContent = 'DUPR / Skill-tagged: ' + duprPct + ' (' + duprCount + ' meets)';
+      els.kpiDurationMedian.innerHTML = durStats.median !== null
+        ? formatNum(durStats.median, 1) + '<span class="mi-ledger-unit">hrs</span>'
+        : '—';
+      var peakPct = peakKnown > 0 ? Math.round((peakCount / peakKnown) * 100) + '%' : 'N/A';
+      var duprPct = total > 0 ? Math.round((duprCount / total) * 100) + '%' : 'N/A';
+      els.kpiPeakShare.textContent = 'Peak (after 6pm or weekend): ' + peakPct + ' (' + peakCount + '/' + peakKnown + ')';
+      els.kpiDuprShare.textContent = 'DUPR or skill-tagged: ' + duprPct + ' (' + duprCount + ' meets)';
     }
 
     function renderCallouts(meets) {
       if (meets.length === 0) {
-        els.calloutsGrid.innerHTML = '<div class="mi-card mi-callout-card" style="grid-column: 1 / -1;"><div class="mi-callout-desc">Adjust filters to view live market &amp; pricing signals.</div></div>';
+        els.calloutsGrid.innerHTML = '<div class="mi-signal-cell" style="grid-column: 1 / -1;"><p class="mi-signal-desc">Adjust filters to view live market and pricing signals.</p></div>';
         return;
       }
 
@@ -522,14 +549,14 @@
       var selFee = computeNumericStats(selMeets.length, selMeets.map(function (m) { return m.fee_myr; }));
 
       var geoMetric = 'Single Region';
-      var geoDesc = 'Switch Region to "All Greater KL" to compare KL City vs Selangor pricing.';
+      var geoDesc = 'Switch Region to All Greater KL to compare KL City vs Selangor pricing.';
       var geoTag = 'Region Spread';
       if (klRate.median !== null && selRate.median !== null) {
         var diffHr = round2(klRate.median - selRate.median);
         var pctHr = selRate.median > 0 ? Math.round((diffHr / selRate.median) * 100) : 0;
         geoMetric = (diffHr >= 0 ? '+' : '') + 'RM ' + formatNum(diffHr, 2) + '/hr';
         geoDesc = 'KL City median RM ' + formatNum(klRate.median, 2) + '/hr (RM ' + formatNum(klFee.median, 0) + '/sess) vs Selangor RM ' +
-          formatNum(selRate.median, 2) + '/hr (RM ' + formatNum(selFee.median, 0) + '/sess) — ' +
+          formatNum(selRate.median, 2) + '/hr (RM ' + formatNum(selFee.median, 0) + '/sess), a ' +
           (diffHr >= 0 ? '+' : '') + pctHr + '% hourly spread.';
       } else if (klRate.median !== null) {
         geoMetric = 'RM ' + formatNum(klRate.median, 2) + '/hr';
@@ -544,14 +571,14 @@
       var offMeets = meets.filter(function (m) { return m.peak_window === 'Off-Peak'; });
       var peakRate = computeNumericStats(peakMeets.length, peakMeets.map(function (m) { return m.rate_per_hour_myr; }));
       var offRate = computeNumericStats(offMeets.length, offMeets.map(function (m) { return m.rate_per_hour_myr; }));
-      var peakMetric = '—';
+      var peakMetric = 'N/A';
       var peakDesc = 'Insufficient peak vs off-peak records in current slice.';
       if (peakRate.median !== null && offRate.median !== null) {
         var pDiff = round2(peakRate.median - offRate.median);
         var pPct = offRate.median > 0 ? Math.round((pDiff / offRate.median) * 100) : 0;
         peakMetric = (pDiff >= 0 ? '+' : '') + 'RM ' + formatNum(pDiff, 2) + '/hr';
-        peakDesc = 'Peak (>6pm / Wkend) median RM ' + formatNum(peakRate.median, 2) + '/hr (' + peakMeets.length + ' meets) vs Off-Peak RM ' +
-          formatNum(offRate.median, 2) + '/hr (' + offMeets.length + ' meets), a ' + (pPct >= 0 ? '+' : '') + pPct + '% premium.';
+        peakDesc = 'Peak (after 6pm or weekend) median RM ' + formatNum(peakRate.median, 2) + '/hr (' + peakMeets.length + ' meets) vs Off-Peak RM ' +
+          formatNum(offRate.median, 2) + '/hr (' + offMeets.length + ' meets), a ' + (pPct >= 0 ? '+' : '') + pPct + '% delta.';
       } else if (peakRate.median !== null) {
         peakMetric = 'RM ' + formatNum(peakRate.median, 2) + '/hr';
         peakDesc = peakMeets.length + ' Peak meets in slice.';
@@ -565,7 +592,7 @@
       var hBands = buildHourlyBands(meets);
       var topSBand = sBands.slice().sort(function (a, b) { return b.count - a.count; })[0];
       var topHBand = hBands.slice().sort(function (a, b) { return b.count - a.count; })[0];
-      var sweetMetric = topSBand && topSBand.count > 0 ? 'RM ' + topSBand.label : '—';
+      var sweetMetric = topSBand && topSBand.count > 0 ? 'RM ' + topSBand.label : 'N/A';
       var sweetDesc = topSBand && topSBand.count > 0
         ? topSBand.share + '% of priced sessions fall in RM ' + topSBand.label + '/session; modal hourly band is RM ' + topHBand.label + '/hr (' + topHBand.share + '%).'
         : 'No priced sessions in current filter.';
@@ -582,17 +609,17 @@
         (gradedRows.length > 0 && advRow && advRow.medianRate !== null ? ' at RM ' + formatNum(advRow.medianRate, 2) + '/hr median.' : '.');
 
       var cards = [
-        { tag: geoTag, cls: 'mi-tag-gold', metric: geoMetric, desc: geoDesc },
-        { tag: 'Peak Premium', cls: 'mi-tag-cyan', metric: peakMetric, desc: peakDesc },
-        { tag: 'Price Sweet Spot', cls: 'mi-tag-green', metric: sweetMetric, desc: sweetDesc },
-        { tag: 'DUPR Supply Gap', cls: 'mi-tag-red', metric: gapMetric, desc: gapDesc }
+        { tag: geoTag, cls: 'mi-swatch', metric: geoMetric, desc: geoDesc },
+        { tag: 'Peak Delta', cls: 'mi-swatch mi-swatch--2', metric: peakMetric, desc: peakDesc },
+        { tag: 'Modal Sweet Spot', cls: 'mi-swatch mi-swatch--3', metric: sweetMetric, desc: sweetDesc },
+        { tag: 'DUPR Supply Gap', cls: 'mi-swatch mi-swatch--4', metric: gapMetric, desc: gapDesc }
       ];
 
       els.calloutsGrid.innerHTML = cards.map(function (c) {
-        return '<article class="mi-card mi-callout-card">' +
-          '<div class="mi-callout-top"><span class="mi-callout-tag ' + c.cls + '">' + escapeHtml(c.tag) + '</span></div>' +
-          '<div class="mi-callout-metric">' + escapeHtml(c.metric) + '</div>' +
-          '<p class="mi-callout-desc">' + escapeHtml(c.desc) + '</p>' +
+        return '<article class="mi-signal-cell">' +
+          '<div class="mi-signal-kicker"><span class="' + c.cls + '" aria-hidden="true"></span><span>' + escapeHtml(c.tag) + '</span></div>' +
+          '<div class="mi-signal-metric">' + escapeHtml(c.metric) + '</div>' +
+          '<p class="mi-signal-desc">' + escapeHtml(c.desc) + '</p>' +
           '</article>';
       }).join('');
     }
@@ -614,10 +641,9 @@
       var innerH = height - padT - padB;
       var maxVal = Math.max.apply(null, items.map(function (it) { return it.count; })) || 1;
       var step = innerW / items.length;
-      var barW = Math.min(48, step * 0.62);
+      var barW = Math.min(24, step * 0.52);
 
       var svg = '<svg class="mi-svg" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="' + escapeHtml(opts.ariaLabel) + '">';
-      // Horizontal grid lines
       for (var g = 0; g <= 4; g++) {
         var gy = padT + innerH - (innerH * g / 4);
         var tickVal = Math.round((maxVal * g) / 4);
@@ -632,7 +658,7 @@
         var x = padL + i * step + (step - barW) / 2;
         var y = padT + innerH - barH;
         var isPeak = it.count === maxCount && it.count > 0;
-        var fill = isPeak ? (opts.highlightColor || '#FFD60A') : (opts.barColor || 'rgba(100, 210, 255, 0.78)');
+        var barCls = isPeak ? (opts.highlightClass || 'mi-svg-bar-accent') : (opts.barClass || 'mi-svg-bar-neutral');
         var tipTitle = opts.prefix + it.label + opts.suffix;
         var tipLines = [
           'Meets: ' + it.count + ' (' + it.share + '%)',
@@ -640,7 +666,7 @@
         ].join('||');
 
         svg += '<g class="mi-svg-bar" data-tip-title="' + escapeHtml(tipTitle) + '" data-tip-lines="' + escapeHtml(tipLines) + '">';
-        svg += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + Math.max(barH, 2).toFixed(1) + '" rx="6" fill="' + fill + '"/>';
+        svg += '<rect class="' + barCls + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + Math.max(barH, 2).toFixed(1) + '" rx="0"/>';
         if (it.count > 0) {
           svg += '<text class="mi-svg-value" x="' + (x + barW / 2).toFixed(1) + '" y="' + (y - 6).toFixed(1) + '" text-anchor="middle">' + it.count + '</text>';
         }
@@ -660,38 +686,38 @@
       }
 
       var width = 920;
-      var rowH = 44;
-      var padT = 12;
-      var padB = 18;
+      var rowH = 40;
+      var padT = 10;
+      var padB = 14;
       var labelW = 165;
       var rightInfoW = 240;
       var barMaxW = width - labelW - rightInfoW - 24;
       var height = padT + padB + rows.length * rowH;
       var maxCount = Math.max.apply(null, rows.map(function (r) { return r.count; })) || 1;
 
-      var colors = ['#64D2FF', '#32D74B', '#FFD60A', '#FF9F0A', '#FF453A'];
+      var barClasses = ['mi-svg-bar-neutral', 'mi-svg-bar-3', 'mi-svg-bar-accent', 'mi-svg-bar-2', 'mi-svg-bar-muted'];
       var svg = '<svg class="mi-svg" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="DUPR skill tier distribution">';
 
       for (var i = 0; i < rows.length; i++) {
         var r = rows[i];
         var y = padT + i * rowH;
-        var barW = r.count > 0 ? Math.max((r.count / maxCount) * barMaxW, 6) : 0;
+        var barW = r.count > 0 ? Math.max((r.count / maxCount) * barMaxW, 4) : 0;
         var tipLines = [
           'Meets: ' + r.count + ' (' + r.share + '%)',
-          'Median Session: ' + (r.medianFee !== null ? 'RM ' + formatNum(r.medianFee, 2) : '—'),
-          'Median Hourly: ' + (r.medianRate !== null ? 'RM ' + formatNum(r.medianRate, 2) + '/hr' : '—')
+          'Median Session: ' + (r.medianFee !== null ? 'RM ' + formatNum(r.medianFee, 2) : 'N/A'),
+          'Median Hourly: ' + (r.medianRate !== null ? 'RM ' + formatNum(r.medianRate, 2) + '/hr' : 'N/A')
         ].join('||');
 
         svg += '<g class="mi-svg-bar" data-tip-title="' + escapeHtml(r.tier) + '" data-tip-lines="' + escapeHtml(tipLines) + '">';
-        svg += '<text class="mi-svg-label" x="' + (labelW - 10) + '" y="' + (y + 23) + '" text-anchor="end">' + escapeHtml(r.shortLabel) + '</text>';
-        svg += '<rect x="' + labelW + '" y="' + (y + 9) + '" width="' + barMaxW + '" height="20" rx="10" fill="rgba(255,255,255,0.06)"/>';
+        svg += '<text class="mi-svg-label" x="' + (labelW - 10) + '" y="' + (y + 22) + '" text-anchor="end">' + escapeHtml(r.shortLabel) + '</text>';
+        svg += '<rect class="mi-svg-track" x="' + labelW + '" y="' + (y + 10) + '" width="' + barMaxW + '" height="16" rx="0"/>';
         if (barW > 0) {
-          svg += '<rect x="' + labelW + '" y="' + (y + 9) + '" width="' + barW.toFixed(1) + '" height="20" rx="10" fill="' + colors[i % colors.length] + '"/>';
+          svg += '<rect class="' + barClasses[i % barClasses.length] + '" x="' + labelW + '" y="' + (y + 10) + '" width="' + barW.toFixed(1) + '" height="16" rx="0"/>';
         }
-        var statText = r.count + ' (' + r.share + '%) • ' +
-          (r.medianFee !== null ? 'RM ' + formatNum(r.medianFee, 0) : '—') + ' | ' +
-          (r.medianRate !== null ? 'RM ' + formatNum(r.medianRate, 2) + '/hr' : '—');
-        svg += '<text class="mi-svg-value" x="' + (labelW + barMaxW + 12) + '" y="' + (y + 23) + '">' + escapeHtml(statText) + '</text>';
+        var statText = r.count + ' (' + r.share + '%) | ' +
+          (r.medianFee !== null ? 'RM ' + formatNum(r.medianFee, 0) : 'N/A') + ' | ' +
+          (r.medianRate !== null ? 'RM ' + formatNum(r.medianRate, 2) + '/hr' : 'N/A');
+        svg += '<text class="mi-svg-value" x="' + (labelW + barMaxW + 12) + '" y="' + (y + 22) + '">' + escapeHtml(statText) + '</text>';
         svg += '</g>';
       }
       svg += '</svg>';
@@ -712,20 +738,22 @@
           count: klMeets.length,
           pct: Math.round((klMeets.length / total) * 100),
           rate: klRate.median,
-          color: '#FFD60A'
+          fillCls: 'mi-geo-fill--accent',
+          swatchCls: 'mi-swatch'
         },
         {
-          label: 'Selangor / Klang Valley',
+          label: 'Selangor / KV',
           count: selMeets.length,
           pct: Math.round((selMeets.length / total) * 100),
           rate: selRate.median,
-          color: '#32D74B'
+          fillCls: 'mi-geo-fill--second',
+          swatchCls: 'mi-swatch mi-swatch--2'
         }
       ].map(function (r) {
         return '<div class="mi-geo-bar-row">' +
-          '<span class="mi-geo-label">' + escapeHtml(r.label) + '</span>' +
-          '<div class="mi-geo-track"><div class="mi-geo-fill" style="width:' + r.pct + '%;background:' + r.color + ';"></div></div>' +
-          '<span class="mi-geo-stat">' + r.count + ' (' + r.pct + '%) • ' + (r.rate !== null ? 'RM ' + formatNum(r.rate, 2) + '/hr' : '—') + '</span>' +
+          '<span class="mi-geo-label"><span class="' + r.swatchCls + '" aria-hidden="true"></span><span>' + escapeHtml(r.label) + '</span></span>' +
+          '<div class="mi-geo-track"><div class="mi-geo-fill ' + r.fillCls + '" style="transform:scaleX(' + (r.pct / 100).toFixed(3) + ');"></div></div>' +
+          '<span class="mi-geo-stat">' + r.count + ' (' + r.pct + '%) | ' + (r.rate !== null ? 'RM ' + formatNum(r.rate, 2) + '/hr' : 'N/A') + '</span>' +
           '</div>';
       }).join('');
 
@@ -737,7 +765,7 @@
       }
 
       var width = 520;
-      var rowH = 34;
+      var rowH = 32;
       var padT = 8;
       var labelW = 148;
       var valW = 128;
@@ -753,15 +781,15 @@
         var dispName = it.name.length > 21 ? it.name.slice(0, 20) + '…' : it.name;
         var tipLines = [
           'Meets: ' + it.count,
-          'Median Fee: ' + (it.medianFee !== null ? 'RM ' + formatNum(it.medianFee, 2) : '—'),
-          'Median Hourly: ' + (it.medianRate !== null ? 'RM ' + formatNum(it.medianRate, 2) + '/hr' : '—')
+          'Median Fee: ' + (it.medianFee !== null ? 'RM ' + formatNum(it.medianFee, 2) : 'N/A'),
+          'Median Hourly: ' + (it.medianRate !== null ? 'RM ' + formatNum(it.medianRate, 2) + '/hr' : 'N/A')
         ].join('||');
 
         svg += '<g class="mi-svg-bar" data-tip-title="' + escapeHtml(it.name) + '" data-tip-lines="' + escapeHtml(tipLines) + '">';
         svg += '<text class="mi-svg-label" x="' + (labelW - 8) + '" y="' + (y + 18) + '" text-anchor="end">' + escapeHtml(dispName) + '</text>';
-        svg += '<rect x="' + labelW + '" y="' + (y + 6) + '" width="' + barMaxW + '" height="16" rx="8" fill="rgba(255,255,255,0.06)"/>';
-        svg += '<rect x="' + labelW + '" y="' + (y + 6) + '" width="' + barW.toFixed(1) + '" height="16" rx="8" fill="' + (i === 0 ? '#FFD60A' : '#5E5CE6') + '"/>';
-        var rightStr = it.count + ' • ' + (it.medianRate !== null ? 'RM ' + formatNum(it.medianRate, 2) + '/hr' : '—');
+        svg += '<rect class="mi-svg-track" x="' + labelW + '" y="' + (y + 7) + '" width="' + barMaxW + '" height="14" rx="0"/>';
+        svg += '<rect class="' + (i === 0 ? 'mi-svg-bar-accent' : 'mi-svg-bar-3') + '" x="' + labelW + '" y="' + (y + 7) + '" width="' + barW.toFixed(1) + '" height="14" rx="0"/>';
+        var rightStr = it.count + ' | ' + (it.medianRate !== null ? 'RM ' + formatNum(it.medianRate, 2) + '/hr' : 'N/A');
         svg += '<text class="mi-svg-value" x="' + (labelW + barMaxW + 8) + '" y="' + (y + 18) + '">' + escapeHtml(rightStr) + '</text>';
         svg += '</g>';
       }
@@ -805,7 +833,7 @@
       var maxFmt = Math.max.apply(null, fmtGroups.map(function (f) { return f.count; })) || 1;
 
       var svg = '<svg class="mi-svg" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="Weekday vs Weekend and Format Mix">';
-      svg += '<text class="mi-svg-label" x="4" y="16" style="font-weight:800;fill:#FFD60A;">DAY TYPE SPLIT</text>';
+      svg += '<text class="mi-svg-label mi-svg-label--strong" x="4" y="16">Day type split</text>';
 
       for (var d = 0; d < dayGroups.length; d++) {
         var dg = dayGroups[d];
@@ -813,40 +841,40 @@
         var w = dg.count > 0 ? Math.max((dg.count / maxDay) * barMaxW, 4) : 0;
         var dTip = [
           'Meets: ' + dg.count + ' (' + Math.round((dg.count / meets.length) * 100) + '%)',
-          'Median Fee: ' + (dg.medianFee !== null ? 'RM ' + formatNum(dg.medianFee, 2) : '—'),
-          'Median Hourly: ' + (dg.medianRate !== null ? 'RM ' + formatNum(dg.medianRate, 2) + '/hr' : '—')
+          'Median Fee: ' + (dg.medianFee !== null ? 'RM ' + formatNum(dg.medianFee, 2) : 'N/A'),
+          'Median Hourly: ' + (dg.medianRate !== null ? 'RM ' + formatNum(dg.medianRate, 2) + '/hr' : 'N/A')
         ].join('||');
         svg += '<g class="mi-svg-bar" data-tip-title="' + escapeHtml(dg.label + ' Sessions') + '" data-tip-lines="' + escapeHtml(dTip) + '">';
         svg += '<text class="mi-svg-label" x="' + (labelW - 8) + '" y="' + (y + 16) + '" text-anchor="end">' + escapeHtml(dg.label) + '</text>';
-        svg += '<rect x="' + labelW + '" y="' + (y + 4) + '" width="' + barMaxW + '" height="16" rx="8" fill="rgba(255,255,255,0.06)"/>';
+        svg += '<rect class="mi-svg-track" x="' + labelW + '" y="' + (y + 5) + '" width="' + barMaxW + '" height="14" rx="0"/>';
         if (w > 0) {
-          svg += '<rect x="' + labelW + '" y="' + (y + 4) + '" width="' + w.toFixed(1) + '" height="16" rx="8" fill="' + (d === 0 ? '#64D2FF' : '#FFD60A') + '"/>';
+          svg += '<rect class="' + (d === 0 ? 'mi-svg-bar-3' : 'mi-svg-bar-accent') + '" x="' + labelW + '" y="' + (y + 5) + '" width="' + w.toFixed(1) + '" height="14" rx="0"/>';
         }
-        var dRight = dg.count + ' • ' + (dg.medianRate !== null ? 'RM ' + formatNum(dg.medianRate, 2) + '/hr' : '—');
+        var dRight = dg.count + ' | ' + (dg.medianRate !== null ? 'RM ' + formatNum(dg.medianRate, 2) + '/hr' : 'N/A');
         svg += '<text class="mi-svg-value" x="' + (labelW + barMaxW + 8) + '" y="' + (y + 16) + '">' + escapeHtml(dRight) + '</text>';
         svg += '</g>';
       }
 
       svg += '<line class="mi-svg-grid" x1="0" y1="102" x2="' + width + '" y2="102"/>';
-      svg += '<text class="mi-svg-label" x="4" y="122" style="font-weight:800;fill:#32D74B;">FORMAT MIX</text>';
+      svg += '<text class="mi-svg-label mi-svg-label--strong" x="4" y="122">Format mix</text>';
 
-      var fmtColors = ['#32D74B', '#FFD60A', '#64D2FF', '#FF453A'];
+      var fmtClasses = ['mi-svg-bar-accent', 'mi-svg-bar-3', 'mi-svg-bar-2', 'mi-svg-bar-muted'];
       for (var f = 0; f < fmtGroups.length; f++) {
         var fg = fmtGroups[f];
         var fy = 132 + f * 33;
         var fw = fg.count > 0 ? Math.max((fg.count / maxFmt) * barMaxW, 4) : 0;
         var fTip = [
           'Meets: ' + fg.count + ' (' + fg.share + '%)',
-          'Median Fee: ' + (fg.medianFee !== null ? 'RM ' + formatNum(fg.medianFee, 2) : '—'),
-          'Median Hourly: ' + (fg.medianRate !== null ? 'RM ' + formatNum(fg.medianRate, 2) + '/hr' : '—')
+          'Median Fee: ' + (fg.medianFee !== null ? 'RM ' + formatNum(fg.medianFee, 2) : 'N/A'),
+          'Median Hourly: ' + (fg.medianRate !== null ? 'RM ' + formatNum(fg.medianRate, 2) + '/hr' : 'N/A')
         ].join('||');
         svg += '<g class="mi-svg-bar" data-tip-title="' + escapeHtml(fg.label) + '" data-tip-lines="' + escapeHtml(fTip) + '">';
         svg += '<text class="mi-svg-label" x="' + (labelW - 8) + '" y="' + (fy + 16) + '" text-anchor="end">' + escapeHtml(fg.label) + '</text>';
-        svg += '<rect x="' + labelW + '" y="' + (fy + 4) + '" width="' + barMaxW + '" height="16" rx="8" fill="rgba(255,255,255,0.06)"/>';
+        svg += '<rect class="mi-svg-track" x="' + labelW + '" y="' + (fy + 5) + '" width="' + barMaxW + '" height="14" rx="0"/>';
         if (fw > 0) {
-          svg += '<rect x="' + labelW + '" y="' + (fy + 4) + '" width="' + fw.toFixed(1) + '" height="16" rx="8" fill="' + fmtColors[f] + '"/>';
+          svg += '<rect class="' + fmtClasses[f] + '" x="' + labelW + '" y="' + (fy + 5) + '" width="' + fw.toFixed(1) + '" height="14" rx="0"/>';
         }
-        var fRight = fg.count + ' (' + fg.share + '%) • ' + (fg.medianRate !== null ? 'RM ' + formatNum(fg.medianRate, 2) + '/hr' : '—');
+        var fRight = fg.count + ' (' + fg.share + '%) | ' + (fg.medianRate !== null ? 'RM ' + formatNum(fg.medianRate, 2) + '/hr' : 'N/A');
         svg += '<text class="mi-svg-value" x="' + (labelW + barMaxW + 8) + '" y="' + (fy + 16) + '">' + escapeHtml(fRight) + '</text>';
         svg += '</g>';
       }
@@ -869,16 +897,16 @@
         ariaLabel: 'MYR per session price bands',
         prefix: 'Session Fee: RM ',
         suffix: '',
-        highlightColor: '#FFD60A',
-        barColor: 'rgba(100, 210, 255, 0.78)'
+        highlightClass: 'mi-svg-bar-accent',
+        barClass: 'mi-svg-bar-neutral'
       });
 
       renderVerticalBarChart(els.chartHourlyBands, hourlyBands, {
         ariaLabel: 'MYR per hour rate bands',
         prefix: 'Hourly Rate: RM ',
         suffix: '/hr',
-        highlightColor: '#32D74B',
-        barColor: 'rgba(94, 92, 230, 0.82)'
+        highlightClass: 'mi-svg-bar-accent',
+        barClass: 'mi-svg-bar-3'
       });
 
       renderSkillChart(meets);
@@ -917,9 +945,9 @@
 
       var rowsHtml = slice.map(function (m) {
         var reclubUrl = 'https://reclub.co/m/' + encodeURIComponent(m.code || '');
-        var fmtClass = m.is_coaching_or_drill ? 'mi-pill mi-pill-coach'
-          : (m.primary_format === 'DUPR-Rated' ? 'mi-pill mi-pill-gold'
-            : (m.primary_format === 'King Court' ? 'mi-pill mi-pill-green' : 'mi-pill'));
+        var fmtClass = m.is_coaching_or_drill ? 'mi-pill mi-pill--coach'
+          : (m.primary_format === 'DUPR-Rated' ? 'mi-pill mi-pill--gold'
+            : (m.primary_format === 'King Court' ? 'mi-pill mi-pill--green' : 'mi-pill'));
         var skillLabel = m.dupr ? ('DUPR ' + m.dupr) : (SKILL_SHORT[m.skill_bucket] || m.skill_bucket || 'Open');
         var durStr = m.hours !== null && m.hours !== undefined ? formatNum(m.hours, 1) + 'h' : '—';
         var feeStr = formatMyr(m.fee_myr);
@@ -929,8 +957,8 @@
 
         return '<tr>' +
           '<td>' +
-            '<div class="mi-cell-main">' + escapeHtml(m.date || '—') + '</div>' +
-            '<div class="mi-cell-sub">' + escapeHtml(m.time || '') + (m.peak_window && m.peak_window !== 'Unknown' ? ' • ' + escapeHtml(m.peak_window) : '') + '</div>' +
+            '<div class="mi-cell-main mi-mono">' + escapeHtml(m.date || '—') + '</div>' +
+            '<div class="mi-cell-sub mi-mono">' + escapeHtml(m.time || '') + (m.peak_window && m.peak_window !== 'Unknown' ? ' (' + escapeHtml(m.peak_window) + ')' : '') + '</div>' +
           '</td>' +
           '<td>' +
             '<div class="mi-cell-main">' + escapeHtml(m.title || 'Untitled Meet') + '</div>' +
