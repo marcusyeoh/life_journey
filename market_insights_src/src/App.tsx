@@ -27,7 +27,7 @@ const THEME_STORAGE_KEY = 'mi_theme_v3';
 const DEFAULT_FILTERS: FilterState = {
   window: 'primary',
   region: 'all',
-  excludeCoaching: false,
+  excludeCoaching: true,
   format: 'all',
   skill: 'all',
   duration: 'all',
@@ -181,7 +181,14 @@ export default function App() {
               onExcludeCoachingChange={(excludeCoaching) =>
                 setFilters((prev) => ({ ...prev, excludeCoaching }))
               }
-              onFormatChange={(format) => setFilters((prev) => ({ ...prev, format }))}
+              onFormatChange={(format) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  format,
+                  excludeCoaching:
+                    format === 'Drilling' || format === 'Coaching' ? false : prev.excludeCoaching,
+                }))
+              }
               onSkillChange={(skill) => setFilters((prev) => ({ ...prev, skill }))}
               onDurationChange={(duration) => setFilters((prev) => ({ ...prev, duration }))}
               onDensityChange={(density) => setFilters((prev) => ({ ...prev, density }))}

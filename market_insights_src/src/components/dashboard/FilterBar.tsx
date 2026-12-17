@@ -61,7 +61,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   const isModified =
     filters.window !== 'primary' ||
     filters.region !== 'all' ||
-    filters.excludeCoaching ||
+    !filters.excludeCoaching ||
     filters.format !== 'all' ||
     filters.skill !== 'all' ||
     filters.duration !== 'all' ||

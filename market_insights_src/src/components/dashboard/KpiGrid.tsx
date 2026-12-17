@@ -148,16 +148,16 @@ export const KpiGrid: React.FC<KpiGridProps> = ({
         </div>
         <IqrRangeBar stats={rateStats} />
         {effRateStats.median !== null && (
-          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-gray-100 pt-2 text-xs dark:border-gray-800/80">
-            <span className="text-gray-500 dark:text-gray-400">
-              True Play-Hr{' '}
+          <div className="mt-2.5 flex items-center justify-between gap-1.5 border-t border-gray-100 pt-2 text-[11px] dark:border-gray-800/80">
+            <span className="truncate text-gray-500 dark:text-gray-400">
+              Play-Hr{' '}
               {playRatioStats.median !== null && (
-                <span className="font-mono text-[11px] text-gray-400 dark:text-gray-500">
-                  ({Math.round(playRatioStats.median * 100)}% play · {effRateStats.priced_count})
+                <span className="font-mono text-gray-400 dark:text-gray-500">
+                  ({Math.round(playRatioStats.median * 100)}% · {effRateStats.priced_count})
                 </span>
               )}
             </span>
-            <span className="font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+            <span className="shrink-0 whitespace-nowrap font-mono text-xs font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
               RM {formatNum(effRateStats.median, 2)}/play
             </span>
           </div>
