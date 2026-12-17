@@ -10,7 +10,6 @@ import { KpiGrid } from './components/dashboard/KpiGrid';
 import { SessionDirectory } from './components/dashboard/SessionDirectory';
 import { SignalsGrid } from './components/dashboard/SignalsGrid';
 import {
-  downloadCsv,
   filterByDrilldown,
   filterMeets,
   sortMeets,
@@ -106,12 +105,6 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  const handleExportAll = () => {
-    if (!sortedMeets.length) return;
-    const winTag = filters.window;
-    downloadCsv(sortedMeets, `kl_pickleball_${winTag}_${sortedMeets.length}_meets.csv`);
-  };
-
   const handleResetFilters = () => {
     setFilters(DEFAULT_FILTERS);
     setSortKey('date_asc');
@@ -135,14 +128,11 @@ export default function App() {
     <div className="min-h-screen bg-gray-50 text-gray-900 dark:bg-gray-950 dark:text-gray-50">
       <Header
         meta={dataset?.meta ?? null}
-        filteredCount={sortedMeets.length}
         theme={theme}
         onToggleTheme={handleToggleTheme}
-        onExportCsv={handleExportAll}
-        loading={loading}
       />
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+      <main className="mx-auto max-w-7xl space-y-4 px-4 py-4 sm:space-y-6 sm:px-6 sm:py-6 lg:px-8">
         {loading && !dataset ? (
           <div className="space-y-5" aria-busy="true" aria-label="Loading market insights">
             <div className="h-24 animate-pulse rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900" />

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, ExternalLink, Search } from 'lucide-react';
+import { ExternalLink, Search } from 'lucide-react';
 import { Badge } from '../tremor/Badge';
 import { Button } from '../tremor/Button';
 import {
@@ -15,7 +15,6 @@ import {
 import {
   SKILL_SHORT,
   computeNumericStats,
-  downloadCsv,
   formatMyr,
   formatNum,
   sortMeets,
@@ -79,15 +78,6 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
 
   const klCount = filtered.filter((m) => m.region === 'KL City').length;
   const selCount = filtered.filter((m) => m.region === 'Selangor / Klang Valley').length;
-
-  const handleExportCategory = () => {
-    if (!filtered.length) return;
-    const slug = (drilldown?.label || 'category')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '');
-    downloadCsv(filtered, `kl_pickleball_${slug || 'slice'}.csv`);
-  };
 
   return (
     <Drawer
@@ -266,17 +256,7 @@ export const DrilldownDrawer: React.FC<DrilldownDrawerProps> = ({
           )}
         </DrawerBody>
 
-        <DrawerFooter className="justify-between">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={handleExportCategory}
-            disabled={filtered.length === 0}
-          >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Export Category CSV</span>
-          </Button>
-
+        <DrawerFooter className="justify-end">
           <DrawerClose asChild>
             <Button variant="primary" size="sm">
               Close
