@@ -505,6 +505,74 @@ def save_thumbnail(composite_frame: np.ndarray, out_path: str, width: int = 640)
     cv2.imwrite(out_path, thumb, [cv2.IMWRITE_JPEG_QUALITY, 88])
 
 
+_CPU_H264_CODEC_ARGS: List[str] = [
+    "-c:v", "libx264",
+    "-preset", "veryfast",
+    "-crf", "24",
+    "-pix_fmt", "yuv420p",
+]
+_NVENC_H264_CODEC_ARGS: List[str] = [
+    "-c:v", "h264_nvenc",
+    "-preset", "p4",
+    "-rc", "vbr",
+    "-cq", "23",
+    "-pix_fmt", "yuv420p",
+]
+_NVENC_SUPPORT_CACHE: Dict[str, bool] = {}
+
+
+def _ffmpeg_supports_nvenc(ffmpeg_bin: str) -> bool:
+    """Check and cache whether the FFmpeg binary advertises h264_nvenc."""
+    if ffmpeg_bin in _NVENC_SUPPORT_CACHE:
+        return _NVENC_SUPPORT_CACHE[ffmpeg_bin]
+    supported = False
+    try:
+        proc = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-encoders"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+        )
+        supported = "h264_nvenc" in (proc.stdout or "")
+    except Exception:
+        supported = False
+    _NVENC_SUPPORT_CACHE[ffmpeg_bin] = supported
+    return supported
+
+
+def _build_h264_video_codec_args(ffmpeg_bin: str) -> List[str]:
+    """Select H.264 encoder args based on ANALYTICS_FFMPEG_ENCODER and NVENC availability."""
+    pref = str(os.environ.get("ANALYTICS_FFMPEG_ENCODER", "auto")).strip().lower()
+    if pref in ("auto", "nvenc", "") and _ffmpeg_supports_nvenc(ffmpeg_bin):
+        return list(_NVENC_H264_CODEC_ARGS)
+    return list(_CPU_H264_CODEC_ARGS)
+
+
+def _run_h264_transcode_once(
+    ffmpeg_bin: str,
+    raw_path: str,
+    final_path: str,
+    codec_args: Sequence[str],
+    audio_source_path: Optional[str] = None,
+) -> subprocess.CompletedProcess:
+    cmd = [ffmpeg_bin, "-y", "-i", raw_path]
+    if audio_source_path:
+        cmd.extend([
+            "-i", audio_source_path,
+            "-map", "0:v:0",
+            "-map", "1:a:0?",
+            *codec_args,
+            "-c:a", "aac",
+            "-b:a", "128k",
+            "-shortest",
+        ])
+    else:
+        cmd.extend([*codec_args, "-an"])
+    cmd.extend(["-movflags", "+faststart", final_path])
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
 def transcode_to_h264(
     ffmpeg_bin: str,
     raw_path: str,
@@ -512,45 +580,36 @@ def transcode_to_h264(
     audio_source_path: Optional[str] = None,
 ) -> bool:
     """Transcode raw mp4v composite into browser-ready H.264 MP4; preserve audio if requested & available."""
-    if audio_source_path and os.path.isfile(audio_source_path):
-        cmd_audio = [
-            ffmpeg_bin,
-            "-y",
-            "-i", raw_path,
-            "-i", audio_source_path,
-            "-map", "0:v:0",
-            "-map", "1:a:0?",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "24",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac",
-            "-b:a", "128k",
-            "-shortest",
-            "-movflags", "+faststart",
-            final_path,
-        ]
-        proc = subprocess.run(cmd_audio, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        if proc.returncode == 0 and os.path.exists(final_path) and os.path.getsize(final_path) > 0:
-            return video_has_audio(ffmpeg_bin, final_path)
+    preferred_args = _build_h264_video_codec_args(ffmpeg_bin)
+    codec_candidates: List[List[str]] = [preferred_args]
+    if preferred_args != _CPU_H264_CODEC_ARGS:
+        codec_candidates.append(list(_CPU_H264_CODEC_ARGS))
 
-    cmd_silent = [
-        ffmpeg_bin,
-        "-y",
-        "-i", raw_path,
-        "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-crf", "24",
-        "-pix_fmt", "yuv420p",
-        "-movflags", "+faststart",
-        "-an",
-        final_path,
-    ]
-    proc = subprocess.run(cmd_silent, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if proc.returncode != 0:
-        err_tail = proc.stderr.strip().splitlines()[-8:]
-        raise RuntimeError("ffmpeg H.264 transcode failed: " + " | ".join(err_tail))
-    return False
+    has_audio_src = bool(audio_source_path and os.path.isfile(audio_source_path))
+    last_proc: Optional[subprocess.CompletedProcess] = None
+
+    for idx, codec_args in enumerate(codec_candidates):
+        if has_audio_src:
+            proc_audio = _run_h264_transcode_once(
+                ffmpeg_bin, raw_path, final_path, codec_args, audio_source_path=audio_source_path
+            )
+            if proc_audio.returncode == 0 and os.path.exists(final_path) and os.path.getsize(final_path) > 0:
+                return video_has_audio(ffmpeg_bin, final_path)
+
+        proc_silent = _run_h264_transcode_once(ffmpeg_bin, raw_path, final_path, codec_args, audio_source_path=None)
+        last_proc = proc_silent
+        if proc_silent.returncode == 0 and os.path.exists(final_path) and os.path.getsize(final_path) > 0:
+            return False
+
+        if idx == 0 and len(codec_candidates) > 1:
+            print(
+                "[run_analysis] h264_nvenc encode failed on host; falling back to CPU libx264.",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    err_tail = last_proc.stderr.strip().splitlines()[-8:] if last_proc and last_proc.stderr else ["unknown error"]
+    raise RuntimeError("ffmpeg H.264 transcode failed: " + " | ".join(err_tail))
 
 
 def _build_hud_lines(
