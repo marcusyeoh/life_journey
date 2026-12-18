@@ -3708,4 +3708,9 @@ server.listen(PORT, () => {
   console.log(`👉 Access URL: http://localhost:${PORT}`);
   console.log(`🔒 Secure local API proxy listening at /api/extract`);
   console.log(`==================================================`);
+  try {
+    require('./market_intel/scheduler').startMarketScheduler({ appRoot: __dirname });
+  } catch (err) {
+    console.error('Market scheduler startup error:', err.message);
+  }
 });
