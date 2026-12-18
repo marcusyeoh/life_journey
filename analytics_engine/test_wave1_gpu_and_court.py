@@ -1,0 +1,211 @@
+"""Unit and integration tests for Wave 1 GPU auto-tiering, 1280px ball tracking, and court guardrails."""
+
+import json
+import os
+import sys
+import unittest
+
+import cv2
+import numpy as np
+
+ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
+MODELS_DIR = os.path.join(ENGINE_DIR, "models")
+if ENGINE_DIR not in sys.path:
+    sys.path.insert(0, ENGINE_DIR)
+
+import onnx_detectors  # noqa: E402
+from onnx_detectors import (  # noqa: E402
+    BallTrackerONNX,
+    CourtDetectorONNX,
+    create_ball_tracker,
+    prepare_blob,
+    select_ort_providers,
+)
+
+
+def _make_pose_output(src_pts: np.ndarray, blob_scale: float, blob_pad: tuple, conf: float = 0.92) -> np.ndarray:
+    """Build synthetic (1, 41, 8400) YOLO-pose output predicting 12 keypoints."""
+    out = np.zeros((1, 41, 8400), dtype=np.float32)
+    out[0, 4, 0] = conf
+    pad_x, pad_y = blob_pad
+    for idx in range(12):
+        out[0, 5 + idx * 3 + 0, 0] = float(src_pts[idx, 0] * blob_scale + pad_x)
+        out[0, 5 + idx * 3 + 1, 0] = float(src_pts[idx, 1] * blob_scale + pad_y)
+        out[0, 5 + idx * 3 + 2, 0] = 0.95
+    return out
+
+
+class _FakeInput:
+    def __init__(self, shape):
+        self.name = "images"
+        self.shape = shape
+
+
+class _FakePoseSession:
+    def __init__(self, scale: float, pad: tuple):
+        self.scale = scale
+        self.pad = pad
+        self.next_pts: np.ndarray = np.zeros((12, 2), dtype=np.float32)
+
+    def get_inputs(self):
+        return [_FakeInput([1, 3, 640, 640])]
+
+    def get_providers(self):
+        return ["CPUExecutionProvider"]
+
+    def run(self, _outputs, _feeds):
+        return [_make_pose_output(self.next_pts, self.scale, self.pad)]
+
+
+class Wave1GpuAndCourtTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._orig_ort_device = os.environ.get("ANALYTICS_ORT_DEVICE")
+
+    def tearDown(self) -> None:
+        if self._orig_ort_device is None:
+            os.environ.pop("ANALYTICS_ORT_DEVICE", None)
+        else:
+            os.environ["ANALYTICS_ORT_DEVICE"] = self._orig_ort_device
+
+    def test_model_meta_contains_1280(self) -> None:
+        meta_path = os.path.join(MODELS_DIR, "model_meta.json")
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        self.assertIn("ball_tracking_1280", meta)
+        entry = meta["ball_tracking_1280"]
+        self.assertEqual(entry["export_imgsz"], 1280)
+        self.assertEqual(entry["inputs"][0]["shape"], [1, 3, 1280, 1280])
+        self.assertEqual(entry["outputs"][0]["shape"], [1, 5, 33600])
+
+    def test_create_ball_tracker_cpu_fallback_uses_640(self) -> None:
+        os.environ["ANALYTICS_ORT_DEVICE"] = "cpu"
+        tracker = create_ball_tracker(MODELS_DIR, conf=0.15)
+        self.assertFalse(tracker.is_cuda)
+        self.assertEqual(tracker.input_size, (640, 640))
+
+    def test_create_ball_tracker_cuda_uses_1280_and_handles_640_preprocessed(self) -> None:
+        os.environ.pop("ANALYTICS_ORT_DEVICE", None)
+        if "CUDAExecutionProvider" not in select_ort_providers():
+            self.skipTest("CUDAExecutionProvider unavailable on this host")
+
+        tracker = create_ball_tracker(MODELS_DIR, conf=0.15)
+        self.assertTrue(tracker.is_cuda)
+        self.assertEqual(tracker.input_size, (1280, 1280))
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        preprocessed_640 = prepare_blob(frame, new_shape=(640, 640))
+        bbox, proj = tracker.process_and_project(frame, None, preprocessed=preprocessed_640)
+        self.assertIsNone(bbox)
+        self.assertIsNone(proj)
+
+    def test_ball_tracker_ignores_mismatched_preprocessed_blob(self) -> None:
+        observed_shapes = []
+
+        class _FakeBallSession:
+            def get_inputs(self):
+                return [_FakeInput([1, 3, 1280, 1280])]
+
+            def get_providers(self):
+                return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+            def run(self, _outputs, feeds):
+                blob = feeds["images"]
+                observed_shapes.append(tuple(blob.shape))
+                return [np.zeros((1, 5, 33600), dtype=np.float32)]
+
+        orig_create = onnx_detectors.create_ort_session
+        try:
+            onnx_detectors.create_ort_session = lambda _path: _FakeBallSession()
+            tracker = BallTrackerONNX("fake_1280.onnx", conf=0.15)
+            frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+            preprocessed_640 = prepare_blob(frame, new_shape=(640, 640))
+            tracker.process_and_project(frame, None, preprocessed=preprocessed_640)
+        finally:
+            onnx_detectors.create_ort_session = orig_create
+
+        self.assertEqual(observed_shapes, [(1, 3, 1280, 1280)])
+
+    def test_validate_homography_with_players(self) -> None:
+        # Realistic court in 1280x720 video
+        norm_corners = [[0.25, 0.25], [0.75, 0.25], [0.90, 0.90], [0.10, 0.90]]
+        _kps, real_H = CourtDetectorONNX.from_manual_corners(norm_corners, 1280, 720)
+
+        # 4 players standing inside the real court
+        player_boxes = [
+            [470.0, 220.0, 520.0, 310.0],
+            [720.0, 220.0, 770.0, 310.0],
+            [360.0, 480.0, 430.0, 620.0],
+            [820.0, 480.0, 890.0, 620.0],
+        ]
+        self.assertTrue(CourtDetectorONNX.validate_homography_with_players(real_H, player_boxes))
+
+        # Hallucinated diagonal walkway off to the far left edge of the image (0 players inside)
+        walkway_corners = [[0.01, 0.15], [0.12, 0.15], [0.14, 0.55], [0.02, 0.55]]
+        _wkps, fake_H = CourtDetectorONNX.from_manual_corners(walkway_corners, 1280, 720)
+        self.assertFalse(CourtDetectorONNX.validate_homography_with_players(fake_H, player_boxes))
+
+        # Fewer than min_players_inside should not reject an otherwise valid court
+        self.assertTrue(CourtDetectorONNX.validate_homography_with_players(fake_H, [player_boxes[0]]))
+
+    def test_static_tripod_lock_pan_reset_and_player_rejection(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        preprocessed = prepare_blob(frame, new_shape=(640, 640))
+        _blob, scale, pad, _orig = preprocessed
+        norm_corners = [[0.25, 0.25], [0.75, 0.25], [0.90, 0.90], [0.10, 0.90]]
+        real_kps, _ = CourtDetectorONNX.from_manual_corners(norm_corners, 1280, 720)
+        walkway_kps, _ = CourtDetectorONNX.from_manual_corners(
+            [[0.01, 0.15], [0.12, 0.15], [0.14, 0.55], [0.02, 0.55]], 1280, 720
+        )
+        player_boxes = [
+            [470.0, 220.0, 520.0, 310.0],
+            [720.0, 220.0, 770.0, 310.0],
+            [360.0, 480.0, 430.0, 620.0],
+            [820.0, 480.0, 890.0, 620.0],
+        ]
+
+        fake_sess = _FakePoseSession(scale, pad)
+        orig_create = onnx_detectors.create_ort_session
+        try:
+            onnx_detectors.create_ort_session = lambda _path: fake_sess
+            detector = CourtDetectorONNX("fake_court.onnx", conf=0.50, ema_alpha=0.35)
+        finally:
+            onnx_detectors.create_ort_session = orig_create
+
+        fake_sess.next_pts = real_kps.copy()
+        for step in range(1, 5):
+            kps, H = detector.get_keypoints_and_homography(
+                frame, preprocessed=preprocessed, player_boxes=player_boxes
+            )
+            self.assertIsNotNone(H)
+            self.assertIsNotNone(kps)
+            self.assertTrue(detector.last_detection_fresh)
+            if step <= 3:
+                self.assertAlmostEqual(detector._active_ema_alpha, 0.35, places=5)
+            else:
+                self.assertAlmostEqual(detector._active_ema_alpha, 0.12, places=5)
+        self.assertGreaterEqual(detector._stable_hits, 4)
+
+        # Hallucinated walkway with 0 players inside gets rejected via _fallback without advancing _stable_hits
+        prev_stable = detector._stable_hits
+        fake_sess.next_pts = walkway_kps.copy()
+        kps_fb, H_fb = detector.get_keypoints_and_homography(
+            frame, preprocessed=preprocessed, player_boxes=player_boxes
+        )
+        self.assertIsNotNone(H_fb)
+        self.assertFalse(detector.last_detection_fresh)
+        self.assertEqual(detector._stable_hits, prev_stable)
+
+        # Large camera pan (>= 45 px mean keypoint shift) resets _stable_hits to 0
+        fake_sess.next_pts = real_kps.copy() + np.array([120.0, 0.0], dtype=np.float32)
+        shifted_players = [[b[0] + 120.0, b[1], b[2] + 120.0, b[3]] for b in player_boxes]
+        kps_pan, H_pan = detector.get_keypoints_and_homography(
+            frame, preprocessed=preprocessed, player_boxes=shifted_players
+        )
+        self.assertIsNotNone(H_pan)
+        self.assertIsNotNone(kps_pan)
+        self.assertTrue(detector.last_detection_fresh)
+        self.assertEqual(detector._stable_hits, 0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -2678,6 +2678,36 @@ header.app-bar {
   font-size: 12px;
 }
 
+.calib-preset-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.calib-preset-select {
+  height: 30px;
+  max-width: 170px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--input-bg);
+  border: 1px solid var(--border-gloss);
+  cursor: pointer;
+}
+
+[data-theme="light"] .calib-preset-select {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #1e293b;
+}
+
+.calib-preset-delete {
+  padding: 6px 8px;
+}
+
 .calib-status-pill {
   display: inline-flex;
   align-items: center;

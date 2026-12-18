@@ -126,7 +126,20 @@ class BallTrackerONNX:
 
     def __init__(self, model_path: str, conf: float = 0.15, iou: float = 0.45):
         self.session = create_ort_session(model_path)
-        self.input_name = self.session.get_inputs()[0].name
+        inp = self.session.get_inputs()[0]
+        self.input_name = inp.name
+        shape = inp.shape
+        if (
+            len(shape) >= 4
+            and isinstance(shape[2], int)
+            and isinstance(shape[3], int)
+            and shape[2] > 0
+            and shape[3] > 0
+        ):
+            self.input_size: Tuple[int, int] = (int(shape[3]), int(shape[2]))
+        else:
+            self.input_size = (640, 640)
+        self.is_cuda: bool = "CUDAExecutionProvider" in self.session.get_providers()
         self.conf = float(conf)
         self.iou = float(iou)
 
@@ -181,7 +194,7 @@ class BallTrackerONNX:
         self, frame: np.ndarray, H: Optional[np.ndarray] = None
     ) -> Optional[List[float]]:
         """Detect highest-confidence ball bbox [x1, y1, x2, y2] in BGR frame."""
-        blob, scale, pad, orig_size = prepare_blob(frame)
+        blob, scale, pad, orig_size = prepare_blob(frame, new_shape=self.input_size)
         return self.detect_preprocessed(blob, scale, pad, orig_size, H=H)
 
     def detect_dict(self, frame: np.ndarray) -> Dict[int, List[float]]:
@@ -212,13 +225,27 @@ class BallTrackerONNX:
         preprocessed: Optional[Tuple[np.ndarray, float, Tuple[float, float], Tuple[int, int]]] = None,
     ) -> Tuple[Optional[List[float]], Optional[Tuple[float, float]]]:
         """Detect ball and project center into bird's-eye space."""
-        if preprocessed is not None:
+        expected_hw = (self.input_size[1], self.input_size[0])
+        if preprocessed is not None and preprocessed[0].shape[2:] == expected_hw:
             blob, scale, pad, orig_size = preprocessed
             bbox = self.detect_preprocessed(blob, scale, pad, orig_size, H=H)
         else:
             bbox = self.detect_frame(frame, H=H)
         proj = self.project_ball(bbox, H)
         return bbox, proj
+
+
+def create_ball_tracker(
+    models_dir: str, conf: float = 0.15, iou: float = 0.45
+) -> BallTrackerONNX:
+    """Select 1280px ball model on active CUDA GPUs, otherwise 640px CPU model."""
+    model_640 = os.path.join(models_dir, "ball_tracking.onnx")
+    model_1280 = os.path.join(models_dir, "ball_tracking_1280.onnx")
+    if os.path.isfile(model_1280) and "CUDAExecutionProvider" in select_ort_providers():
+        tracker = BallTrackerONNX(model_1280, conf=conf, iou=iou)
+        if tracker.is_cuda:
+            return tracker
+    return BallTrackerONNX(model_640, conf=conf, iou=iou)
 
 
 class PlayerTrackerONNX:
@@ -325,6 +352,8 @@ class CourtDetectorONNX:
         self._last_src_pts: Optional[np.ndarray] = None
         self._last_H: Optional[np.ndarray] = None
         self._stale_count: int = 0
+        self._stable_hits: int = 0
+        self._active_ema_alpha: float = float(ema_alpha)
         self.last_detection_fresh: bool = False
 
     @staticmethod
@@ -396,6 +425,30 @@ class CourtDetectorONNX:
             return False
         return True
 
+    @staticmethod
+    def validate_homography_with_players(
+        H: Optional[np.ndarray],
+        player_boxes: Optional[Sequence[Sequence[float]]],
+        min_players_inside: int = 2,
+    ) -> bool:
+        """Reject hallucinated courts (e.g. diagonal walkways) where players don't stand in-bounds."""
+        if H is None:
+            return False
+        if not player_boxes or len(player_boxes) < int(min_players_inside):
+            return True
+        pts = np.array(
+            [[[(float(b[0]) + float(b[2])) * 0.5, float(b[3])]] for b in player_boxes],
+            dtype=np.float32,
+        )
+        proj = cv2.perspectiveTransform(pts, H).reshape(-1, 2)
+        inside_count = 0
+        for p in proj:
+            if not np.all(np.isfinite(p)):
+                continue
+            if -90.0 <= float(p[0]) <= 490.0 and -140.0 <= float(p[1]) <= 1020.0:
+                inside_count += 1
+        return inside_count >= int(min_players_inside)
+
     def _fallback(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
         self.last_detection_fresh = False
         self._stale_count += 1
@@ -407,6 +460,7 @@ class CourtDetectorONNX:
         self,
         frame: np.ndarray,
         preprocessed: Optional[Tuple[np.ndarray, float, Tuple[float, float], Tuple[int, int]]] = None,
+        player_boxes: Optional[Sequence[Sequence[float]]] = None,
     ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
         """Detect 12 court keypoints and compute smoothed RANSAC homography H."""
         if preprocessed is not None:
@@ -431,17 +485,21 @@ class CourtDetectorONNX:
         if int(np.sum(valid_mask)) < 6 or not self._is_valid_court_geometry(src_pts):
             return self._fallback()
 
-        # EMA smooth keypoints unless there is a large camera cut
+        # EMA smooth keypoints with static tripod lock and pan reset
+        disp: Optional[float] = None
         if self._last_src_pts is not None:
             disp = float(np.mean(np.linalg.norm(src_pts - self._last_src_pts, axis=1)))
             if disp < 45.0:
+                alpha = 0.12 if self._stable_hits >= 3 else self.ema_alpha
                 smoothed = (
-                    self.ema_alpha * src_pts
-                    + (1.0 - self.ema_alpha) * self._last_src_pts
+                    alpha * src_pts
+                    + (1.0 - alpha) * self._last_src_pts
                 ).astype(np.float32)
             else:
+                alpha = self.ema_alpha
                 smoothed = src_pts
         else:
+            alpha = self.ema_alpha
             smoothed = src_pts
 
         H, mask = cv2.findHomography(
@@ -460,6 +518,17 @@ class CourtDetectorONNX:
         reproj_err = np.linalg.norm(proj_canon - self.dst_pts[valid_mask], axis=1)
         if not np.all(np.isfinite(reproj_err)) or float(np.median(reproj_err)) > 45.0:
             return self._fallback()
+
+        if player_boxes is not None and not self.validate_homography_with_players(H, player_boxes):
+            return self._fallback()
+
+        self._active_ema_alpha = alpha
+        if disp is not None and disp >= 45.0:
+            self._stable_hits = 0
+        elif disp is not None:
+            self._stable_hits += 1
+        else:
+            self._stable_hits = 1
 
         self._last_src_pts = smoothed
         self._last_H = H

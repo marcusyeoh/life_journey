@@ -44,6 +44,7 @@ from onnx_detectors import (  # noqa: E402
     BallTrackerONNX,
     CourtDetectorONNX,
     PlayerTrackerONNX,
+    create_ball_tracker,
     prepare_blob,
 )
 from trajectory_analytics import (  # noqa: E402
@@ -690,13 +691,33 @@ def run_pipeline(args: argparse.Namespace) -> int:
         emit({"type": "error", "message": "Video exceeds 5 minute maximum duration."})
         return 1
 
+    ball_tracker = create_ball_tracker(MODELS_DIR, conf=0.15)
     target_fps_cfg = preset_cfg["target_fps"]
+    player_interval = max(1, int(preset_cfg["player_interval"]))
+    if ball_tracker.is_cuda and args.preset == "balanced":
+        try:
+            gpu_fps = float(os.environ.get("ANALYTICS_GPU_BALANCED_FPS", "24.0"))
+            if gpu_fps > 0.0:
+                target_fps_cfg = gpu_fps
+        except ValueError:
+            target_fps_cfg = 24.0
+        player_interval = 1
+
     if target_fps_cfg is None or src_fps <= float(target_fps_cfg):
         processed_fps = src_fps
         frame_step = 1.0
     else:
         processed_fps = float(target_fps_cfg)
         frame_step = src_fps / processed_fps
+
+    print(
+        f"[run_analysis] Hardware tier: {'CUDA' if ball_tracker.is_cuda else 'CPU'} | "
+        f"preset={args.preset} | target_fps={round(processed_fps, 2)} | "
+        f"player_interval={player_interval} | "
+        f"ball_input={ball_tracker.input_size[0]}x{ball_tracker.input_size[1]}",
+        file=sys.stderr,
+        flush=True,
+    )
 
     est_total_frames = (
         max(1, int(round(duration_sec * processed_fps)))
@@ -747,12 +768,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
     player_tracker = PlayerTrackerONNX(
         os.path.join(MODELS_DIR, "player_tracking.onnx"), conf=0.50
     )
-    ball_tracker = BallTrackerONNX(
-        os.path.join(MODELS_DIR, "ball_tracking.onnx"), conf=0.15
-    )
 
     court_interval = max(1, int(round(float(preset_cfg["court_interval_sec"]) * processed_fps)))
-    player_interval = max(1, int(preset_cfg["player_interval"]))
 
     records: List[FrameRecord] = []
     cached_kps: Optional[np.ndarray] = None
@@ -799,12 +816,18 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     ref_frame_saved = True
 
             preprocessed = prepare_blob(frame, new_shape=(640, 640))
+            if processed_frames == 0 or (processed_frames % player_interval == 0):
+                players = player_tracker.detect_preprocessed(*preprocessed)
+                cached_players = players
+            else:
+                players = cached_players
+
             if manual_H is not None:
                 kps, H = manual_kps, manual_H
             else:
                 if cached_H is None or (processed_frames % court_interval == 0):
                     det_kps, det_H = court_detector.get_keypoints_and_homography(  # type: ignore[union-attr]
-                        frame, preprocessed=preprocessed
+                        frame, preprocessed=preprocessed, player_boxes=players
                     )
                     if det_H is not None:
                         try:
@@ -816,14 +839,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                         cached_H = det_H
                 kps, H = cached_kps, cached_H
 
-            if processed_frames == 0 or (processed_frames % player_interval == 0):
-                players, proj_players_canon = player_tracker.detect_and_project(
-                    frame, H, preprocessed=preprocessed
-                )
-                cached_players = players
-            else:
-                players = cached_players
-                proj_players_canon = player_tracker.project_player_positions(players, H)
+            proj_players_canon = player_tracker.project_player_positions(players, H)
 
             ball_bbox, ball_proj_canon = ball_tracker.process_and_project(
                 frame, H, preprocessed=preprocessed

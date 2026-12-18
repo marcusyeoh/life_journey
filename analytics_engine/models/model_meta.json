@@ -1,4 +1,38 @@
 {
+  "ball_tracking_1280": {
+    "task": "detect",
+    "names": {
+      "0": "pickleball"
+    },
+    "trained_imgsz": 1280,
+    "export_imgsz": 1280,
+    "opset": 12,
+    "batch": 1,
+    "kpt_shape": null,
+    "inputs": [
+      {
+        "name": "images",
+        "shape": [
+          1,
+          3,
+          1280,
+          1280
+        ],
+        "type": "tensor(float)"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "output0",
+        "shape": [
+          1,
+          5,
+          33600
+        ],
+        "type": "tensor(float)"
+      }
+    ]
+  },
   "ball_tracking": {
     "task": "detect",
     "names": {
