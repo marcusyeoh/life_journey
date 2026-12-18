@@ -62,6 +62,7 @@ const IDLE_POLL_MS = 5 * 1000;
 
 const ASSET_CONTENT_TYPES = {
   'Main_overlay.mp4': 'video/mp4',
+  'Highlights.mp4': 'video/mp4',
   'input.mp4': 'video/mp4',
   'summary.json': 'application/json; charset=utf-8',
   'telemetry.json': 'application/json; charset=utf-8',
@@ -381,6 +382,7 @@ function runPythonAnalysis({ pyBin, job, inputPath, jobDir, onProgress }) {
         OPENBLAS_NUM_THREADS: ANALYTICS_THREADS,
         MKL_NUM_THREADS: ANALYTICS_THREADS,
         NUMEXPR_NUM_THREADS: ANALYTICS_THREADS,
+        FFMPEG_THREADS,
         ORT_DISABLE_CPU_MEM_ARENA: '0',
         PYTHONUNBUFFERED: '1',
       },

@@ -86,6 +86,7 @@ class PickleballAnalytics:
             "bounce_detection": True,
             "player_tracking": True,
             "keep_audio": True,
+            "highlight_reel": True,
         }
         if filters:
             for k in default_filters:
@@ -712,6 +713,7 @@ class PickleballAnalytics:
         court_calibration: str = "auto",
         recalibrated_at: Optional[str] = None,
         recalibration_time_sec: Optional[float] = None,
+        highlights: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Assemble the exact JSON summary schema required by backend and frontend."""
         fps = max(float(processed_fps or self._fps or 15.0), 1e-6)
@@ -799,6 +801,20 @@ class PickleballAnalytics:
             "players": {},
         }
 
+        assets: Dict[str, str] = {
+            "video": "Main_overlay.mp4",
+            "player_heatmap": "player_heatmap.png",
+            "ball_heatmap": "ball_heatmap.png",
+            "kitchen_zones": "kitchen_zones.png",
+            "bounce_map": "bounce_map.png",
+            "player_scatter": "player_scatter.png",
+            "thumbnail": "thumbnail.jpg",
+            "reference_frame": "reference_frame.jpg",
+            "telemetry": "telemetry.json",
+        }
+        if highlights and highlights.get("generated"):
+            assets["highlights"] = str(highlights.get("filename") or "Highlights.mp4")
+
         return {
             "duration_sec": round(float(duration_sec), 2),
             "src_fps": round(float(src_fps), 2),
@@ -849,17 +865,8 @@ class PickleballAnalytics:
                 if recalibration_time_sec is not None
                 else None
             ),
-            "assets": {
-                "video": "Main_overlay.mp4",
-                "player_heatmap": "player_heatmap.png",
-                "ball_heatmap": "ball_heatmap.png",
-                "kitchen_zones": "kitchen_zones.png",
-                "bounce_map": "bounce_map.png",
-                "player_scatter": "player_scatter.png",
-                "thumbnail": "thumbnail.jpg",
-                "reference_frame": "reference_frame.jpg",
-                "telemetry": "telemetry.json",
-            },
+            "highlights": highlights,
+            "assets": assets,
         }
 
     # ---------- Internal helpers ----------

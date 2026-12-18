@@ -42,6 +42,8 @@
     optimizingJobId: null,
     selectedResultJobId: null,
     selectedResultJob: null,
+    activeVideoJob: null,
+    activeVideoTab: 'composite',
     repinCorners: DEFAULT_COURT_CORNERS.map((pt) => [...pt]),
     repinImageEl: null,
     repinImageLoaded: false,
@@ -123,9 +125,14 @@
     metaAudioPill: document.getElementById('meta-audio-pill'),
     downloadVideoLink: document.getElementById('download-video-link'),
     downloadVideoLabel: document.getElementById('download-video-label'),
+    downloadHighlightsLink: document.getElementById('download-highlights-link'),
     downloadTelemetryLink: document.getElementById('download-telemetry-link'),
     repinCourtBtn: document.getElementById('repin-court-btn'),
     analyzeAnotherBtn: document.getElementById('analyze-another-btn'),
+    videoViewBar: document.getElementById('video-view-bar'),
+    videoTabComposite: document.getElementById('video-tab-composite'),
+    videoTabHighlights: document.getElementById('video-tab-highlights'),
+    highlightsSavingsPill: document.getElementById('highlights-savings-pill'),
     resultVideo: document.getElementById('result-video'),
 
     timelineMomentsCard: document.getElementById('timeline-moments-card'),
@@ -2024,7 +2031,21 @@
 
         btn.appendChild(icon);
         btn.appendChild(txt);
-        btn.addEventListener('click', () => seekVideoTo(startSec, btn));
+        btn.addEventListener('click', () => {
+          const activeJob = state.activeVideoJob || state.selectedResultJob;
+          const rallyKey = ev.index != null ? String(ev.index) : String(rallyNum);
+          const reelEntry = state.activeVideoTab === 'highlights'
+            && activeJob
+            && activeJob.summary
+            && activeJob.summary.highlights
+            && activeJob.summary.highlights.rally_reel_map
+            ? activeJob.summary.highlights.rally_reel_map[rallyKey]
+            : null;
+          const targetSec = reelEntry && Number.isFinite(Number(reelEntry.reel_start_sec))
+            ? Number(reelEntry.reel_start_sec)
+            : startSec;
+          seekVideoTo(targetSec, btn);
+        });
         frag.appendChild(btn);
       });
       el.rallyChipsRow.appendChild(frag);
@@ -2212,10 +2233,52 @@
     }
   }
 
+  function switchVideoViewTab(tab, job) {
+    const targetJob = job || state.activeVideoJob || state.selectedResultJob;
+    const urls = (targetJob && targetJob.urls) || {};
+    const hasHighlights = Boolean(urls.highlights) && (targetJob?.summary?.highlights?.generated !== false);
+    const resolvedTab = (tab === 'highlights' && hasHighlights) ? 'highlights' : 'composite';
+    state.activeVideoTab = resolvedTab;
+
+    if (el.videoTabComposite) {
+      const isComp = resolvedTab === 'composite';
+      el.videoTabComposite.classList.toggle('active', isComp);
+      el.videoTabComposite.setAttribute('aria-selected', isComp ? 'true' : 'false');
+    }
+    if (el.videoTabHighlights) {
+      const isHi = resolvedTab === 'highlights';
+      el.videoTabHighlights.classList.toggle('active', isHi);
+      el.videoTabHighlights.setAttribute('aria-selected', isHi ? 'true' : 'false');
+    }
+
+    if (!el.resultVideo) return;
+    const targetUrl = resolvedTab === 'highlights' ? urls.highlights : urls.video;
+    const prevMuted = Boolean(el.resultVideo.muted);
+    const prevVolume = Number.isFinite(el.resultVideo.volume) ? el.resultVideo.volume : 1;
+
+    try {
+      el.resultVideo.pause();
+    } catch (_) {}
+
+    if (targetUrl) {
+      if (el.resultVideo.getAttribute('src') !== targetUrl) {
+        el.resultVideo.src = targetUrl;
+        el.resultVideo.load();
+      }
+    } else if (el.resultVideo.hasAttribute('src')) {
+      el.resultVideo.removeAttribute('src');
+      el.resultVideo.load();
+    }
+
+    el.resultVideo.muted = prevMuted;
+    el.resultVideo.volume = prevVolume;
+  }
+
   function renderResults(job) {
     if (!job) return;
     state.selectedResultJobId = job.id;
     state.selectedResultJob = job;
+    state.activeVideoJob = job;
     const s = job.summary || {};
     const rallies = s.rallies || {};
     const kitchen = s.kitchen || {};
@@ -2270,15 +2333,31 @@
       el.repinCourtBtn.classList.toggle('view-hidden', !job.canRecalibrate);
     }
 
-    if (urls.video) {
-      if (el.resultVideo.getAttribute('src') !== urls.video) {
-        el.resultVideo.src = urls.video;
-        el.resultVideo.load();
-      }
-    } else {
-      el.resultVideo.removeAttribute('src');
-      el.resultVideo.load();
+    const hasHighlights = Boolean(urls.highlights) && (s.highlights?.generated !== false);
+    if (el.downloadHighlightsLink) {
+      el.downloadHighlightsLink.classList.toggle('view-hidden', !hasHighlights);
+      el.downloadHighlightsLink.href = hasHighlights ? (urls.downloadHighlights || urls.highlights) : '#';
     }
+    if (el.videoViewBar) {
+      el.videoViewBar.classList.toggle('view-hidden', !hasHighlights);
+    }
+    if (el.highlightsSavingsPill) {
+      const h = s.highlights;
+      if (hasHighlights && h && Number.isFinite(Number(h.highlight_duration_sec))) {
+        const clipCount = Number(h.clip_count) || 0;
+        const rallyLabel = clipCount === 1 ? 'rally' : 'rallies';
+        const durLabel = formatDuration(h.highlight_duration_sec);
+        if (Number(h.time_saved_pct) >= 5) {
+          el.highlightsSavingsPill.textContent = `${durLabel} reel · ${Math.round(h.time_saved_pct)}% dead time cut · ${clipCount} ${rallyLabel}`;
+        } else {
+          el.highlightsSavingsPill.textContent = `${durLabel} reel · ${clipCount} ${rallyLabel}`;
+        }
+      } else {
+        el.highlightsSavingsPill.textContent = hasHighlights ? 'Highlight reel ready' : '';
+      }
+    }
+
+    switchVideoViewTab('composite', job);
 
     // Interactive Timeline (Rallies + Bounces)
     renderTimelineMoments(rallies, s.bounces);
@@ -2706,6 +2785,13 @@
 
     el.cancelJobBtn.addEventListener('click', cancelActiveJob);
     el.refreshJobsBtn.addEventListener('click', () => fetchRecentJobs(false));
+
+    if (el.videoTabComposite) {
+      el.videoTabComposite.addEventListener('click', () => switchVideoViewTab('composite'));
+    }
+    if (el.videoTabHighlights) {
+      el.videoTabHighlights.addEventListener('click', () => switchVideoViewTab('highlights'));
+    }
 
     el.analyzeAnotherBtn.addEventListener('click', () => {
       clearSelectedFile();

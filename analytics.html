@@ -25,7 +25,7 @@
 
   <!-- Design System & Studio CSS -->
   <link rel="stylesheet" href="index.css?v=2.57">
-  <link rel="stylesheet" href="analytics.css?v=3.0">
+  <link rel="stylesheet" href="analytics.css?v=3.1">
 
   <script>
     // Initialize theme based on preference, defaulting to light mode (daylight)
@@ -290,7 +290,21 @@
                 </span>
               </label>
 
-              <label class="filter-toggle-row filter-toggle-row-wide" for="filter-keep-audio">
+              <label class="filter-toggle-row" for="filter-highlight-reel">
+                <div class="filter-info">
+                  <span class="material-symbols-outlined">content_cut</span>
+                  <div>
+                    <div class="filter-title">Auto-Clip Highlight Reel</div>
+                    <div class="filter-sub">Cut dead time into a shareable rally-only MP4</div>
+                  </div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="filter-highlight-reel" data-filter="highlight_reel" checked>
+                  <span class="slider"></span>
+                </span>
+              </label>
+
+              <label class="filter-toggle-row" for="filter-keep-audio">
                 <div class="filter-info">
                   <span class="material-symbols-outlined">volume_up</span>
                   <div>
@@ -446,6 +460,10 @@
               <span class="material-symbols-outlined">download</span>
               <span id="download-video-label">Download Composite MP4</span>
             </a>
+            <a id="download-highlights-link" class="action-pill-btn highlight-pill neon-glow-active view-hidden" href="#" download>
+              <span class="material-symbols-outlined">content_cut</span>
+              <span>Download Highlight Reel</span>
+            </a>
             <a id="download-telemetry-link" class="action-pill-btn secondary-pill neon-glow-active" href="#" download="telemetry.json">
               <span class="material-symbols-outlined">data_object</span>
               <span>Download Telemetry JSON</span>
@@ -459,6 +477,14 @@
               <span>Analyze Another Video</span>
             </button>
           </div>
+        </div>
+
+        <div id="video-view-bar" class="video-view-bar view-hidden">
+          <div class="video-view-tabs" role="tablist" aria-label="Video player view">
+            <button type="button" id="video-tab-composite" class="video-view-tab active" role="tab" aria-selected="true" data-video-tab="composite">Composite Analytics</button>
+            <button type="button" id="video-tab-highlights" class="video-view-tab" role="tab" aria-selected="false" data-video-tab="highlights">Highlight Reel</button>
+          </div>
+          <span id="highlights-savings-pill" class="highlights-savings-pill"></span>
         </div>
 
         <div class="video-player-frame">
@@ -900,7 +926,7 @@
 
   <script src="analytics-compress.js?v=1.1"></script>
   <script src="analytics-court-detect.js?v=1.0"></script>
-  <script src="analytics.js?v=3.0"></script>
+  <script src="analytics.js?v=3.1"></script>
 </body>
 
 </html>

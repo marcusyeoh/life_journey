@@ -32,6 +32,10 @@ from analytics_core import (  # noqa: E402
     canonical_to_canvas_pts,
     draw_court_blueprint,
 )
+from highlight_reel import (  # noqa: E402
+    build_highlight_segments,
+    render_highlight_reel,
+)
 from onnx_detectors import (  # noqa: E402
     BallTrackerONNX,
     CourtDetectorONNX,
@@ -79,6 +83,7 @@ DEFAULT_FILTERS: Dict[str, bool] = {
     "bounce_detection": True,
     "player_tracking": True,
     "keep_audio": True,
+    "highlight_reel": True,
 }
 
 MAX_DURATION_SEC = 305.0
@@ -1025,6 +1030,41 @@ def run_pipeline(args: argparse.Namespace) -> int:
         if os.path.exists(raw_video_path):
             os.remove(raw_video_path)
 
+    # ---------- Highlight Reel (96% -> 99%) ----------
+    highlights_meta: Dict[str, Any]
+    if filters.get("highlight_reel", True):
+        emit({"type": "progress", "stage": "transcoding", "percent": 96.0, "eta_sec": 4.0})
+        try:
+            ffmpeg_threads = max(1, int(os.environ.get("FFMPEG_THREADS", "4")))
+        except ValueError:
+            ffmpeg_threads = 4
+        hl_segments, rally_reel_map = build_highlight_segments(rally_events, actual_duration_sec)
+        highlights_meta = render_highlight_reel(
+            ffmpeg_bin,
+            input_path,
+            os.path.join(output_dir, "Highlights.mp4"),
+            hl_segments,
+            actual_duration_sec,
+            keep_audio=bool(filters.get("keep_audio", True)),
+            threads=ffmpeg_threads,
+            rally_reel_map=rally_reel_map,
+        )
+    else:
+        highlights_meta = {
+            "enabled": False,
+            "generated": False,
+            "filename": "Highlights.mp4",
+            "reason": "disabled",
+            "clip_count": 0,
+            "original_duration_sec": round(float(actual_duration_sec), 2),
+            "highlight_duration_sec": 0.0,
+            "dead_time_removed_sec": 0.0,
+            "time_saved_pct": 0.0,
+            "audio_preserved": False,
+            "segments": [],
+            "rally_reel_map": {},
+        }
+
     # ---------- Standalone 600x900 PNGs, Thumbnail, Telemetry & Summary ----------
     cv2.imwrite(
         os.path.join(output_dir, "player_heatmap.png"),
@@ -1065,6 +1105,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         rally_events=rally_events,
         audio_preserved=audio_preserved,
         court_calibration=("manual" if manual_corners is not None else "auto"),
+        highlights=highlights_meta,
     )
 
     telemetry_payload = build_telemetry_payload(

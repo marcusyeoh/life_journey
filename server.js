@@ -125,6 +125,7 @@ const ANALYTICS_FILTER_KEYS = [
   'court_zone',
   'bounce_detection',
   'player_tracking',
+  'highlight_reel',
   'keep_audio'
 ];
 const ANALYTICS_ALLOWED_ASSETS = {
@@ -153,6 +154,7 @@ const REMOTE_LEASE_TIMEOUT_MS = 90 * 1000;
 const REMOTE_MAX_ATTEMPTS = 3;
 const REMOTE_PUT_ASSET_NAMES = [
   'Main_overlay.mp4',
+  'Highlights.mp4',
   'input.mp4',
   'summary.json',
   'telemetry.json',
@@ -504,6 +506,17 @@ async function syncJobArtifactsToR2(job, { purgeLocal = true } = {}) {
       });
     }
 
+    // 1b. Optional highlight reel video (never replaces job.r2VideoFile)
+    const highlightsName = 'Highlights.mp4';
+    if (entries.includes(highlightsName)) {
+      uploadQueue.push({
+        name: highlightsName,
+        filePath: path.join(jobDir, highlightsName),
+        contentType: 'video/mp4',
+        isVideo: false,
+      });
+    }
+
     // 2. Dashboard assets & metadata/cache files
     for (const assetName of Object.keys(ANALYTICS_ALLOWED_ASSETS)) {
       if (entries.includes(assetName)) {
@@ -766,6 +779,9 @@ function serializeAnalyticsJob(job, { includeDuprReport = false, preloadedDuprRe
     r2Files.includes('detections_cache.json') &&
     r2Files.includes('reference_frame.jpg');
   const canRecalibrate = job.status === 'completed' && (hasLocalRecal || hasR2Recal);
+  const hasHighlights =
+    fs.existsSync(path.join(jobDir, 'Highlights.mp4')) ||
+    r2Files.includes('Highlights.mp4');
   const duprStatus = job.duprStatus || 'idle';
   const canDuprRate = Boolean(findDuprVideoSource(jobDir, job.ext) || (r2.isEnabled() && job.r2VideoFile));
   const duprReport = includeDuprReport && duprStatus === 'completed'
@@ -805,6 +821,8 @@ function serializeAnalyticsJob(job, { includeDuprReport = false, preloadedDuprRe
     urls: {
       video: `/api/analytics/jobs/${job.id}/video`,
       downloadVideo: `/api/analytics/jobs/${job.id}/video?download=1`,
+      highlights: hasHighlights ? `/api/analytics/jobs/${job.id}/highlights` : null,
+      downloadHighlights: hasHighlights ? `/api/analytics/jobs/${job.id}/highlights?download=1` : null,
       playerHeatmap: `/api/analytics/jobs/${job.id}/asset/player_heatmap.png`,
       ballHeatmap: `/api/analytics/jobs/${job.id}/asset/ball_heatmap.png`,
       kitchenZones: `/api/analytics/jobs/${job.id}/asset/kitchen_zones.png`,
@@ -1400,62 +1418,15 @@ async function handleDeleteAnalyticsJob(req, res, jobId) {
   sendJson(res, 200, { ok: true });
 }
 
-async function handleStreamAnalyticsVideo(req, res, jobId, parsedUrl) {
-  await ensureAnalyticsHydrated();
-  const job = analyticsJobs.get(jobId);
-  if (!job) {
-    return sendJson(res, 404, { error: 'Analytics job not found.' });
-  }
+function buildSafeDownloadBase(filename) {
+  const baseName = path.basename(filename || 'pickleball', path.extname(filename || ''));
+  return baseName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'pickleball';
+}
 
-  const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
-  const compositePath = path.join(jobDir, 'Main_overlay.mp4');
-  const videoPath = fs.existsSync(compositePath) ? compositePath : findJobInputPath(jobDir, job.ext);
-  if (!videoPath) {
-    if (r2.isEnabled() && job.r2VideoFile) {
-      const r2Key = r2.objectKey(jobId, job.r2VideoFile);
-      const isCompositeR2 = job.r2VideoFile === 'Main_overlay.mp4';
-      const r2Ext = path.extname(job.r2VideoFile).toLowerCase();
-      const r2ContentType = MIME_TYPES[r2Ext] || 'video/mp4';
-
-      if (parsedUrl.searchParams.get('download') === '1') {
-        const baseName = path.basename(job.filename || 'pickleball', path.extname(job.filename || ''));
-        const safeDownloadName = baseName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'pickleball';
-        const suffix = isCompositeR2 ? '-analytics.mp4' : (r2Ext || '.mp4');
-        const signedUrl = r2.presignGetUrl(r2Key, {
-          expiresSec: 900,
-          downloadFilename: `${safeDownloadName}${suffix}`,
-          contentType: r2ContentType,
-        });
-        res.writeHead(302, {
-          Location: signedUrl,
-          'Cache-Control': 'no-store',
-        });
-        res.end();
-        return;
-      }
-
-      try {
-        const ok = await r2.proxyObject(r2Key, req, res, { contentType: r2ContentType });
-        if (!ok && !res.headersSent) {
-          return sendJson(res, 404, { error: 'Video file not found in cloud storage.' });
-        }
-        return;
-      } catch (err) {
-        if (!res.headersSent) {
-          return sendJson(res, 502, { error: `Failed streaming video from cloud storage: ${err.message}` });
-        }
-        return;
-      }
-    }
-    return sendJson(res, 404, { error: 'Video file not found.' });
-  }
-  const isComposite = videoPath === compositePath;
-  const videoExt = path.extname(videoPath).toLowerCase();
-  const contentType = MIME_TYPES[videoExt] || 'video/mp4';
-
-  fs.stat(videoPath, (err, stats) => {
+function streamLocalVideoFile(req, res, filePath, { contentType, downloadFilename = null, notFoundMessage = 'Video file not found.' }) {
+  fs.stat(filePath, (err, stats) => {
     if (err || !stats.isFile()) {
-      return sendJson(res, 404, { error: 'Analyzed video not found.' });
+      return sendJson(res, 404, { error: notFoundMessage });
     }
 
     const fileSize = stats.size;
@@ -1465,11 +1436,8 @@ async function handleStreamAnalyticsVideo(req, res, jobId, parsedUrl) {
       'Cache-Control': 'no-store'
     };
 
-    if (parsedUrl.searchParams.get('download') === '1') {
-      const baseName = path.basename(job.filename || 'pickleball', path.extname(job.filename || ''));
-      const safeDownloadName = baseName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'pickleball';
-      const suffix = isComposite ? '-analytics.mp4' : (videoExt || '.mp4');
-      headers['Content-Disposition'] = `attachment; filename="${safeDownloadName}${suffix}"`;
+    if (downloadFilename) {
+      headers['Content-Disposition'] = `attachment; filename="${downloadFilename}"`;
     }
 
     const rangeHeader = req.headers.range;
@@ -1515,7 +1483,7 @@ async function handleStreamAnalyticsVideo(req, res, jobId, parsedUrl) {
         return;
       }
 
-      const stream = fs.createReadStream(videoPath, { start, end });
+      const stream = fs.createReadStream(filePath, { start, end });
       stream.on('error', () => {
         if (!res.headersSent) res.writeHead(500);
         res.end();
@@ -1533,7 +1501,7 @@ async function handleStreamAnalyticsVideo(req, res, jobId, parsedUrl) {
       res.end();
       return;
     }
-    const stream = fs.createReadStream(videoPath);
+    const stream = fs.createReadStream(filePath);
     stream.on('error', () => {
       if (!res.headersSent) res.writeHead(500);
       res.end();
@@ -1541,6 +1509,125 @@ async function handleStreamAnalyticsVideo(req, res, jobId, parsedUrl) {
     res.on('close', () => stream.destroy());
     stream.pipe(res);
   });
+}
+
+async function handleStreamAnalyticsVideo(req, res, jobId, parsedUrl) {
+  await ensureAnalyticsHydrated();
+  const job = analyticsJobs.get(jobId);
+  if (!job) {
+    return sendJson(res, 404, { error: 'Analytics job not found.' });
+  }
+
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
+  const compositePath = path.join(jobDir, 'Main_overlay.mp4');
+  const videoPath = fs.existsSync(compositePath) ? compositePath : findJobInputPath(jobDir, job.ext);
+  if (!videoPath) {
+    if (r2.isEnabled() && job.r2VideoFile) {
+      const r2Key = r2.objectKey(jobId, job.r2VideoFile);
+      const isCompositeR2 = job.r2VideoFile === 'Main_overlay.mp4';
+      const r2Ext = path.extname(job.r2VideoFile).toLowerCase();
+      const r2ContentType = MIME_TYPES[r2Ext] || 'video/mp4';
+
+      if (parsedUrl.searchParams.get('download') === '1') {
+        const safeDownloadName = buildSafeDownloadBase(job.filename);
+        const suffix = isCompositeR2 ? '-analytics.mp4' : (r2Ext || '.mp4');
+        const signedUrl = r2.presignGetUrl(r2Key, {
+          expiresSec: 900,
+          downloadFilename: `${safeDownloadName}${suffix}`,
+          contentType: r2ContentType,
+        });
+        res.writeHead(302, {
+          Location: signedUrl,
+          'Cache-Control': 'no-store',
+        });
+        res.end();
+        return;
+      }
+
+      try {
+        const ok = await r2.proxyObject(r2Key, req, res, { contentType: r2ContentType });
+        if (!ok && !res.headersSent) {
+          return sendJson(res, 404, { error: 'Video file not found in cloud storage.' });
+        }
+        return;
+      } catch (err) {
+        if (!res.headersSent) {
+          return sendJson(res, 502, { error: `Failed streaming video from cloud storage: ${err.message}` });
+        }
+        return;
+      }
+    }
+    return sendJson(res, 404, { error: 'Video file not found.' });
+  }
+  const isComposite = videoPath === compositePath;
+  const videoExt = path.extname(videoPath).toLowerCase();
+  const contentType = MIME_TYPES[videoExt] || 'video/mp4';
+  const downloadFilename = parsedUrl.searchParams.get('download') === '1'
+    ? `${buildSafeDownloadBase(job.filename)}${isComposite ? '-analytics.mp4' : (videoExt || '.mp4')}`
+    : null;
+
+  streamLocalVideoFile(req, res, videoPath, {
+    contentType,
+    downloadFilename,
+    notFoundMessage: 'Analyzed video not found.',
+  });
+}
+
+async function handleStreamAnalyticsHighlights(req, res, jobId, parsedUrl) {
+  await ensureAnalyticsHydrated();
+  const job = analyticsJobs.get(jobId);
+  if (!job) {
+    return sendJson(res, 404, { error: 'Analytics job not found.' });
+  }
+
+  const safeBase = buildSafeDownloadBase(job.filename);
+  const downloadFilename = parsedUrl.searchParams.get('download') === '1'
+    ? `${safeBase}-highlights.mp4`
+    : null;
+
+  const jobDir = path.join(ANALYTICS_JOBS_DIR, jobId);
+  const highlightsPath = path.join(jobDir, 'Highlights.mp4');
+  if (fs.existsSync(highlightsPath)) {
+    streamLocalVideoFile(req, res, highlightsPath, {
+      contentType: 'video/mp4',
+      downloadFilename,
+      notFoundMessage: 'Highlight reel not found.',
+    });
+    return;
+  }
+
+  const r2Files = Array.isArray(job.r2Files) ? job.r2Files : [];
+  if (r2.isEnabled() && r2Files.includes('Highlights.mp4')) {
+    const r2Key = r2.objectKey(jobId, 'Highlights.mp4');
+    if (downloadFilename) {
+      const signedUrl = r2.presignGetUrl(r2Key, {
+        expiresSec: 900,
+        downloadFilename,
+        contentType: 'video/mp4',
+      });
+      res.writeHead(302, {
+        Location: signedUrl,
+        'Cache-Control': 'no-store',
+      });
+      res.end();
+      return;
+    }
+
+    try {
+      const ok = await r2.proxyObject(r2Key, req, res, { contentType: 'video/mp4' });
+      if (!ok && !res.headersSent) {
+        return sendJson(res, 404, { error: 'Highlight reel not found in cloud storage.' });
+      }
+      return;
+    } catch (err) {
+      if (!res.headersSent) {
+        return sendJson(res, 502, { error: `Failed streaming highlight reel from cloud storage: ${err.message}` });
+      }
+      return;
+    }
+  }
+
+  return sendJson(res, 404, { error: 'Highlight reel not found.' });
 }
 
 async function handleServeAnalyticsAsset(req, res, jobId, assetName, parsedUrl) {
@@ -3143,6 +3230,18 @@ function handleAnalyticsRoutes(req, res, parsedUrl) {
     }
     if (req.method === 'GET' || req.method === 'HEAD') {
       return handleStreamAnalyticsVideo(req, res, jobId, parsedUrl);
+    }
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  match = /^\/api\/analytics\/jobs\/([^/]+)\/highlights\/?$/.exec(pathname);
+  if (match) {
+    const jobId = match[1];
+    if (!ANALYTICS_JOB_ID_RE.test(jobId)) {
+      return sendJson(res, 400, { error: 'Invalid job ID.' });
+    }
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      return handleStreamAnalyticsHighlights(req, res, jobId, parsedUrl);
     }
     return sendJson(res, 405, { error: 'Method not allowed.' });
   }

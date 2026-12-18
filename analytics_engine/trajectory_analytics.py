@@ -550,37 +550,138 @@ class BallTrajectoryAnalyzer:
         if not points:
             return []
 
-        gap_threshold = max(3, int(round(0.65 * self.fps)))
+        n = len(points)
+        bounce_times = [float(b["time_sec"]) for b in bounces if "time_sec" in b]
+
+        # Estimate frame diagonal for fallback normalized speed/spread when court_m is absent
+        img_pts = [pt.image for pt in points if pt.image is not None]
+        if img_pts:
+            max_x = max(float(p[0]) for p in img_pts)
+            max_y = max(float(p[1]) for p in img_pts)
+            if max_x <= 1.05 and max_y <= 1.05:
+                img_diag = math.hypot(1.0, 1.0)
+            else:
+                img_diag = math.hypot(max(640.0, max_x), max(360.0, max_y))
+        else:
+            img_diag = math.hypot(1280.0, 720.0)
+        img_diag = max(img_diag, 1e-6)
+
+        # Precompute per-frame instantaneous speed (court m/s preferred, else normalized diag/sec)
+        max_step_dt = max(0.5, 4.0 / self.fps)
+        speed_ms_arr: List[Optional[float]] = [None] * n
+        norm_speed_arr: List[Optional[float]] = [None] * n
+
+        valid_indices = [
+            i for i, pt in enumerate(points)
+            if pt.court_m is not None or pt.image is not None
+        ]
+        for pos, idx in enumerate(valid_indices):
+            pt = points[idx]
+            best_ms: Optional[float] = None
+            best_norm: Optional[float] = None
+            for nb_pos in (pos - 1, pos + 1):
+                if not (0 <= nb_pos < len(valid_indices)):
+                    continue
+                nb_idx = valid_indices[nb_pos]
+                nb = points[nb_idx]
+                dt = abs(pt.time_sec - nb.time_sec)
+                if dt <= 1e-4 or dt > max_step_dt:
+                    continue
+                if pt.court_m is not None and nb.court_m is not None:
+                    d_m = math.hypot(
+                        pt.court_m[0] - nb.court_m[0],
+                        pt.court_m[1] - nb.court_m[1],
+                    )
+                    v_ms = d_m / dt
+                    if best_ms is None or v_ms > best_ms:
+                        best_ms = v_ms
+                elif pt.image is not None and nb.image is not None:
+                    d_px = math.hypot(
+                        pt.image[0] - nb.image[0],
+                        pt.image[1] - nb.image[1],
+                    )
+                    v_norm = (d_px / img_diag) / dt
+                    if best_norm is None or v_norm > best_norm:
+                        best_norm = v_norm
+            speed_ms_arr[idx] = best_ms
+            norm_speed_arr[idx] = best_norm
+
+        # Rolling ~1.6s window spatial bounding spread check for static/loitering dead balls
+        half_loiter_win = 0.8
+        loitering_arr: List[bool] = [False] * n
+        left_ptr = 0
+        right_ptr = 0
+        for i, pt in enumerate(points):
+            t_cur = pt.time_sec
+            while left_ptr < n and points[left_ptr].time_sec < t_cur - half_loiter_win:
+                left_ptr += 1
+            while right_ptr < n and points[right_ptr].time_sec <= t_cur + half_loiter_win:
+                right_ptr += 1
+
+            win_slice = points[left_ptr:right_ptr]
+            if pt.court_m is not None:
+                c_pts = [(p.time_sec, p.court_m) for p in win_slice if p.court_m is not None]
+                if len(c_pts) >= 3 and (c_pts[-1][0] - c_pts[0][0]) >= 0.5:
+                    xs = [c[1][0] for c in c_pts]
+                    ys = [c[1][1] for c in c_pts]
+                    spread_m = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+                    if spread_m < 1.0:
+                        loitering_arr[i] = True
+            elif pt.image is not None:
+                i_pts = [(p.time_sec, p.image) for p in win_slice if p.image is not None]
+                if len(i_pts) >= 3 and (i_pts[-1][0] - i_pts[0][0]) >= 0.5:
+                    xs = [c[1][0] for c in i_pts]
+                    ys = [c[1][1] for c in i_pts]
+                    spread_norm = math.hypot(max(xs) - min(xs), max(ys) - min(ys)) / img_diag
+                    if spread_norm < 0.025:
+                        loitering_arr[i] = True
+
+        # Per-frame active classification & time-based rally hysteresis
+        close_gap_sec = 1.8
         rallies: List[Tuple[float, float]] = []
         active = False
         start_t = 0.0
         last_active_t = 0.0
-        gap_count = 0
 
-        for pt in points:
-            in_play = False
+        for i, pt in enumerate(points):
+            in_court = False
             if pt.court_m is not None:
                 xm, ym = pt.court_m
-                in_play = (-0.6 <= xm <= COURT_WIDTH_M + 0.6) and (-0.8 <= ym <= COURT_LENGTH_M + 0.8)
+                in_court = (
+                    -1.0 <= xm <= COURT_WIDTH_M + 1.0
+                    and -1.2 <= ym <= COURT_LENGTH_M + 1.2
+                )
             elif pt.image is not None:
-                in_play = True
+                in_court = True
 
-            if in_play:
+            s_ms = speed_ms_arr[i]
+            s_norm = norm_speed_arr[i]
+            fast_motion = (not loitering_arr[i]) and (
+                (s_ms is not None and s_ms >= 2.2)
+                or (s_ms is None and s_norm is not None and s_norm >= 0.08)
+            )
+            near_bounce = any(abs(pt.time_sec - bt) <= 0.35 for bt in bounce_times)
+            is_active = (in_court and fast_motion) or near_bounce
+
+            if is_active:
                 if not active:
                     active = True
                     start_t = pt.time_sec
                 last_active_t = pt.time_sec
-                gap_count = 0
             elif active:
-                gap_count += 1
-                if gap_count >= gap_threshold:
+                if (pt.time_sec - last_active_t) >= close_gap_sec:
                     if last_active_t > start_t:
                         rallies.append((start_t, last_active_t))
                     active = False
-                    gap_count = 0
 
         if active and last_active_t > start_t:
             rallies.append((start_t, last_active_t))
+
+        clip_duration = (
+            max(0.0, points[-1].time_sec - points[0].time_sec) + (1.0 / self.fps)
+            if points
+            else 0.0
+        )
 
         events: List[Dict[str, Any]] = []
         for start_sec, end_sec in rallies:
@@ -590,6 +691,8 @@ class BallTrajectoryAnalyzer:
             b_count = sum(
                 1 for b in bounces if (start_sec - 0.15) <= b["time_sec"] <= (end_sec + 0.15)
             )
+            if clip_duration >= 6.0 and dur < 1.5 and b_count == 0:
+                continue
             events.append(
                 {
                     "index": len(events) + 1,
