@@ -367,6 +367,18 @@
                 <span class="material-symbols-outlined">restart_alt</span>
                 <span>Reset Pins</span>
               </button>
+              <div class="calib-preset-group">
+                <select id="calib-preset-select" class="calib-preset-select" aria-label="Saved court presets">
+                  <option value="">Saved Courts...</option>
+                </select>
+                <button type="button" id="calib-save-preset-btn" class="action-pill-btn secondary-pill calib-reset-btn" title="Save current 4 court corners">
+                  <span class="material-symbols-outlined">bookmark_add</span>
+                  <span>Save Court</span>
+                </button>
+                <button type="button" id="calib-delete-preset-btn" class="action-pill-btn secondary-pill calib-reset-btn calib-preset-delete view-hidden" title="Delete selected court preset" aria-label="Delete selected court preset">
+                  <span class="material-symbols-outlined">delete</span>
+                </button>
+              </div>
               <button type="button" id="calib-confirm-btn" class="action-pill-btn primary-pill calib-confirm-btn neon-glow-active">
                 <span class="material-symbols-outlined">check_circle</span>
                 <span id="calib-confirm-label">Looks Good · Lock Court</span>
