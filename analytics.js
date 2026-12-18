@@ -31,6 +31,9 @@
     courtDetectSource: 'none',
     calibVideoUrl: null,
     calibVideoEl: null,
+    calibFrameCanvas: null,
+    calibLoadSeq: 0,
+    calibOnFrameReady: null,
     calibDuration: 0,
     calibFrameCaptured: false,
     calibDragIdx: -1,
@@ -99,6 +102,8 @@
     calibResetBtn: document.getElementById('calib-reset-btn'),
     calibConfirmBtn: document.getElementById('calib-confirm-btn'),
     calibConfirmLabel: document.getElementById('calib-confirm-label'),
+    calibStage: document.getElementById('calib-stage'),
+    calibVideo: document.getElementById('court-calib-video'),
     courtCalibCanvas: document.getElementById('court-calib-canvas'),
 
     progressSection: document.getElementById('progress-section'),
@@ -326,15 +331,25 @@
 
   // --- Interactive 4-Corner Court Calibration ---
   function destroyCalibVideo() {
+    state.calibLoadSeq += 1;
+    state.calibOnFrameReady = null;
     if (state.calibVideoEl) {
-      state.calibVideoEl.removeAttribute('src');
-      state.calibVideoEl.load();
+      const vid = state.calibVideoEl;
+      vid.onloadedmetadata = null;
+      vid.onloadeddata = null;
+      vid.oncanplay = null;
+      vid.onseeked = null;
+      vid.onerror = null;
+      try { vid.pause(); } catch (_) {}
+      vid.removeAttribute('src');
+      vid.load();
       state.calibVideoEl = null;
     }
     if (state.calibVideoUrl) {
       URL.revokeObjectURL(state.calibVideoUrl);
       state.calibVideoUrl = null;
     }
+    state.calibFrameCanvas = null;
     state.calibDuration = 0;
     state.calibFrameCaptured = false;
   }
@@ -394,7 +409,7 @@
     ];
   }
 
-  function drawCourtCalibrationCanvas(canvas, imgSource, corners, dragIdx, loadingMsg) {
+  function drawCourtCalibrationCanvas(canvas, imgSource, corners, dragIdx, loadingMsg, options = {}) {
     if (!canvas || !canvas.width || !canvas.height) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -403,7 +418,16 @@
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    if (imgSource) {
+    if (options.transparentBg) {
+      if (!options.videoReady) {
+        ctx.fillStyle = 'rgba(11, 15, 20, 0.45)';
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.font = '600 14px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(loadingMsg || 'Loading video frame...', w / 2, h / 2);
+      }
+    } else if (imgSource) {
       ctx.drawImage(imgSource, 0, 0, w, h);
     } else {
       ctx.fillStyle = '#111822';
@@ -599,6 +623,63 @@
     updateCalibrationConfirmUi();
   }
 
+  function captureVideoSnapshot(vid) {
+    if (!vid || vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight) return null;
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(vid.videoWidth, vid.videoHeight));
+    const sw = Math.max(2, Math.round(vid.videoWidth * scale));
+    const sh = Math.max(2, Math.round(vid.videoHeight * scale));
+    const snap = state.calibFrameCanvas || document.createElement('canvas');
+    if (snap.width !== sw) snap.width = sw;
+    if (snap.height !== sh) snap.height = sh;
+    const sctx = snap.getContext('2d', { willReadFrequently: true });
+    if (!sctx) return null;
+    try {
+      sctx.drawImage(vid, 0, 0, sw, sh);
+      const data = sctx.getImageData(0, 0, sw, sh).data;
+      let maxRgb = 0;
+      const stepX = Math.max(1, Math.floor(sw / 12));
+      const stepY = Math.max(1, Math.floor(sh / 12));
+      for (let y = Math.floor(stepY / 2); y < sh; y += stepY) {
+        for (let x = Math.floor(stepX / 2); x < sw; x += stepX) {
+          const i = (y * sw + x) * 4;
+          const lum = Math.max(data[i], data[i + 1], data[i + 2]);
+          if (lum > maxRgb) maxRgb = lum;
+        }
+      }
+      if (maxRgb <= 4) return null;
+      state.calibFrameCanvas = snap;
+      return snap;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function waitAndCaptureSnapshot(vid, loadSeq, maxAttempts = 4) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return null;
+      const snap = captureVideoSnapshot(vid);
+      if (snap) return snap;
+      await new Promise((resolve) => {
+        if (typeof vid.requestVideoFrameCallback === 'function') {
+          const timer = setTimeout(resolve, 140);
+          try {
+            vid.requestVideoFrameCallback(() => {
+              clearTimeout(timer);
+              resolve();
+            });
+          } catch (_) {
+            clearTimeout(timer);
+            setTimeout(resolve, 120);
+          }
+        } else {
+          requestAnimationFrame(() => setTimeout(resolve, 120));
+        }
+      });
+    }
+    return captureVideoSnapshot(vid);
+  }
+
   async function runBrowserCourtAutoDetect() {
     const vid = state.calibVideoEl;
     if (!vid || !state.calibFrameCaptured || vid.readyState < 2) return;
@@ -610,6 +691,7 @@
       return;
     }
 
+    const loadSeq = state.calibLoadSeq;
     const runId = ++state.courtDetectRunId;
     state.courtDetecting = true;
     state.courtConfirmed = false;
@@ -622,8 +704,10 @@
     updateAnalyzeButtonState();
 
     try {
-      const res = await window.AnalyticsCourtDetect.detectCourtFromSource(vid);
-      if (state.courtDetectRunId !== runId || state.calibVideoEl !== vid) return;
+      const snap = await waitAndCaptureSnapshot(vid, loadSeq);
+      if (state.calibLoadSeq !== loadSeq || state.courtDetectRunId !== runId || state.calibVideoEl !== vid) return;
+      const res = await window.AnalyticsCourtDetect.detectCourtFromSource(snap || vid);
+      if (state.calibLoadSeq !== loadSeq || state.courtDetectRunId !== runId || state.calibVideoEl !== vid) return;
       state.courtDetecting = false;
       if (el.calibRedetectBtn) el.calibRedetectBtn.disabled = false;
 
@@ -663,13 +747,14 @@
   }
 
   function drawCalibrationOverlay() {
-    const vidReady = state.calibVideoEl && state.calibFrameCaptured && state.calibVideoEl.readyState >= 2;
+    const vidReady = Boolean(state.calibVideoEl && state.calibFrameCaptured && state.calibVideoEl.readyState >= 2);
     drawCourtCalibrationCanvas(
       el.courtCalibCanvas,
-      vidReady ? state.calibVideoEl : null,
+      null,
       state.courtCorners,
       state.calibDragIdx,
-      'Loading video frame...'
+      'Loading video frame...',
+      { transparentBg: true, videoReady: vidReady }
     );
   }
 
@@ -683,15 +768,17 @@
     );
   }
 
-  function seekCalibrationFrame(pctValue) {
+  function seekCalibrationFrame(pctValue, explicitTimeSec = null) {
     const v = state.calibVideoEl;
     if (!v || !state.calibDuration) return;
-    const ratio = Math.max(0, Math.min(0.9, Number(pctValue) / 100));
-    const target = state.calibDuration * ratio;
+    const target = Number.isFinite(explicitTimeSec)
+      ? Math.max(0, Math.min(state.calibDuration * 0.9, Number(explicitTimeSec)))
+      : state.calibDuration * Math.max(0, Math.min(0.9, Number(pctValue) / 100));
     if (el.calibFrameTime) el.calibFrameTime.textContent = formatDuration(target);
     if (Math.abs((v.currentTime || 0) - target) < 0.01 && v.readyState >= 2) {
       state.calibFrameCaptured = true;
       drawCalibrationOverlay();
+      if (typeof state.calibOnFrameReady === 'function') state.calibOnFrameReady();
       return;
     }
     try {
@@ -703,6 +790,7 @@
     destroyCalibVideo();
     if (!el.courtCalibCard) return;
 
+    const loadSeq = state.calibLoadSeq;
     state.courtDetectRunId += 1;
     state.courtDetecting = false;
     state.courtConfirmed = false;
@@ -721,20 +809,47 @@
     if (el.calibPortraitBadge) {
       el.calibPortraitBadge.classList.toggle('view-hidden', !isPortraitOrAngled);
     }
+
+    const initW = meta.width || 640;
+    const initH = meta.height || 360;
+    const initScale = Math.min(1, 960 / Math.max(initW, initH));
+    el.courtCalibCanvas.width = Math.max(2, Math.round(initW * initScale));
+    el.courtCalibCanvas.height = Math.max(2, Math.round(initH * initScale));
+
     setCalibrationMode('manual');
     updateAnalyzeButtonState();
 
     const objUrl = URL.createObjectURL(file);
     state.calibVideoUrl = objUrl;
-    const vid = document.createElement('video');
+    const vid = el.calibVideo || document.createElement('video');
     vid.muted = true;
+    vid.defaultMuted = true;
     vid.playsInline = true;
     vid.preload = 'auto';
+    vid.setAttribute('muted', '');
+    vid.setAttribute('playsinline', '');
+    vid.setAttribute('webkit-playsinline', '');
     state.calibVideoEl = vid;
+
+    let metaHandled = false;
     let autoDetectTriggered = false;
 
-    vid.addEventListener('loadeddata', () => {
-      if (state.calibVideoEl !== vid) return;
+    const handleFrameReady = () => {
+      if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
+      if (vid.readyState < 2) return;
+      state.calibFrameCaptured = true;
+      drawCalibrationOverlay();
+      if (!autoDetectTriggered && state.courtCalibration === 'manual') {
+        autoDetectTriggered = true;
+        runBrowserCourtAutoDetect();
+      }
+    };
+    state.calibOnFrameReady = handleFrameReady;
+
+    const handleMetaReady = () => {
+      if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid || metaHandled) return;
+      if (!vid.videoWidth && !vid.duration && vid.readyState < 1) return;
+      metaHandled = true;
       state.calibDuration = Number.isFinite(vid.duration) ? vid.duration : 0;
       const vw = vid.videoWidth || meta.width || 640;
       const vh = vid.videoHeight || meta.height || 360;
@@ -742,22 +857,63 @@
       const scale = Math.min(1, maxDim / Math.max(vw, vh));
       el.courtCalibCanvas.width = Math.max(2, Math.round(vw * scale));
       el.courtCalibCanvas.height = Math.max(2, Math.round(vh * scale));
-      const defaultPct = state.calibDuration > 1 ? Math.min(10, Math.round((0.8 / state.calibDuration) * 100)) : 0;
-      if (el.calibFrameSlider) el.calibFrameSlider.value = String(defaultPct);
-      seekCalibrationFrame(defaultPct);
-    }, { once: true });
 
-    vid.addEventListener('seeked', () => {
-      if (state.calibVideoEl !== vid) return;
-      state.calibFrameCaptured = true;
-      drawCalibrationOverlay();
-      if (!autoDetectTriggered && state.courtCalibration === 'manual') {
-        autoDetectTriggered = true;
-        runBrowserCourtAutoDetect();
+      const defaultSec = state.calibDuration > 0.6
+        ? Math.min(1.0, Math.max(0.25, state.calibDuration * 0.03))
+        : 0;
+      const defaultPct = state.calibDuration > 0
+        ? Math.min(90, Math.max(0, Math.round(((defaultSec / state.calibDuration) * 100) * 2) / 2))
+        : 0;
+      if (el.calibFrameSlider) el.calibFrameSlider.value = String(defaultPct);
+
+      // Prime iOS Safari / Mobile WebKit video frame decoding
+      let primeDone = false;
+      const finishPrime = () => {
+        if (primeDone || state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
+        primeDone = true;
+        try { vid.pause(); } catch (_) {}
+        seekCalibrationFrame(defaultPct, defaultSec);
+      };
+      const fallbackTimer = setTimeout(finishPrime, 450);
+      try {
+        const playPromise = vid.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise.then(() => {
+            clearTimeout(fallbackTimer);
+            finishPrime();
+          }).catch(() => {
+            clearTimeout(fallbackTimer);
+            finishPrime();
+          });
+        } else {
+          clearTimeout(fallbackTimer);
+          finishPrime();
+        }
+      } catch (_) {
+        clearTimeout(fallbackTimer);
+        finishPrime();
       }
-    });
+    };
+
+    vid.onloadedmetadata = handleMetaReady;
+    vid.onloadeddata = () => {
+      handleMetaReady();
+      handleFrameReady();
+    };
+    vid.oncanplay = handleFrameReady;
+    vid.onseeked = handleFrameReady;
+    vid.onerror = () => {
+      if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
+      state.courtDetecting = false;
+      setCalibBadge('manual', 'Preview Unavailable');
+      if (el.calibSubtitle) {
+        el.calibSubtitle.textContent = 'Browser cannot preview this video codec — switch to Dynamic Auto or upload MP4 (H.264).';
+      }
+      updateAnalyzeButtonState();
+    };
 
     vid.src = objUrl;
+    vid.load();
   }
 
   function setCalibrationMode(mode) {

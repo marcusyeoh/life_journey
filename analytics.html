@@ -351,7 +351,7 @@
             <div class="calib-controls-right">
               <label class="calib-scrubber-label" for="calib-frame-slider">
                 <span>Frame</span>
-                <input type="range" id="calib-frame-slider" min="0" max="90" value="5" step="1">
+                <input type="range" id="calib-frame-slider" min="0" max="90" value="5" step="0.5">
                 <span id="calib-frame-time" class="calib-frame-time">0:00</span>
               </label>
               <button type="button" id="calib-redetect-btn" class="action-pill-btn secondary-pill calib-reset-btn">
@@ -370,7 +370,10 @@
           </div>
 
           <div class="calib-canvas-wrap">
-            <canvas id="court-calib-canvas" aria-label="Interactive 4-corner pickleball court calibration canvas"></canvas>
+            <div class="calib-stage" id="calib-stage">
+              <video id="court-calib-video" class="calib-preview-video" muted playsinline webkit-playsinline preload="auto" disablepictureinpicture controlslist="nodownload noplaybackrate nofullscreen"></video>
+              <canvas id="court-calib-canvas" aria-label="Interactive 4-corner pickleball court calibration canvas"></canvas>
+            </div>
           </div>
 
           <div class="calib-legend-row">
