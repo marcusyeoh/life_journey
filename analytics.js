@@ -126,7 +126,6 @@
     downloadVideoLink: document.getElementById('download-video-link'),
     downloadVideoLabel: document.getElementById('download-video-label'),
     downloadHighlightsLink: document.getElementById('download-highlights-link'),
-    downloadTelemetryLink: document.getElementById('download-telemetry-link'),
     repinCourtBtn: document.getElementById('repin-court-btn'),
     analyzeAnotherBtn: document.getElementById('analyze-another-btn'),
     videoViewBar: document.getElementById('video-view-bar'),
@@ -2320,13 +2319,6 @@
       }
     } else {
       el.downloadVideoLink.style.display = 'none';
-    }
-
-    if (urls.telemetry) {
-      el.downloadTelemetryLink.href = `${urls.telemetry}${urls.telemetry.includes('?') ? '&' : '?'}download=1`;
-      el.downloadTelemetryLink.style.display = 'inline-flex';
-    } else {
-      el.downloadTelemetryLink.style.display = 'none';
     }
 
     if (el.repinCourtBtn) {
