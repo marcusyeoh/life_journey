@@ -200,11 +200,17 @@
             </div>
           </div>
 
-          <div class="config-block">
-            <div class="config-label-row">
-              <span class="config-label">Analytics Layers</span>
-              <span class="config-hint">All ON by default</span>
-            </div>
+          <details class="config-block layers-disclosure" id="analytics-layers-disclosure">
+            <summary class="layers-disclosure-summary">
+              <span class="layers-summary-left">
+                <span class="material-symbols-outlined">tune</span>
+                <span class="config-label">Analytics Layers</span>
+              </span>
+              <span class="layers-summary-right">
+                <span class="config-hint layers-count-pill" id="analytics-layers-count">8 / 8 ON</span>
+                <span class="material-symbols-outlined layers-chevron">expand_more</span>
+              </span>
+            </summary>
             <div class="filters-grid">
               <label class="filter-toggle-row" for="filter-player-heatmap">
                 <div class="filter-info">
@@ -318,12 +324,7 @@
                 </span>
               </label>
             </div>
-          </div>
-
-          <button type="button" id="analyze-btn" class="btn-primary neon-glow-active analyze-cta" disabled>
-            <span class="material-symbols-outlined">auto_awesome</span>
-            <span id="analyze-btn-label">Analyze Pickleball Video</span>
-          </button>
+          </details>
         </div>
       </div>
 
@@ -351,7 +352,7 @@
             <div class="calib-controls-right">
               <label class="calib-scrubber-label" for="calib-frame-slider">
                 <span>Frame</span>
-                <input type="range" id="calib-frame-slider" min="0" max="90" value="5" step="1">
+                <input type="range" id="calib-frame-slider" min="0" max="90" value="5" step="0.5">
                 <span id="calib-frame-time" class="calib-frame-time">0:00</span>
               </label>
               <button type="button" id="calib-redetect-btn" class="action-pill-btn secondary-pill calib-reset-btn">
@@ -370,7 +371,10 @@
           </div>
 
           <div class="calib-canvas-wrap">
-            <canvas id="court-calib-canvas" aria-label="Interactive 4-corner pickleball court calibration canvas"></canvas>
+            <div class="calib-stage" id="calib-stage">
+              <video id="court-calib-video" class="calib-preview-video" muted playsinline webkit-playsinline preload="auto" disablepictureinpicture controlslist="nodownload noplaybackrate nofullscreen"></video>
+              <canvas id="court-calib-canvas" aria-label="Interactive 4-corner pickleball court calibration canvas"></canvas>
+            </div>
           </div>
 
           <div class="calib-legend-row">
@@ -380,6 +384,18 @@
             <span class="calib-pin-legend"><strong>4 · BL</strong> Near-Left Corner</span>
           </div>
         </div>
+      </div>
+
+      <!-- Step 3 · Run Analysis -->
+      <div class="analyze-step3-row" id="analyze-step3-row">
+        <div class="analyze-step3-meta">
+          <span class="label-caps section-kicker">STEP 3 · RUN ANALYSIS</span>
+          <span class="config-hint" id="analyze-step3-hint">Select a video in Step 1 to begin.</span>
+        </div>
+        <button type="button" id="analyze-btn" class="btn-primary neon-glow-active analyze-cta" disabled>
+          <span class="material-symbols-outlined">auto_awesome</span>
+          <span id="analyze-btn-label">Analyze Pickleball Video</span>
+        </button>
       </div>
     </section>
 
