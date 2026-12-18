@@ -63,6 +63,14 @@ export interface MeetRecord {
   play_time_ratio?: number | null;
   effective_play_hours?: number | null;
   effective_rate_per_hour_myr?: number | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  coord_source?: string | null;
+  num_players?: number | null;
+  fill_rate?: number | null;
+  lead_days?: number | null;
+  initial_fee_myr?: number | null;
+  price_delta_myr?: number | null;
 }
 
 export interface NumericStats {
