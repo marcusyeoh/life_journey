@@ -63,6 +63,14 @@ export interface MeetRecord {
   play_time_ratio?: number | null;
   effective_play_hours?: number | null;
   effective_rate_per_hour_myr?: number | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  coord_source?: string | null;
+  num_players?: number | null;
+  fill_rate?: number | null;
+  lead_days?: number | null;
+  initial_fee_myr?: number | null;
+  price_delta_myr?: number | null;
 }
 
 export interface NumericStats {
@@ -733,14 +741,10 @@ export function buildDayTimeGrid(meets: MeetRecord[], windowMode: WindowMode): D
   let rowSpecs: Array<{ rowKey: string; rowLabel: string; subLabel?: string }>;
 
   if (isPrimary) {
-    const extraDates = Array.from(
-      new Set(
-        meets
-          .map((m) => m.date)
-          .filter((d): d is string => Boolean(d) && !(PRIMARY_DATES as readonly string[]).includes(d))
-      )
+    const presentDates = Array.from(
+      new Set(meets.map((m) => m.date).filter((d): d is string => Boolean(d)))
     ).sort();
-    const dates = [...PRIMARY_DATES, ...extraDates];
+    const dates = presentDates.length > 0 ? presentDates : [...PRIMARY_DATES];
     rowSpecs = dates.map((d) => {
       const formatted = formatDateRowLabel(d);
       return {

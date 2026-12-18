@@ -25,8 +25,8 @@ function copyMarketInsightsArtifacts(): Plugin {
       if (fs.existsSync(htmlSrc)) {
         const rawHtml = fs.readFileSync(htmlSrc, 'utf8');
         const versionedHtml = rawHtml
-          .replace(/\/market_insights\.js(?!\?v=)/g, '/market_insights.js?v=3.6')
-          .replace(/\/market_insights\.css(?!\?v=)/g, '/market_insights.css?v=3.6');
+          .replace(/\/market_insights\.js(?!\?v=)/g, '/market_insights.js?v=3.8')
+          .replace(/\/market_insights\.css(?!\?v=)/g, '/market_insights.css?v=3.8');
         fs.writeFileSync(path.join(repoRoot, 'market_insights.html'), versionedHtml, 'utf8');
       }
     },

@@ -3,25 +3,71 @@
 from __future__ import annotations
 
 import os
+import sys
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 import onnxruntime as ort
 
+_LOGGED_PROVIDER = False
 
-def create_ort_session(model_path: str) -> ort.InferenceSession:
-    """Create a CPU-optimized ONNX Runtime inference session."""
-    if not os.path.isfile(model_path):
-        raise FileNotFoundError(f"ONNX model not found: {model_path}")
+
+def select_ort_providers() -> List[str]:
+    """Select ONNX Runtime execution providers based on ANALYTICS_ORT_DEVICE and availability."""
+    pref = str(os.environ.get("ANALYTICS_ORT_DEVICE", "auto")).strip().lower()
+    if pref == "cpu":
+        return ["CPUExecutionProvider"]
+    available = ort.get_available_providers()
+    if pref in ("auto", "cuda", "") and "CUDAExecutionProvider" in available:
+        return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    return ["CPUExecutionProvider"]
+
+
+def _build_session_options(cpu_only: bool) -> ort.SessionOptions:
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = int(os.environ.get("OMP_NUM_THREADS", "1"))
     opts.inter_op_num_threads = 1
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    if os.environ.get("ORT_DISABLE_CPU_MEM_ARENA", "1") != "0":
+    if cpu_only and os.environ.get("ORT_DISABLE_CPU_MEM_ARENA", "1") != "0":
         opts.enable_cpu_mem_arena = False
         opts.enable_mem_pattern = False
-    return ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
+    return opts
+
+
+def create_ort_session(model_path: str) -> ort.InferenceSession:
+    """Create a CUDA-accelerated (when available) or CPU-optimized ONNX Runtime session."""
+    global _LOGGED_PROVIDER
+    if not os.path.isfile(model_path):
+        raise FileNotFoundError(f"ONNX model not found: {model_path}")
+
+    providers = select_ort_providers()
+    use_cuda = providers[0] == "CUDAExecutionProvider"
+    opts = _build_session_options(cpu_only=not use_cuda)
+
+    if use_cuda:
+        try:
+            session = ort.InferenceSession(model_path, sess_options=opts, providers=providers)
+        except Exception as err:
+            print(
+                f"[onnx_detectors] CUDAExecutionProvider init failed ({err}); falling back to CPUExecutionProvider.",
+                file=sys.stderr,
+                flush=True,
+            )
+            cpu_opts = _build_session_options(cpu_only=True)
+            session = ort.InferenceSession(
+                model_path, sess_options=cpu_opts, providers=["CPUExecutionProvider"]
+            )
+    else:
+        session = ort.InferenceSession(model_path, sess_options=opts, providers=providers)
+
+    if not _LOGGED_PROVIDER:
+        active = session.get_providers()
+        active_name = active[0] if active else "CPUExecutionProvider"
+        print(f"[onnx_detectors] Active ORT provider: {active_name}", file=sys.stderr, flush=True)
+        _LOGGED_PROVIDER = True
+
+    return session
 
 
 def letterbox(

@@ -7,6 +7,7 @@ import { DrilldownDrawer } from './components/dashboard/DrilldownDrawer';
 import { FilterBar } from './components/dashboard/FilterBar';
 import { Header, type ThemeMode } from './components/dashboard/Header';
 import { KpiGrid } from './components/dashboard/KpiGrid';
+import { GeoMapSection } from './components/dashboard/GeoMapSection';
 import { SessionDirectory } from './components/dashboard/SessionDirectory';
 import { SignalsGrid } from './components/dashboard/SignalsGrid';
 import {
@@ -202,6 +203,12 @@ export default function App() {
             />
 
             <SignalsGrid meets={filteredMeets} />
+
+            <GeoMapSection
+              meets={filteredMeets}
+              theme={theme}
+              onDrilldown={handleDrilldown}
+            />
 
             <ChartsSection
               meets={filteredMeets}

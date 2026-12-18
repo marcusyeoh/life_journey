@@ -16,13 +16,22 @@
       href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Inter:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      crossorigin=""
+    />
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      crossorigin=""
+    ></script>
     <script>
       if (localStorage.getItem('mi_theme_v3') === 'dark') {
         document.documentElement.classList.add('dark');
       }
     </script>
-    <script type="module" crossorigin src="/market_insights.js?v=3.6"></script>
-    <link rel="stylesheet" crossorigin href="/market_insights.css?v=3.6">
+    <script type="module" crossorigin src="/market_insights.js?v=3.8"></script>
+    <link rel="stylesheet" crossorigin href="/market_insights.css?v=3.8">
   </head>
   <body class="bg-[#f9fafb] text-gray-900 antialiased selection:bg-blue-100 selection:text-blue-900 dark:bg-gray-950 dark:text-gray-50 dark:selection:bg-blue-900/50 dark:selection:text-blue-100">
     <div id="root"></div>
