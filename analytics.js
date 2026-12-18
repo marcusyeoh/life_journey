@@ -37,6 +37,7 @@
     calibDuration: 0,
     calibFrameCaptured: false,
     calibDragIdx: -1,
+    calibActivePin: 0,
     activeXhr: null,
     activeCompressionCancel: null,
     activeChunkUploadAbort: null,
@@ -106,6 +107,17 @@
     calibConfirmBtn: document.getElementById('calib-confirm-btn'),
     calibConfirmLabel: document.getElementById('calib-confirm-label'),
     calibStage: document.getElementById('calib-stage'),
+    calibInlineWrap: document.getElementById('calib-inline-wrap'),
+    calibExpandBtn: document.getElementById('calib-expand-btn'),
+    calibStageExpandBtn: document.getElementById('calib-stage-expand-btn'),
+    calibExpandDialog: document.getElementById('calib-expand-dialog'),
+    calibModalStageHost: document.getElementById('calib-modal-stage-host'),
+    calibModalDoneBtn: document.getElementById('calib-modal-done-btn'),
+    calibModalCloseBtn: document.getElementById('calib-modal-close-btn'),
+    calibModalFrameSlider: document.getElementById('calib-modal-frame-slider'),
+    calibModalFrameTime: document.getElementById('calib-modal-frame-time'),
+    calibModalRedetectBtn: document.getElementById('calib-modal-redetect-btn'),
+    calibModalResetBtn: document.getElementById('calib-modal-reset-btn'),
     calibVideo: document.getElementById('court-calib-video'),
     courtCalibCanvas: document.getElementById('court-calib-canvas'),
 
@@ -334,6 +346,9 @@
 
   // --- Interactive 4-Corner Court Calibration ---
   function destroyCalibVideo() {
+    if (el.calibExpandDialog && el.calibExpandDialog.open) {
+      try { el.calibExpandDialog.close(); } catch (_) {}
+    }
     state.calibLoadSeq += 1;
     state.calibOnFrameReady = null;
     if (state.calibVideoEl) {
@@ -486,9 +501,18 @@
 
     const labels = ['1 TL', '2 TR', '3 BR', '4 BL'];
     const handleR = Math.max(10, Math.round(Math.min(w, h) * 0.022));
+    const activePinIdx = typeof options.activePinIdx === 'number' ? options.activePinIdx : -1;
     pxCorners.forEach(([px, py], idx) => {
       const isDragging = dragIdx === idx;
+      const isSelected = activePinIdx === idx && dragIdx < 0;
       ctx.save();
+      if (isSelected) {
+        ctx.beginPath();
+        ctx.arc(px, py, handleR + 7, 0, Math.PI * 2);
+        ctx.strokeStyle = '#FFD60A';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
       ctx.beginPath();
       ctx.arc(px, py, handleR + (isDragging ? 5 : 2), 0, Math.PI * 2);
       ctx.fillStyle = isDragging ? 'rgba(255, 214, 10, 0.45)' : 'rgba(0, 0, 0, 0.55)';
@@ -519,15 +543,89 @@
       ctx.fillText(tag, tx, ty + 0.5);
       ctx.restore();
     });
+
+    if (dragIdx >= 0 && dragIdx < corners.length) {
+      const [nx, ny] = corners[dragIdx];
+      const [px] = pxCorners[dragIdx];
+      const loupeR = Math.max(44, Math.min(72, Math.round(Math.min(w, h) * 0.14)));
+      const lx = px > w * 0.5 ? loupeR + 14 : w - loupeR - 14;
+      const ly = loupeR + 14;
+      const srcMedia = options.loupeVideoEl && options.loupeVideoEl.readyState >= 2
+        ? options.loupeVideoEl
+        : imgSource;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(lx, ly, loupeR, 0, Math.PI * 2);
+      ctx.fillStyle = '#0b0f14';
+      ctx.fill();
+      ctx.clip();
+
+      if (srcMedia) {
+        const srcW = srcMedia.videoWidth || srcMedia.naturalWidth || w;
+        const srcH = srcMedia.videoHeight || srcMedia.naturalHeight || h;
+        const zoom = 2.5;
+        const halfSw = (loupeR / zoom) * (srcW / w);
+        const halfSh = (loupeR / zoom) * (srcH / h);
+        const cxSrc = nx * srcW;
+        const cySrc = ny * srcH;
+        const sx0 = cxSrc - halfSw;
+        const sy0 = cySrc - halfSh;
+        const csx0 = Math.max(0, sx0);
+        const csy0 = Math.max(0, sy0);
+        const csx1 = Math.min(srcW, cxSrc + halfSw);
+        const csy1 = Math.min(srcH, cySrc + halfSh);
+        if (csx1 > csx0 && csy1 > csy0) {
+          const dx = (lx - loupeR) + ((csx0 - sx0) / (2 * halfSw)) * (2 * loupeR);
+          const dy = (ly - loupeR) + ((csy0 - sy0) / (2 * halfSh)) * (2 * loupeR);
+          const dw = ((csx1 - csx0) / (2 * halfSw)) * (2 * loupeR);
+          const dh = ((csy1 - csy0) / (2 * halfSh)) * (2 * loupeR);
+          try {
+            ctx.drawImage(srcMedia, csx0, csy0, csx1 - csx0, csy1 - csy0, dx, dy, dw, dh);
+          } catch (_) {}
+        }
+      }
+
+      ctx.strokeStyle = 'rgba(255, 214, 10, 0.92)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(lx - loupeR, ly);
+      ctx.lineTo(lx + loupeR, ly);
+      ctx.moveTo(lx, ly - loupeR);
+      ctx.lineTo(lx, ly + loupeR);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(lx, ly, loupeR, 0, Math.PI * 2);
+      ctx.strokeStyle = '#FFD60A';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      const badgeText = `${labels[dragIdx]} · 2.5x`;
+      ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
+      const btw = ctx.measureText(badgeText).width + 12;
+      ctx.fillStyle = 'rgba(11, 15, 20, 0.90)';
+      ctx.fillRect(lx - btw / 2, ly + loupeR + 4, btw, 18);
+      ctx.fillStyle = '#FFD60A';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badgeText, lx, ly + loupeR + 13.5);
+      ctx.restore();
+    }
   }
 
-  function bindCornerPinCanvas(canvas, getCorners, setCorner, getDragIdx, setDragIdx, onRedraw, onCommit = null) {
+  function bindCornerPinCanvas(canvas, getCorners, setCorner, getDragIdx, setDragIdx, onRedraw, onCommit = null, onSelectPin = null) {
     if (!canvas) return;
-    const toCanvasNorm = (evt) => {
+    let grabOffsetX = 0;
+    let grabOffsetY = 0;
+
+    const toCanvasNorm = (evt, offsetX = 0, offsetY = 0) => {
       const rect = canvas.getBoundingClientRect();
       if (!rect.width || !rect.height) return [0.5, 0.5];
-      const nx = Math.max(0.01, Math.min(0.99, (evt.clientX - rect.left) / rect.width));
-      const ny = Math.max(0.01, Math.min(0.99, (evt.clientY - rect.top) / rect.height));
+      const nx = Math.max(0.01, Math.min(0.99, (evt.clientX - rect.left + offsetX) / rect.width));
+      const ny = Math.max(0.01, Math.min(0.99, (evt.clientY - rect.top + offsetY) / rect.height));
       return [nx, ny];
     };
 
@@ -538,7 +636,7 @@
       const cy = evt.clientY - rect.top;
 
       let bestIdx = -1;
-      let bestDist = 34;
+      let bestDist = evt.pointerType === 'touch' ? 48 : 34;
       getCorners().forEach(([nx, ny], idx) => {
         const px = nx * rect.width;
         const py = ny * rect.height;
@@ -550,7 +648,11 @@
       });
 
       if (bestIdx >= 0) {
+        const [pinNx, pinNy] = getCorners()[bestIdx];
+        grabOffsetX = (pinNx * rect.width) - cx;
+        grabOffsetY = (pinNy * rect.height) - cy;
         setDragIdx(bestIdx);
+        if (typeof onSelectPin === 'function') onSelectPin(bestIdx);
         canvas.classList.add('is-dragging');
         try { canvas.setPointerCapture(evt.pointerId); } catch (_) {}
         onRedraw();
@@ -560,13 +662,15 @@
     canvas.addEventListener('pointermove', (evt) => {
       const dragIdx = getDragIdx();
       if (dragIdx < 0) return;
-      setCorner(dragIdx, toCanvasNorm(evt));
+      setCorner(dragIdx, toCanvasNorm(evt, grabOffsetX, grabOffsetY));
       onRedraw();
     });
 
     const endDrag = (evt) => {
       if (getDragIdx() < 0) return;
       setDragIdx(-1);
+      grabOffsetX = 0;
+      grabOffsetY = 0;
       canvas.classList.remove('is-dragging');
       try { canvas.releasePointerCapture(evt.pointerId); } catch (_) {}
       if (typeof onCommit === 'function') onCommit();
@@ -763,13 +867,19 @@
 
   function drawCalibrationOverlay() {
     const vidReady = Boolean(state.calibVideoEl && state.calibFrameCaptured && state.calibVideoEl.readyState >= 2);
+    const modalOpen = Boolean(el.calibExpandDialog && el.calibExpandDialog.open);
     drawCourtCalibrationCanvas(
       el.courtCalibCanvas,
       null,
       state.courtCorners,
       state.calibDragIdx,
       'Loading video frame...',
-      { transparentBg: true, videoReady: vidReady }
+      {
+        transparentBg: true,
+        videoReady: vidReady,
+        loupeVideoEl: state.calibVideoEl,
+        activePinIdx: modalOpen ? state.calibActivePin : -1,
+      }
     );
   }
 
@@ -789,7 +899,9 @@
     const target = Number.isFinite(explicitTimeSec)
       ? Math.max(0, Math.min(state.calibDuration * 0.9, Number(explicitTimeSec)))
       : state.calibDuration * Math.max(0, Math.min(0.9, Number(pctValue) / 100));
-    if (el.calibFrameTime) el.calibFrameTime.textContent = formatDuration(target);
+    const formatted = formatDuration(target);
+    if (el.calibFrameTime) el.calibFrameTime.textContent = formatted;
+    if (el.calibModalFrameTime) el.calibModalFrameTime.textContent = formatted;
     if (Math.abs((v.currentTime || 0) - target) < 0.01 && v.readyState >= 2) {
       state.calibFrameCaptured = true;
       drawCalibrationOverlay();
@@ -880,6 +992,7 @@
         ? Math.min(90, Math.max(0, Math.round(((defaultSec / state.calibDuration) * 100) * 2) / 2))
         : 0;
       if (el.calibFrameSlider) el.calibFrameSlider.value = String(defaultPct);
+      if (el.calibModalFrameSlider) el.calibModalFrameSlider.value = String(defaultPct);
 
       // Prime iOS Safari / Mobile WebKit video frame decoding
       let primeDone = false;
@@ -959,6 +1072,81 @@
     updateAnalyzeButtonState();
   }
 
+  function moveStageTo(container) {
+    if (!container || !el.calibStage || el.calibStage.parentNode === container) return;
+    if (typeof container.moveBefore === 'function') {
+      try {
+        container.moveBefore(el.calibStage, null);
+        return;
+      } catch (_) {}
+    }
+    container.appendChild(el.calibStage);
+  }
+
+  function setActiveCalibPin(idx) {
+    const clamped = Math.max(0, Math.min(3, Number(idx) || 0));
+    state.calibActivePin = clamped;
+    document.querySelectorAll('.calib-pin-select-btn').forEach((btn) => {
+      const active = Number(btn.getAttribute('data-pin-idx')) === clamped;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    if (el.calibExpandDialog && el.calibExpandDialog.open) {
+      drawCalibrationOverlay();
+    }
+  }
+
+  function resetCourtPinsToDefault() {
+    state.courtCorners = DEFAULT_COURT_CORNERS.map((pt) => [...pt]);
+    state.courtConfirmed = false;
+    state.courtDetectSource = 'reset';
+    setCalibBadge('manual', 'Reset · Verify Pins');
+    drawCalibrationOverlay();
+    updateAnalyzeButtonState();
+  }
+
+  function lockAdjustedCourtCorners(confirmAutoIfUnadjusted = false) {
+    state.courtConfirmed = true;
+    if (confirmAutoIfUnadjusted) {
+      if (state.courtDetectSource !== 'adjusted') {
+        state.courtDetectSource = state.courtDetectSource === 'auto_preview' ? 'auto_confirmed' : 'manual_confirmed';
+      }
+      setCalibBadge('locked', 'Court Locked ✓');
+      if (el.calibSubtitle) {
+        el.calibSubtitle.textContent = 'Court corners locked. Ready to analyze pickleball video.';
+      }
+    } else {
+      state.courtDetectSource = 'adjusted';
+      setCalibBadge('locked', 'Adjusted & Locked ✓');
+      if (el.calibSubtitle) {
+        el.calibSubtitle.textContent = 'Custom corner adjustment locked. Ready to analyze pickleball video.';
+      }
+    }
+    updateAnalyzeButtonState();
+  }
+
+  function openCalibrationExpandModal() {
+    if (!el.calibExpandDialog || !el.calibModalStageHost || !el.calibStage) return;
+    if (el.calibModalFrameSlider && el.calibFrameSlider) {
+      el.calibModalFrameSlider.value = el.calibFrameSlider.value;
+    }
+    if (el.calibModalFrameTime && el.calibFrameTime) {
+      el.calibModalFrameTime.textContent = el.calibFrameTime.textContent;
+    }
+    moveStageTo(el.calibModalStageHost);
+    if (!el.calibExpandDialog.open) {
+      if (typeof el.calibExpandDialog.showModal === 'function') {
+        el.calibExpandDialog.showModal();
+      } else {
+        el.calibExpandDialog.setAttribute('open', '');
+      }
+    }
+    setActiveCalibPin(state.calibActivePin);
+    if (state.calibVideoEl && state.calibVideoEl.readyState >= 2) {
+      drawCalibrationOverlay();
+    }
+  }
+
   const COURT_PRESETS_KEY = 'ljp_court_presets_v1';
 
   function loadSavedCourtPresets() {
@@ -1018,14 +1206,7 @@
       el.calibModeManual.addEventListener('click', () => setCalibrationMode('manual'));
     }
     if (el.calibResetBtn) {
-      el.calibResetBtn.addEventListener('click', () => {
-        state.courtCorners = DEFAULT_COURT_CORNERS.map((pt) => [...pt]);
-        state.courtConfirmed = false;
-        state.courtDetectSource = 'reset';
-        setCalibBadge('manual', 'Reset · Verify Pins');
-        drawCalibrationOverlay();
-        updateAnalyzeButtonState();
-      });
+      el.calibResetBtn.addEventListener('click', resetCourtPinsToDefault);
     }
     if (el.calibPresetSelect) {
       el.calibPresetSelect.addEventListener('change', () => {
@@ -1093,15 +1274,7 @@
     }
     if (el.calibConfirmBtn) {
       el.calibConfirmBtn.addEventListener('click', () => {
-        state.courtConfirmed = true;
-        if (state.courtDetectSource !== 'adjusted') {
-          state.courtDetectSource = state.courtDetectSource === 'auto_preview' ? 'auto_confirmed' : 'manual_confirmed';
-        }
-        setCalibBadge('locked', 'Court Locked ✓');
-        if (el.calibSubtitle) {
-          el.calibSubtitle.textContent = 'Court corners locked. Ready to analyze pickleball video.';
-        }
-        updateAnalyzeButtonState();
+        lockAdjustedCourtCorners(true);
         if (el.analyzeBtn && !el.analyzeBtn.disabled) {
           el.analyzeBtn.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
@@ -1109,9 +1282,96 @@
     }
     if (el.calibFrameSlider) {
       el.calibFrameSlider.addEventListener('input', (e) => {
+        if (el.calibModalFrameSlider) el.calibModalFrameSlider.value = e.target.value;
         seekCalibrationFrame(e.target.value);
       });
     }
+    if (el.calibExpandBtn) {
+      el.calibExpandBtn.addEventListener('click', openCalibrationExpandModal);
+    }
+    if (el.calibStageExpandBtn) {
+      el.calibStageExpandBtn.addEventListener('click', openCalibrationExpandModal);
+    }
+    if (el.calibExpandDialog) {
+      el.calibExpandDialog.addEventListener('close', () => {
+        moveStageTo(el.calibInlineWrap);
+        el.calibExpandDialog.returnValue = '';
+        drawCalibrationOverlay();
+      });
+    }
+    if (el.calibModalCloseBtn && el.calibExpandDialog) {
+      el.calibModalCloseBtn.addEventListener('click', () => {
+        el.calibExpandDialog.close('cancel');
+      });
+    }
+    if (el.calibModalDoneBtn && el.calibExpandDialog) {
+      el.calibModalDoneBtn.addEventListener('click', () => {
+        lockAdjustedCourtCorners(true);
+        el.calibExpandDialog.close('done');
+      });
+    }
+    if (el.calibModalFrameSlider) {
+      el.calibModalFrameSlider.addEventListener('input', (e) => {
+        if (el.calibFrameSlider) el.calibFrameSlider.value = e.target.value;
+        seekCalibrationFrame(e.target.value);
+      });
+    }
+    if (el.calibModalRedetectBtn) {
+      el.calibModalRedetectBtn.addEventListener('click', () => {
+        runBrowserCourtAutoDetect();
+      });
+    }
+    if (el.calibModalResetBtn) {
+      el.calibModalResetBtn.addEventListener('click', resetCourtPinsToDefault);
+    }
+
+    document.querySelectorAll('.calib-pin-select-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setActiveCalibPin(btn.getAttribute('data-pin-idx'));
+      });
+    });
+
+    const nudgeActivePin = (dx, dy) => {
+      const idx = state.calibActivePin;
+      if (idx < 0 || idx > 3 || !Array.isArray(state.courtCorners[idx])) return;
+      const step = 0.003;
+      const nx = Math.max(0.01, Math.min(0.99, state.courtCorners[idx][0] + dx * step));
+      const ny = Math.max(0.01, Math.min(0.99, state.courtCorners[idx][1] + dy * step));
+      state.courtCorners[idx] = [nx, ny];
+      lockAdjustedCourtCorners(false);
+      drawCalibrationOverlay();
+    };
+
+    document.querySelectorAll('.calib-nudge-btn').forEach((btn) => {
+      const dx = Number(btn.getAttribute('data-nudge-dx')) || 0;
+      const dy = Number(btn.getAttribute('data-nudge-dy')) || 0;
+      let holdTimer = null;
+      let holdInterval = null;
+      let lastPointerNudgeAt = 0;
+
+      const stopHold = () => {
+        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+        if (holdInterval) { clearInterval(holdInterval); holdInterval = null; }
+      };
+
+      btn.addEventListener('pointerdown', (evt) => {
+        evt.preventDefault();
+        lastPointerNudgeAt = Date.now();
+        nudgeActivePin(dx, dy);
+        stopHold();
+        holdTimer = setTimeout(() => {
+          holdInterval = setInterval(() => nudgeActivePin(dx, dy), 55);
+        }, 280);
+      });
+      btn.addEventListener('pointerup', stopHold);
+      btn.addEventListener('pointercancel', stopHold);
+      btn.addEventListener('pointerleave', stopHold);
+      btn.addEventListener('click', () => {
+        // Support keyboard activation (Enter/Space) without double-firing pointer taps
+        if (Date.now() - lastPointerNudgeAt < 350) return;
+        nudgeActivePin(dx, dy);
+      });
+    });
 
     bindCornerPinCanvas(
       el.courtCalibCanvas,
@@ -1121,14 +1381,9 @@
       (idx) => { state.calibDragIdx = idx; },
       drawCalibrationOverlay,
       () => {
-        state.courtConfirmed = true;
-        state.courtDetectSource = 'adjusted';
-        setCalibBadge('locked', 'Adjusted & Locked ✓');
-        if (el.calibSubtitle) {
-          el.calibSubtitle.textContent = 'Custom corner adjustment locked. Ready to analyze pickleball video.';
-        }
-        updateAnalyzeButtonState();
-      }
+        lockAdjustedCourtCorners(false);
+      },
+      setActiveCalibPin
     );
 
     bindCornerPinCanvas(
