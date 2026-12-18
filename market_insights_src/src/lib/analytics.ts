@@ -741,14 +741,10 @@ export function buildDayTimeGrid(meets: MeetRecord[], windowMode: WindowMode): D
   let rowSpecs: Array<{ rowKey: string; rowLabel: string; subLabel?: string }>;
 
   if (isPrimary) {
-    const extraDates = Array.from(
-      new Set(
-        meets
-          .map((m) => m.date)
-          .filter((d): d is string => Boolean(d) && !(PRIMARY_DATES as readonly string[]).includes(d))
-      )
+    const presentDates = Array.from(
+      new Set(meets.map((m) => m.date).filter((d): d is string => Boolean(d)))
     ).sort();
-    const dates = [...PRIMARY_DATES, ...extraDates];
+    const dates = presentDates.length > 0 ? presentDates : [...PRIMARY_DATES];
     rowSpecs = dates.map((d) => {
       const formatted = formatDateRowLabel(d);
       return {
