@@ -100,6 +100,9 @@
     calibFrameTime: document.getElementById('calib-frame-time'),
     calibRedetectBtn: document.getElementById('calib-redetect-btn'),
     calibResetBtn: document.getElementById('calib-reset-btn'),
+    calibPresetSelect: document.getElementById('calib-preset-select'),
+    calibSavePresetBtn: document.getElementById('calib-save-preset-btn'),
+    calibDeletePresetBtn: document.getElementById('calib-delete-preset-btn'),
     calibConfirmBtn: document.getElementById('calib-confirm-btn'),
     calibConfirmLabel: document.getElementById('calib-confirm-label'),
     calibStage: document.getElementById('calib-stage'),
@@ -956,8 +959,57 @@
     updateAnalyzeButtonState();
   }
 
+  const COURT_PRESETS_KEY = 'ljp_court_presets_v1';
+
+  function loadSavedCourtPresets() {
+    try {
+      const raw = window.localStorage ? window.localStorage.getItem(COURT_PRESETS_KEY) : null;
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (item) => item && typeof item.name === 'string' && item.name.trim()
+          && Array.isArray(item.corners) && item.corners.length === 4
+          && item.corners.every((pt) => Array.isArray(pt) && pt.length === 2
+            && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+      );
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveCourtPresets(presets) {
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem(COURT_PRESETS_KEY, JSON.stringify(presets.slice(0, 25)));
+      }
+    } catch (_) {}
+  }
+
+  function renderCourtPresetOptions(selectedName) {
+    if (!el.calibPresetSelect) return;
+    const presets = loadSavedCourtPresets();
+    el.calibPresetSelect.innerHTML = '';
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = presets.length ? `Saved Courts (${presets.length})` : 'Saved Courts...';
+    el.calibPresetSelect.appendChild(placeholder);
+    for (const preset of presets) {
+      const opt = document.createElement('option');
+      opt.value = preset.name;
+      opt.textContent = preset.name;
+      el.calibPresetSelect.appendChild(opt);
+    }
+    const hasMatch = Boolean(selectedName && presets.some((p) => p.name === selectedName));
+    el.calibPresetSelect.value = hasMatch ? selectedName : '';
+    if (el.calibDeletePresetBtn) {
+      el.calibDeletePresetBtn.classList.toggle('view-hidden', !hasMatch);
+    }
+  }
+
   function initCalibrationControls() {
     if (!el.courtCalibCanvas) return;
+
+    renderCourtPresetOptions('');
 
     if (el.calibModeAuto) {
       el.calibModeAuto.addEventListener('click', () => setCalibrationMode('auto'));
@@ -973,6 +1025,65 @@
         setCalibBadge('manual', 'Reset · Verify Pins');
         drawCalibrationOverlay();
         updateAnalyzeButtonState();
+      });
+    }
+    if (el.calibPresetSelect) {
+      el.calibPresetSelect.addEventListener('change', () => {
+        const name = el.calibPresetSelect.value;
+        if (el.calibDeletePresetBtn) {
+          el.calibDeletePresetBtn.classList.toggle('view-hidden', !name);
+        }
+        if (!name) return;
+        const preset = loadSavedCourtPresets().find((p) => p.name === name);
+        if (!preset) return;
+        state.courtCorners = preset.corners.map((pt) => [Number(pt[0]), Number(pt[1])]);
+        state.courtConfirmed = true;
+        state.courtDetectSource = 'adjusted';
+        setCalibBadge('locked', `Preset: ${preset.name} ✓`);
+        if (el.calibSubtitle) {
+          el.calibSubtitle.textContent = `Loaded preset "${preset.name}". Ready to analyze or fine-tune pins.`;
+        }
+        drawCalibrationOverlay();
+        updateAnalyzeButtonState();
+      });
+    }
+    if (el.calibSavePresetBtn) {
+      el.calibSavePresetBtn.addEventListener('click', () => {
+        if (!Array.isArray(state.courtCorners) || state.courtCorners.length !== 4) return;
+        const current = el.calibPresetSelect ? el.calibPresetSelect.value : '';
+        const entered = window.prompt(
+          'Save these 4 court corners as a preset (e.g. KWC Court 3 Diagonal):',
+          current || 'KWC Court'
+        );
+        if (!entered) return;
+        const cleanName = entered.trim();
+        if (!cleanName) return;
+        const normalizedCorners = state.courtCorners.map((pt) => [
+          Number(Number(pt[0]).toFixed(4)),
+          Number(Number(pt[1]).toFixed(4)),
+        ]);
+        const next = loadSavedCourtPresets().filter(
+          (p) => p.name.toLowerCase() !== cleanName.toLowerCase()
+        );
+        next.unshift({ name: cleanName, corners: normalizedCorners, savedAt: Date.now() });
+        saveCourtPresets(next);
+        renderCourtPresetOptions(cleanName);
+        state.courtConfirmed = true;
+        state.courtDetectSource = 'adjusted';
+        setCalibBadge('locked', `Saved: ${cleanName} ✓`);
+        if (el.calibSubtitle) {
+          el.calibSubtitle.textContent = `Saved preset "${cleanName}" and locked court corners.`;
+        }
+        updateAnalyzeButtonState();
+      });
+    }
+    if (el.calibDeletePresetBtn) {
+      el.calibDeletePresetBtn.addEventListener('click', () => {
+        if (!el.calibPresetSelect || !el.calibPresetSelect.value) return;
+        const targetName = el.calibPresetSelect.value;
+        const next = loadSavedCourtPresets().filter((p) => p.name !== targetName);
+        saveCourtPresets(next);
+        renderCourtPresetOptions('');
       });
     }
     if (el.calibRedetectBtn) {
