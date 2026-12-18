@@ -1,24 +1,352 @@
-"""Auto-clip match highlight reel segmentation and FFmpeg rendering."""
+"""Auto-clip match highlight reel segmentation, 3-signal rally fusion, and FFmpeg rendering."""
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
+
+
+def detect_audio_paddle_hits(
+    ffmpeg_bin: str,
+    input_path: str,
+    duration_sec: float = 0.0,
+) -> List[float]:
+    """Extract 16 kHz bandpass-filtered mono PCM and detect sharp paddle pop transients."""
+    if not input_path or not os.path.isfile(input_path):
+        return []
+
+    cmd = [
+        ffmpeg_bin,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        input_path,
+        "-vn",
+        "-af",
+        "highpass=f=1100,lowpass=f=4800",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "pipe:1",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=45,
+        )
+    except Exception:
+        return []
+
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+
+    raw = proc.stdout
+    n_bytes = len(raw) - (len(raw) % 2)
+    if n_bytes < 640:  # < 20 ms at 16 kHz
+        return []
+
+    samples = np.frombuffer(raw[:n_bytes], dtype=np.int16).astype(np.float32) / 32768.0
+    sr = 16000.0
+    win = 320   # 20 ms
+    hop = 160   # 10 ms
+    if samples.shape[0] < win:
+        return []
+
+    frames = np.lib.stride_tricks.sliding_window_view(samples, win)[::hop]
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    n_frames = rms.shape[0]
+    if n_frames < 3:
+        return []
+
+    # Rolling ~0.5s median floor suppresses sustained chatter, wind, and hum
+    half_med = 25
+    padded = np.pad(rms, (half_med, half_med), mode="edge")
+    med_windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * half_med + 1)
+    floor_rms = np.median(med_windows, axis=1)
+
+    global_floor = float(np.percentile(rms, 35))
+    min_abs_rms = max(0.008, global_floor * 2.5)
+    min_excess = max(0.005, global_floor * 1.5)
+
+    # Candidate impulsive local maxima rising sharply above local 0.5s median floor
+    candidates: List[Tuple[float, int]] = []
+    for i in range(1, n_frames - 1):
+        val = float(rms[i])
+        if val < min_abs_rms:
+            continue
+        if val < float(rms[i - 1]) or val < float(rms[i + 1]):
+            continue
+        local_floor = float(floor_rms[i])
+        if val >= max(min_abs_rms, local_floor * 3.2) and (val - local_floor) >= min_excess:
+            candidates.append((val, i))
+
+    if not candidates:
+        return []
+
+    # Greedy peak picking by strongest energy first with >= 0.22s spacing
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    min_spacing_sec = 0.22
+    accepted_times: List[float] = []
+    dur_limit = float(duration_sec or 0.0)
+
+    for _, frame_i in candidates:
+        t_sec = (frame_i * hop + win * 0.5) / sr
+        if dur_limit > 0.0 and t_sec > dur_limit:
+            continue
+        if any(abs(t_sec - prev_t) < min_spacing_sec for prev_t in accepted_times):
+            continue
+        accepted_times.append(round(t_sec, 3))
+
+    accepted_times.sort()
+    return accepted_times
+
+
+def _mask_to_intervals(mask: np.ndarray, step: float, dur_limit: float) -> List[Tuple[float, float]]:
+    """Extract contiguous True intervals (start_sec, end_sec) from a boolean timeline mask."""
+    intervals: List[Tuple[float, float]] = []
+    n = len(mask)
+    in_seg = False
+    start_b = 0
+    for b in range(n):
+        if mask[b] and not in_seg:
+            in_seg = True
+            start_b = b
+        elif not mask[b] and in_seg:
+            in_seg = False
+            s = start_b * step
+            e = min(dur_limit, b * step)
+            if e > s:
+                intervals.append((s, e))
+    if in_seg:
+        s = start_b * step
+        e = min(dur_limit, n * step)
+        if e > s:
+            intervals.append((s, e))
+    return intervals
+
+
+def _mark_interval(mask: np.ndarray, s: float, e: float, step: float) -> None:
+    n = len(mask)
+    if n == 0 or e <= s:
+        return
+    b0 = max(0, min(n - 1, int(math.floor(s / step))))
+    b1 = max(b0, min(n - 1, int(math.ceil(e / step)) - 1))
+    mask[b0 : b1 + 1] = True
+
+
+def fuse_rally_activity(
+    rally_events: Optional[Sequence[Dict[str, Any]]],
+    duration_sec: float,
+    ball_points: Optional[Sequence[Any]] = None,
+    frame_assignments: Optional[Dict[int, List[Dict[str, Any]]]] = None,
+    audio_hit_times: Optional[Sequence[float]] = None,
+    ball_detected_pct: Optional[float] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Fuse ball trajectory rallies, acoustic paddle pops, and player footwork into active intervals."""
+    dur_limit = max(0.0, float(duration_sec or 0.0))
+    hits = sorted(
+        float(t) for t in (audio_hit_times or [])
+        if 0.0 <= float(t) <= (dur_limit if dur_limit > 0.0 else float(t))
+    )
+    if dur_limit <= 0.0:
+        return [], {"signals_used": [], "audio_hits_detected": len(hits)}
+
+    step = 0.1
+    n_bins = max(1, int(math.ceil(dur_limit / step)))
+    anchor_mask = np.zeros(n_bins, dtype=bool)
+    signals_used: List[str] = []
+    has_ball_signal = False
+    has_audio_signal = False
+    has_player_signal = False
+
+    # 1a) Ball trajectory rally anchors
+    for ev in rally_events or []:
+        s = max(0.0, min(dur_limit, float(ev.get("start_sec", 0.0))))
+        e = max(s, min(dur_limit, float(ev.get("end_sec", s))))
+        if e - s >= 0.05:
+            _mark_interval(anchor_mask, s, e, step)
+            has_ball_signal = True
+
+    # 1b) Acoustic paddle-hit bursts (>= 2 hits within 2.8s of each other)
+    if len(hits) >= 2:
+        cluster: List[float] = [hits[0]]
+        for h in hits[1:]:
+            if (h - cluster[-1]) <= 2.8:
+                cluster.append(h)
+            else:
+                if len(cluster) >= 2:
+                    _mark_interval(anchor_mask, cluster[0], cluster[-1], step)
+                    has_audio_signal = True
+                cluster = [h]
+        if len(cluster) >= 2:
+            _mark_interval(anchor_mask, cluster[0], cluster[-1], step)
+            has_audio_signal = True
+
+    active_mask = anchor_mask.copy()
+
+    # 2a) Trailing audio continuation: extend active rally through hits spaced <= 2.5s apart
+    if hits and np.any(active_mask):
+        intervals = _mask_to_intervals(active_mask, step, dur_limit)
+        for s, e in intervals:
+            cur_end = e
+            changed = True
+            while changed:
+                changed = False
+                for h in hits:
+                    if (cur_end - 0.5) <= h <= (cur_end + 2.5) and h > cur_end:
+                        _mark_interval(active_mask, cur_end, h, step)
+                        cur_end = min(dur_limit, h)
+                        has_audio_signal = True
+                        changed = True
+
+    # 2b) Active player footwork mask (bridges mid-rally gaps & extends <= 2.0s past anchor; never standalone)
+    if frame_assignments and np.any(active_mask):
+        frame_to_time: Dict[int, float] = {}
+        if ball_points:
+            for pt in ball_points:
+                frame_to_time[int(pt.frame_idx)] = float(pt.time_sec)
+
+        max_fidx = max((int(k) for k in frame_assignments.keys()), default=0)
+        est_fps = 15.0
+        if not frame_to_time and max_fidx > 0 and (max_fidx / 15.0) > dur_limit + 0.5:
+            est_fps = max(1.0, max_fidx / dur_limit)
+
+        player_mask = np.zeros(n_bins, dtype=bool)
+        for f_idx, plist in frame_assignments.items():
+            if not plist:
+                continue
+            speeds = [float(p.get("speed_ms", 0.0)) for p in plist if isinstance(p, dict)]
+            if not speeds:
+                continue
+            is_active_footwork = (max(speeds) >= 1.35) or (sum(1 for spd in speeds if spd >= 0.75) >= 2)
+            if not is_active_footwork:
+                continue
+
+            if int(f_idx) in frame_to_time:
+                t_sec = frame_to_time[int(f_idx)]
+            elif isinstance(plist[0], dict) and "time_sec" in plist[0]:
+                t_sec = float(plist[0]["time_sec"])
+            else:
+                t_sec = float(f_idx) / est_fps
+
+            if 0.0 <= t_sec <= dur_limit:
+                b_center = max(0, min(n_bins - 1, int(round(t_sec / step))))
+                b_lo = max(0, b_center - 2)
+                b_hi = min(n_bins - 1, b_center + 2)
+                player_mask[b_lo : b_hi + 1] = True
+
+        if np.any(player_mask):
+            intervals = _mask_to_intervals(active_mask, step, dur_limit)
+
+            # Bridge mid-rally gaps where players remain actively moving
+            for (s1, e1), (s2, e2) in zip(intervals[:-1], intervals[1:]):
+                gap = s2 - e1
+                if 0.0 < gap <= 6.0:
+                    b0 = max(0, min(n_bins - 1, int(math.floor(e1 / step))))
+                    b1 = max(b0, min(n_bins - 1, int(math.ceil(s2 / step)) - 1))
+                    seg_pm = player_mask[b0 : b1 + 1]
+                    if len(seg_pm) > 0:
+                        coverage = float(np.mean(seg_pm))
+                        # Check max consecutive inactive run inside the gap (<= 0.8s)
+                        max_dead_run = 0
+                        cur_run = 0
+                        for flag in seg_pm:
+                            if not flag:
+                                cur_run += 1
+                                if cur_run > max_dead_run:
+                                    max_dead_run = cur_run
+                            else:
+                                cur_run = 0
+                        if coverage >= 0.65 and max_dead_run <= 8:
+                            _mark_interval(active_mask, e1, s2, step)
+                            has_player_signal = True
+
+            # Extend up to 2.0s past the last ball/audio anchor while footwork continues
+            intervals = _mask_to_intervals(active_mask, step, dur_limit)
+            for _, e in intervals:
+                b_start = max(0, min(n_bins - 1, int(math.floor(e / step))))
+                b_limit = max(b_start, min(n_bins - 1, int(math.floor(min(dur_limit, e + 2.0) / step))))
+                last_true = -1
+                dead_streak = 0
+                for b in range(b_start, b_limit + 1):
+                    if player_mask[b]:
+                        last_true = b
+                        dead_streak = 0
+                    else:
+                        dead_streak += 1
+                        if dead_streak > 3:  # > 0.3s stop ends trailing extension
+                            break
+                if last_true > b_start:
+                    ext_end = min(dur_limit, (last_true + 1) * step)
+                    if ext_end > e:
+                        _mark_interval(active_mask, e, ext_end, step)
+                        has_player_signal = True
+
+    # 2c) Adaptive gap bridge: 3.5s when ball_detected_pct < 40% (or None), else 2.6s
+    adaptive_gap = 3.5 if (ball_detected_pct is None or float(ball_detected_pct) < 40.0) else 2.6
+    raw_intervals = _mask_to_intervals(active_mask, step, dur_limit)
+    merged_intervals: List[Tuple[float, float]] = []
+    for s, e in raw_intervals:
+        if merged_intervals and (s - merged_intervals[-1][1]) <= adaptive_gap:
+            merged_intervals[-1] = (merged_intervals[-1][0], max(merged_intervals[-1][1], e))
+        else:
+            merged_intervals.append((s, e))
+
+    fused_rallies: List[Dict[str, Any]] = []
+    for s, e in merged_intervals:
+        dur = max(0.0, e - s)
+        if dur < 0.25:
+            continue
+        fused_rallies.append(
+            {
+                "index": len(fused_rallies) + 1,
+                "start_sec": round(s, 2),
+                "end_sec": round(e, 2),
+                "duration_sec": round(dur, 2),
+            }
+        )
+
+    if has_ball_signal:
+        signals_used.append("ball")
+    if has_audio_signal:
+        signals_used.append("audio")
+    if has_player_signal:
+        signals_used.append("player_motion")
+
+    fusion_info = {
+        "signals_used": signals_used,
+        "audio_hits_detected": int(len(hits)),
+    }
+    return fused_rallies, fusion_info
+
 
 def build_highlight_segments(
     rally_events: Sequence[Dict[str, Any]],
     duration_sec: float,
-    pre_pad: float = 0.8,
-    post_pad: float = 1.0,
-    merge_gap: float = 1.2,
+    pre_pad: float = 1.5,
+    post_pad: float = 2.8,
+    merge_gap: float = 2.2,
+    source_rallies: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, float]]]:
     """Pad, merge, and map rally events into contiguous highlight reel segments.
 
     Returns (segments, rally_reel_map) where rally_reel_map maps stringified
     rally indices (e.g. "1") to {"reel_start_sec": ..., "reel_end_sec": ...}.
+    When source_rallies is provided, rally_reel_map maps every original rally index
+    onto the fused segments.
     """
     dur_limit = float(duration_sec or 0.0)
     if not rally_events or dur_limit <= 0.0:
@@ -68,10 +396,11 @@ def build_highlight_segments(
             )
 
     segments: List[Dict[str, Any]] = []
+    raw_bounds: List[Tuple[float, float, float, float]] = []
     rally_reel_map: Dict[str, Dict[str, float]] = {}
     reel_cursor = 0.0
 
-    for seg_idx, seg in enumerate(merged, start=1):
+    for seg in merged:
         s = float(seg["start"])
         e = float(seg["end"])
         seg_dur = max(0.0, e - s)
@@ -82,18 +411,20 @@ def build_highlight_segments(
         reel_cursor = reel_end
 
         rally_indices: List[int] = []
-        for r_idx, r_start, r_end in seg["rallies"]:
-            rally_indices.append(r_idx)
-            r_reel_start = max(reel_start, min(reel_end, reel_start + (r_start - s)))
-            r_reel_end = max(r_reel_start, min(reel_end, reel_start + (r_end - s)))
-            rally_reel_map[str(r_idx)] = {
-                "reel_start_sec": round(r_reel_start, 2),
-                "reel_end_sec": round(r_reel_end, 2),
-            }
+        if source_rallies is None:
+            for r_idx, r_start, r_end in seg["rallies"]:
+                rally_indices.append(r_idx)
+                r_reel_start = max(reel_start, min(reel_end, reel_start + (r_start - s)))
+                r_reel_end = max(r_reel_start, min(reel_end, reel_start + (r_end - s)))
+                rally_reel_map[str(r_idx)] = {
+                    "reel_start_sec": round(r_reel_start, 2),
+                    "reel_end_sec": round(r_reel_end, 2),
+                }
 
+        raw_bounds.append((s, e, reel_start, reel_end))
         segments.append(
             {
-                "index": seg_idx,
+                "index": len(segments) + 1,
                 "start_sec": round(s, 2),
                 "end_sec": round(e, 2),
                 "duration_sec": round(seg_dur, 2),
@@ -102,6 +433,35 @@ def build_highlight_segments(
                 "rally_indices": rally_indices,
             }
         )
+
+    if source_rallies is not None and segments:
+        for pos, ev in enumerate(source_rallies):
+            r_idx = int(ev.get("index", pos + 1))
+            r_start = max(0.0, min(dur_limit, float(ev.get("start_sec", 0.0))))
+            r_end = max(r_start, min(dur_limit, float(ev.get("end_sec", r_start))))
+            best_seg_i = 0
+            best_overlap = -1.0
+            best_dist = float("inf")
+            for seg_i, (s, e, _, _) in enumerate(raw_bounds):
+                overlap = min(e, r_end) - max(s, r_start)
+                if overlap > best_overlap:
+                    best_overlap = overlap
+                    best_seg_i = seg_i
+                dist = min(abs(r_start - s), abs(r_end - e))
+                if best_overlap <= 0.0 and dist < best_dist:
+                    best_dist = dist
+                    if overlap >= 0.0 or best_overlap < 0.0:
+                        best_seg_i = seg_i
+
+            s, e, reel_start, reel_end = raw_bounds[best_seg_i]
+            if r_idx not in segments[best_seg_i]["rally_indices"]:
+                segments[best_seg_i]["rally_indices"].append(r_idx)
+            r_reel_start = max(reel_start, min(reel_end, reel_start + (r_start - s)))
+            r_reel_end = max(r_reel_start, min(reel_end, reel_start + (r_end - s)))
+            rally_reel_map[str(r_idx)] = {
+                "reel_start_sec": round(r_reel_start, 2),
+                "reel_end_sec": round(r_reel_end, 2),
+            }
 
     return segments, rally_reel_map
 
@@ -137,6 +497,8 @@ def _normalize_segments(
             raw_indices = seg.get("rally_indices")
             if isinstance(raw_indices, (list, tuple)) and len(raw_indices) > 0:
                 rally_indices = [int(x) for x in raw_indices]
+            elif "rally_indices" in seg:
+                rally_indices = []
             else:
                 rally_indices = [int(seg.get("index", idx_0 + 1))]
         elif isinstance(seg, (list, tuple)) and len(seg) >= 2:
@@ -176,17 +538,26 @@ def _normalize_segments(
 
 
 def _build_filter_script(segments: Sequence[Dict[str, Any]], use_audio: bool) -> str:
-    """Build an FFmpeg filter_complex_script concatenating trimmed video (and audio) clips."""
+    """Build an FFmpeg filter script concatenating trimmed video and micro-faded audio clips."""
     lines: List[str] = []
     concat_inputs: List[str] = []
 
     for i, seg in enumerate(segments):
         s = float(seg["_raw_start"])
         e = float(seg["_raw_end"])
+        seg_dur = max(0.0, e - s)
         lines.append(f"[0:v]trim=start={s:.3f}:end={e:.3f},setpts=PTS-STARTPTS[v{i}];")
         concat_inputs.append(f"[v{i}]")
         if use_audio:
-            lines.append(f"[0:a]atrim=start={s:.3f}:end={e:.3f},asetpts=PTS-STARTPTS[a{i}];")
+            fade_d = round(min(0.12, seg_dur / 4.0), 3)
+            out_st = round(max(0.0, seg_dur - fade_d), 3)
+            if fade_d >= 0.005:
+                lines.append(
+                    f"[0:a]atrim=start={s:.3f}:end={e:.3f},asetpts=PTS-STARTPTS,"
+                    f"afade=t=in:st=0:d={fade_d:.3f},afade=t=out:st={out_st:.3f}:d={fade_d:.3f}[a{i}];"
+                )
+            else:
+                lines.append(f"[0:a]atrim=start={s:.3f}:end={e:.3f},asetpts=PTS-STARTPTS[a{i}];")
             concat_inputs.append(f"[a{i}]")
 
     n = len(segments)
@@ -301,10 +672,13 @@ def render_highlight_reel(
     threads: int = 4,
     enabled: bool = True,
     rally_reel_map: Optional[Dict[str, Dict[str, float]]] = None,
+    fusion_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Render Highlights.mp4 via FFmpeg filter_complex_script and return highlight metadata."""
+    """Render Highlights.mp4 via FFmpeg filter script and return highlight metadata."""
     filename = os.path.basename(output_path) or "Highlights.mp4"
     orig_dur = round(max(0.0, float(duration_sec or 0.0)), 2)
+    signals_used = list((fusion_info or {}).get("signals_used", []))
+    audio_hits_detected = int((fusion_info or {}).get("audio_hits_detected", 0))
 
     def _fail(reason: str) -> Dict[str, Any]:
         return {
@@ -318,6 +692,8 @@ def render_highlight_reel(
             "dead_time_removed_sec": 0.0,
             "time_saved_pct": 0.0,
             "audio_preserved": False,
+            "signals_used": signals_used,
+            "audio_hits_detected": audio_hits_detected,
             "segments": [],
             "rally_reel_map": {},
         }
@@ -387,7 +763,7 @@ def render_highlight_reel(
                 "reel_end_sec": seg["reel_end_sec"],
             }
 
-    final_map = dict(rally_reel_map) if rally_reel_map else computed_map
+    final_map = dict(rally_reel_map) if rally_reel_map is not None else computed_map
 
     return {
         "enabled": True,
@@ -399,6 +775,8 @@ def render_highlight_reel(
         "dead_time_removed_sec": dead_removed,
         "time_saved_pct": saved_pct,
         "audio_preserved": bool(audio_preserved),
+        "signals_used": signals_used,
+        "audio_hits_detected": audio_hits_detected,
         "segments": public_segments,
         "rally_reel_map": final_map,
     }

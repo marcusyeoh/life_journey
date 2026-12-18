@@ -34,6 +34,9 @@ from analytics_core import (  # noqa: E402
 )
 from highlight_reel import (  # noqa: E402
     build_highlight_segments,
+    detect_audio_paddle_hits,
+    fuse_rally_activity,
+    probe_has_audio,
     render_highlight_reel,
 )
 from onnx_detectors import (  # noqa: E402
@@ -1038,7 +1041,28 @@ def run_pipeline(args: argparse.Namespace) -> int:
             ffmpeg_threads = max(1, int(os.environ.get("FFMPEG_THREADS", "4")))
         except ValueError:
             ffmpeg_threads = 4
-        hl_segments, rally_reel_map = build_highlight_segments(rally_events, actual_duration_sec)
+        audio_hit_times = (
+            detect_audio_paddle_hits(ffmpeg_bin, input_path, actual_duration_sec)
+            if probe_has_audio(ffmpeg_bin, input_path)
+            else []
+        )
+        ball_detected_pct = 100.0 * analytics.ball_detected_frames / max(processed_frames, 1)
+        fused_rallies, fusion_info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=actual_duration_sec,
+            ball_points=ball_analyzer.points,
+            frame_assignments=movement_tracker.frame_assignments,
+            audio_hit_times=audio_hit_times,
+            ball_detected_pct=ball_detected_pct,
+        )
+        hl_segments, rally_reel_map = build_highlight_segments(
+            fused_rallies,
+            actual_duration_sec,
+            pre_pad=1.5,
+            post_pad=2.8,
+            merge_gap=2.2,
+            source_rallies=rally_events,
+        )
         highlights_meta = render_highlight_reel(
             ffmpeg_bin,
             input_path,
@@ -1048,6 +1072,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             keep_audio=bool(filters.get("keep_audio", True)),
             threads=ffmpeg_threads,
             rally_reel_map=rally_reel_map,
+            fusion_info=fusion_info,
         )
     else:
         highlights_meta = {
@@ -1061,6 +1086,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
             "dead_time_removed_sec": 0.0,
             "time_saved_pct": 0.0,
             "audio_preserved": False,
+            "signals_used": [],
+            "audio_hits_detected": 0,
             "segments": [],
             "rally_reel_map": {},
         }

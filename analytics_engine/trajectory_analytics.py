@@ -567,7 +567,7 @@ class BallTrajectoryAnalyzer:
         img_diag = max(img_diag, 1e-6)
 
         # Precompute per-frame instantaneous speed (court m/s preferred, else normalized diag/sec)
-        max_step_dt = max(0.5, 4.0 / self.fps)
+        max_step_dt = max(0.6, 5.0 / self.fps)
         speed_ms_arr: List[Optional[float]] = [None] * n
         norm_speed_arr: List[Optional[float]] = [None] * n
 
@@ -575,6 +575,7 @@ class BallTrajectoryAnalyzer:
             i for i, pt in enumerate(points)
             if pt.court_m is not None or pt.image is not None
         ]
+        valid_ratio = len(valid_indices) / max(n, 1)
         for pos, idx in enumerate(valid_indices):
             pt = points[idx]
             best_ms: Optional[float] = None
@@ -625,7 +626,7 @@ class BallTrajectoryAnalyzer:
                     xs = [c[1][0] for c in c_pts]
                     ys = [c[1][1] for c in c_pts]
                     spread_m = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
-                    if spread_m < 1.0:
+                    if spread_m < 0.85:
                         loitering_arr[i] = True
             elif pt.image is not None:
                 i_pts = [(p.time_sec, p.image) for p in win_slice if p.image is not None]
@@ -633,11 +634,18 @@ class BallTrajectoryAnalyzer:
                     xs = [c[1][0] for c in i_pts]
                     ys = [c[1][1] for c in i_pts]
                     spread_norm = math.hypot(max(xs) - min(xs), max(ys) - min(ys)) / img_diag
-                    if spread_norm < 0.025:
+                    if spread_norm < 0.022:
                         loitering_arr[i] = True
 
-        # Per-frame active classification & time-based rally hysteresis
-        close_gap_sec = 1.8
+        # Per-frame active classification & adaptive time-based rally hysteresis
+        if valid_ratio >= 0.45:
+            close_gap_sec = 2.2
+        elif valid_ratio <= 0.15:
+            close_gap_sec = 3.6
+        else:
+            frac = (0.45 - valid_ratio) / (0.45 - 0.15)
+            close_gap_sec = 2.2 + frac * (3.6 - 2.2)
+
         rallies: List[Tuple[float, float]] = []
         active = False
         start_t = 0.0
@@ -657,8 +665,8 @@ class BallTrajectoryAnalyzer:
             s_ms = speed_ms_arr[i]
             s_norm = norm_speed_arr[i]
             fast_motion = (not loitering_arr[i]) and (
-                (s_ms is not None and s_ms >= 2.2)
-                or (s_ms is None and s_norm is not None and s_norm >= 0.08)
+                (s_ms is not None and s_ms >= 1.6)
+                or (s_ms is None and s_norm is not None and s_norm >= 0.055)
             )
             near_bounce = any(abs(pt.time_sec - bt) <= 0.35 for bt in bounce_times)
             is_active = (in_court and fast_motion) or near_bounce
