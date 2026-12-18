@@ -617,8 +617,20 @@
     }
     if (el.analyzeBtnLabel) {
       el.analyzeBtnLabel.textContent = needsCornerConfirm
-        ? 'Confirm Court Corners Below First'
+        ? 'Confirm Court Corners Above First'
         : 'Analyze Pickleball Video';
+    }
+    const step3Hint = document.getElementById('analyze-step3-hint');
+    if (step3Hint) {
+      if (!state.selectedFile || !state.fileValid) {
+        step3Hint.textContent = 'Select a video in Step 1 to begin.';
+      } else if (needsCornerConfirm) {
+        step3Hint.textContent = 'Confirm or adjust court corners in Step 2 above first.';
+      } else if (busy) {
+        step3Hint.textContent = 'Analysis in progress...';
+      } else {
+        step3Hint.textContent = 'All set — tap to start analysis.';
+      }
     }
     updateCalibrationConfirmUi();
   }

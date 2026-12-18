@@ -869,6 +869,31 @@ header.app-bar {
   transform: translateX(20px);
 }
 
+.analyze-step3-row {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border-gloss);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.analyze-step3-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.analyze-step3-row .analyze-cta {
+  width: 100%;
+}
+
+[data-theme="light"] .analyze-step3-row {
+  border-top-color: rgba(15, 23, 42, 0.10);
+}
+
 .analyze-cta {
   height: 52px;
   border-radius: 16px;
