@@ -151,9 +151,10 @@ class PickleballAnalytics:
         self._rally_active = False
         self._rally_frames = 0
         self._gap_frames = 0
-        self._gap_threshold = max(3, int(round(0.6 * self._fps)))
+        self._gap_threshold = max(3, int(round(2.2 * self._fps)))
         self._rallies: List[int] = []
         self._elapsed_frames = 0
+        self._precomputed_rallies: Optional[List[Dict[str, Any]]] = None
 
         # Dynamic zone polygons in canvas coords
         self._zone_polys: Dict[str, Optional[np.ndarray]] = {
@@ -207,7 +208,7 @@ class PickleballAnalytics:
         """Tune adaptive heatmap gain/gamma/contrast and rally gap threshold to processed fps."""
         self._total_frames = max(int(total_frames or 1), 1)
         self._fps = max(float(fps or 15.0), 1.0)
-        self._gap_threshold = max(3, int(round(0.6 * self._fps)))
+        self._gap_threshold = max(3, int(round(2.2 * self._fps)))
 
         ref_frames = self._fps * 300.0
         raw_gain = (ref_frames / self._total_frames) ** 0.5
@@ -464,23 +465,69 @@ class PickleballAnalytics:
         )
         return img
 
+    def set_rally_events(self, rally_events: Optional[Sequence[Dict[str, Any]]]) -> None:
+        """Use post-processed trajectory rallies so the HUD matches summary/timeline rally metrics."""
+        self._precomputed_rallies = [dict(ev) for ev in rally_events] if rally_events is not None else None
+
     def panel_rally_tempo(
         self,
         panel_size: Tuple[int, int],
         bounce_count: Optional[int] = None,
         peak_ball_kmh: Optional[float] = None,
+        current_time_sec: Optional[float] = None,
     ) -> np.ndarray:
         w, h = panel_size
         img = np.full((h, w, 3), (14, 19, 27), dtype=np.uint8)
 
         fps = float(self._fps or 15.0)
-        current_s = self._rally_frames / fps
-        hist_frames = self._rallies[:]
-        avg_s = (float(np.mean(hist_frames)) / fps) if hist_frames else 0.0
-        max_s = (float(np.max(hist_frames)) / fps) if hist_frames else 0.0
+        if self._precomputed_rallies is not None:
+            t = (
+                float(current_time_sec)
+                if current_time_sec is not None
+                else (self._elapsed_frames / fps)
+            )
+            completed = [
+                ev for ev in self._precomputed_rallies if float(ev.get("end_sec", 0.0)) <= t
+            ]
+            active_ev = next(
+                (
+                    ev
+                    for ev in self._precomputed_rallies
+                    if float(ev.get("start_sec", 0.0)) <= t <= float(ev.get("end_sec", 0.0))
+                ),
+                None,
+            )
+            rally_active = active_ev is not None
+            current_s = max(0.0, t - float(active_ev["start_sec"])) if active_ev else 0.0
+            current_shots = 0
+            if active_ev is not None:
+                shot_times = active_ev.get("shot_times") or []
+                max_ev_shots = int(active_ev.get("shots", len(shot_times)))
+                if shot_times:
+                    current_shots = min(
+                        max_ev_shots,
+                        sum(1 for st in shot_times if float(st) <= t + 0.05),
+                    )
+            hist_durs = [float(ev.get("duration_sec", 0.0)) for ev in completed]
+            rally_count = len(completed)
+            avg_s = float(np.mean(hist_durs)) if hist_durs else 0.0
+            max_s = float(np.max(hist_durs)) if hist_durs else 0.0
+            total_shots_so_far = (
+                sum(int(ev.get("shots", 0)) for ev in completed) + current_shots
+            )
+            elapsed_min = t / 60.0
+        else:
+            rally_active = self._rally_active
+            current_s = self._rally_frames / fps
+            hist_frames = self._rallies[:]
+            rally_count = len(hist_frames)
+            avg_s = (float(np.mean(hist_frames)) / fps) if hist_frames else 0.0
+            max_s = (float(np.max(hist_frames)) / fps) if hist_frames else 0.0
+            current_shots = 0
+            total_shots_so_far = 0
+            elapsed_min = (self._elapsed_frames / fps) / 60.0
 
-        elapsed_min = (self._elapsed_frames / fps) / 60.0
-        tempo = (len(hist_frames) / elapsed_min) if elapsed_min > 1e-6 else 0.0
+        tempo = (rally_count / elapsed_min) if elapsed_min > 1e-6 else 0.0
 
         cv2.putText(
             img, "Rally Length & Tempo", (10, 22),
@@ -490,13 +537,18 @@ class PickleballAnalytics:
         box_t = 36
         box_h = max(34, min(46, h // 5))
         cv2.rectangle(img, (10, box_t), (w - 10, box_t + box_h), (42, 52, 68), 1)
+        cur_txt = (
+            f"Current: {current_s:3.1f}s | {current_shots} sh"
+            if (rally_active and current_shots > 0)
+            else f"Current: {current_s:4.1f}s"
+        )
         cv2.putText(
             img,
-            f"Current: {current_s:4.1f}s",
+            cur_txt,
             (18, box_t + int(box_h * 0.68)),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.55,
-            (90, 230, 170) if self._rally_active else (160, 170, 180),
+            (90, 230, 170) if rally_active else (160, 170, 180),
             1,
             cv2.LINE_AA,
         )
@@ -534,7 +586,7 @@ class PickleballAnalytics:
         tempo_y = base_y + 2 * (bar_h + gap) + 22
         cv2.putText(
             img,
-            f"Rallies: {len(hist_frames)} | {tempo:4.1f}/min",
+            f"Rallies: {rally_count} | {tempo:4.1f}/min",
             (10, min(tempo_y, h - 10)),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.42,
@@ -542,10 +594,16 @@ class PickleballAnalytics:
             1,
             cv2.LINE_AA,
         )
-        if bounce_count is not None and tempo_y + 22 < h - 6:
+        if (bounce_count is not None or total_shots_so_far > 0) and tempo_y + 22 < h - 6:
+            if bounce_count is not None and total_shots_so_far > 0:
+                stats_txt = f"Bounces: {int(bounce_count)} | Shots: {total_shots_so_far}"
+            elif bounce_count is not None:
+                stats_txt = f"Bounces: {int(bounce_count)}"
+            else:
+                stats_txt = f"Shots: {total_shots_so_far}"
             cv2.putText(
                 img,
-                f"Bounces: {int(bounce_count)}",
+                stats_txt,
                 (10, tempo_y + 22),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.42,
@@ -742,6 +800,10 @@ class PickleballAnalytics:
         shortest_sec = round(float(np.min(durations_sec)), 2) if durations_sec else 0.0
         elapsed_min = max((max(self._elapsed_frames, processed_frames) / fps) / 60.0, 1e-6)
         tempo_per_min = round(rally_count / elapsed_min, 2)
+        shots_per_rally = [int(ev.get("shots", 0)) for ev in events_out if "shots" in ev]
+        total_shots = int(sum(shots_per_rally)) if shots_per_rally else 0
+        avg_shots = round(float(np.mean(shots_per_rally)), 2) if shots_per_rally else 0.0
+        longest_shots = int(np.max(shots_per_rally)) if shots_per_rally else 0
 
         pf = max(int(processed_frames), 1)
         kitchen_presence_pct = round(100.0 * self.frames_with_player_in_kitchen / pf, 1)
@@ -832,6 +894,9 @@ class PickleballAnalytics:
                 "shortest_sec": shortest_sec,
                 "tempo_per_min": tempo_per_min,
                 "durations_sec": durations_sec,
+                "total_shots": total_shots,
+                "avg_shots": avg_shots,
+                "longest_shots": longest_shots,
                 "events": events_out,
             },
             "bounces": bounces_out,

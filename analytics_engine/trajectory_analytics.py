@@ -148,6 +148,7 @@ class BallTrajectoryAnalyzer:
         self,
         records: Sequence[FrameRecord],
         detect_bounces: bool = True,
+        audio_hit_times: Optional[Sequence[float]] = None,
     ) -> Dict[str, Any]:
         """Run full cleaning, interpolation, bounce detection, speed & rally telemetry."""
         raw_points: List[BallPoint] = []
@@ -183,6 +184,12 @@ class BallTrajectoryAnalyzer:
         self.bounces = self._detect_bounces(interpolated) if detect_bounces else []
         self.ball_speed = self._compute_ball_speed(interpolated)
         self.rally_events = self._segment_rallies(interpolated, self.bounces)
+        self._count_rally_shots(
+            interpolated,
+            self.rally_events,
+            self.bounces,
+            audio_hit_times=audio_hit_times,
+        )
 
         return {
             "bounces": self.build_bounces_summary(),
@@ -711,6 +718,173 @@ class BallTrajectoryAnalyzer:
                 }
             )
         return events
+
+    def _count_rally_shots(
+        self,
+        points: Sequence[BallPoint],
+        rally_events: List[Dict[str, Any]],
+        bounces: Sequence[Dict[str, Any]],
+        audio_hit_times: Optional[Sequence[float]] = None,
+    ) -> None:
+        """Count shots/exchanges per rally via net crossings, non-bounce reversals, and gated audio pops."""
+        if not rally_events:
+            return
+
+        bounce_times_all = [
+            float(b["time_sec"]) for b in bounces if isinstance(b, dict) and "time_sec" in b
+        ]
+        audio_all = sorted(
+            float(t) for t in (audio_hit_times or []) if math.isfinite(float(t))
+        )
+
+        # Fallback image diagonal when court_m is missing
+        img_pts = [pt.image for pt in points if pt.image is not None]
+        if img_pts:
+            max_x = max(float(p[0]) for p in img_pts)
+            max_y = max(float(p[1]) for p in img_pts)
+            if max_x <= 1.05 and max_y <= 1.05:
+                img_diag = math.hypot(1.0, 1.0)
+            else:
+                img_diag = math.hypot(max(640.0, max_x), max(360.0, max_y))
+        else:
+            img_diag = math.hypot(1280.0, 720.0)
+        img_diag = max(img_diag, 1e-6)
+
+        net_deadband_m = 0.35
+        min_shot_gap_sec = 0.22
+
+        for ev in rally_events:
+            start_sec = float(ev.get("start_sec", 0.0))
+            end_sec = float(ev.get("end_sec", start_sec))
+            w_start = start_sec - 0.15
+            w_end = end_sec + 0.15
+
+            win_pts = [pt for pt in points if w_start <= pt.time_sec <= w_end]
+            win_bounces = [bt for bt in bounce_times_all if w_start <= bt <= w_end]
+            win_audio = [ta for ta in audio_all if w_start <= ta <= w_end]
+
+            # Step A: Net crossings in calibrated court meters (immune to floor bounces)
+            crossing_times: List[float] = []
+            last_side: Optional[str] = None
+            last_side_t: Optional[float] = None
+            last_cross_t = -1e9
+
+            for pt in win_pts:
+                if pt.court_m is None:
+                    continue
+                ym = float(pt.court_m[1])
+                if ym < NET_Y_M - net_deadband_m:
+                    side = "far"
+                elif ym > NET_Y_M + net_deadband_m:
+                    side = "near"
+                else:
+                    continue
+
+                if last_side is not None and side != last_side:
+                    t_cross = (
+                        0.5 * (last_side_t + pt.time_sec)
+                        if last_side_t is not None
+                        else pt.time_sec
+                    )
+                    if (t_cross - last_cross_t) >= min_shot_gap_sec:
+                        crossing_times.append(round(t_cross, 2))
+                        last_cross_t = t_cross
+
+                last_side = side
+                last_side_t = pt.time_sec
+
+            shot_times: List[float] = list(crossing_times)
+            last_crossing = crossing_times[-1] if crossing_times else -1e9
+
+            # Step B: Non-bounce trajectory reversals (only when not already paired with a net crossing)
+            def _has_crossing_soon(t_val: float) -> bool:
+                return any(0.0 <= (tc - t_val) <= 0.90 for tc in crossing_times)
+
+            valid_c = [pt for pt in win_pts if pt.court_m is not None]
+            if len(valid_c) >= 3:
+                for idx in range(1, len(valid_c) - 1):
+                    p0, p1, p2 = valid_c[idx - 1], valid_c[idx], valid_c[idx + 1]
+                    assert p0.court_m is not None and p1.court_m is not None and p2.court_m is not None
+                    dx1 = float(p1.court_m[0]) - float(p0.court_m[0])
+                    dy1 = float(p1.court_m[1]) - float(p0.court_m[1])
+                    dx2 = float(p2.court_m[0]) - float(p1.court_m[0])
+                    dy2 = float(p2.court_m[1]) - float(p1.court_m[1])
+                    n1 = math.hypot(dx1, dy1)
+                    n2 = math.hypot(dx2, dy2)
+                    if n1 < 0.35 or n2 < 0.35:
+                        continue
+                    cos_angle = (dx1 * dx2 + dy1 * dy2) / (n1 * n2)
+                    if cos_angle >= -0.25:
+                        continue
+                    t_rev = float(p1.time_sec)
+                    if any(abs(t_rev - bt) <= 0.20 for bt in win_bounces):
+                        continue
+                    if any(abs(t_rev - st) < 0.25 for st in shot_times):
+                        continue
+                    if _has_crossing_soon(t_rev):
+                        continue
+                    if (t_rev > last_crossing and crossing_times) or any(
+                        abs(t_rev - ta) <= 0.20 for ta in win_audio
+                    ):
+                        shot_times.append(round(t_rev, 2))
+            else:
+                valid_i = [pt for pt in win_pts if pt.image is not None]
+                min_px = 0.015 * img_diag
+                for idx in range(1, len(valid_i) - 1):
+                    p0, p1, p2 = valid_i[idx - 1], valid_i[idx], valid_i[idx + 1]
+                    assert p0.image is not None and p1.image is not None and p2.image is not None
+                    dx1 = float(p1.image[0]) - float(p0.image[0])
+                    dy1 = float(p1.image[1]) - float(p0.image[1])
+                    dx2 = float(p2.image[0]) - float(p1.image[0])
+                    dy2 = float(p2.image[1]) - float(p1.image[1])
+                    n1 = math.hypot(dx1, dy1)
+                    n2 = math.hypot(dx2, dy2)
+                    if n1 < min_px or n2 < min_px:
+                        continue
+                    cos_angle = (dx1 * dx2 + dy1 * dy2) / (n1 * n2)
+                    if cos_angle >= -0.25:
+                        continue
+                    t_rev = float(p1.time_sec)
+                    if any(abs(t_rev - bt) <= 0.20 for bt in win_bounces):
+                        continue
+                    if any(abs(t_rev - st) < 0.25 for st in shot_times):
+                        continue
+                    if _has_crossing_soon(t_rev):
+                        continue
+                    if (not crossing_times) or (t_rev > last_crossing) or any(
+                        abs(t_rev - ta) <= 0.20 for ta in win_audio
+                    ):
+                        shot_times.append(round(t_rev, 2))
+
+            # Step C: Gated audio paddle pops (fills occlusion gaps or trailing final hit only)
+            raw_ball_times = [
+                pt.time_sec
+                for pt in win_pts
+                if not pt.interpolated and (pt.court_m is not None or pt.image is not None)
+            ]
+            for t_aud in win_audio:
+                if any(abs(t_aud - st) <= 0.28 for st in shot_times):
+                    continue
+                if any(abs(t_aud - bt) <= 0.16 for bt in win_bounces):
+                    continue
+                has_ball_gap = not any(abs(t_aud - rt) <= 0.25 for rt in raw_ball_times)
+                after_last_cross = bool(crossing_times) and (
+                    (last_crossing + 0.28) <= t_aud <= (end_sec + 0.15)
+                )
+                if has_ball_gap or after_last_cross:
+                    shot_times.append(round(t_aud, 2))
+
+            deduped: List[float] = []
+            for t_val in sorted(shot_times):
+                if not deduped or (t_val - deduped[-1]) >= min_shot_gap_sec:
+                    deduped.append(round(t_val, 2))
+
+            if not deduped:
+                deduped = [round(start_sec, 2)]
+
+            ev["net_crossings"] = int(len(crossing_times))
+            ev["shots"] = int(len(deduped))
+            ev["shot_times"] = deduped
 
     @staticmethod
     def _robust_threshold(values: np.ndarray, floor: float) -> float:

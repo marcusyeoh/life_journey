@@ -2015,7 +2015,12 @@
         const rallyNum = ev.index ?? (idx + 1);
         const startSec = Number(ev.start_sec) || 0;
         const durSec = Number(ev.duration_sec);
-        const durText = Number.isFinite(durSec) ? ` (${durSec.toFixed(1)}s)` : '';
+        const shotsNum = Number(ev.shots);
+        const hasShots = Number.isFinite(shotsNum) && shotsNum > 0;
+        const shotsText = hasShots ? `${shotsNum} ${shotsNum === 1 ? 'shot' : 'shots'}` : '';
+        const durText = Number.isFinite(durSec)
+          ? (hasShots ? ` (${durSec.toFixed(1)}s · ${shotsText})` : ` (${durSec.toFixed(1)}s)`)
+          : (hasShots ? ` (${shotsText})` : '');
 
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -2357,7 +2362,12 @@
     // 10 KPI Cards (6 core + 4 v2)
     const rallyCount = Number.isFinite(Number(rallies.count)) ? Number(rallies.count) : 0;
     el.kpiRalliesCount.textContent = String(rallyCount);
-    el.kpiRalliesSub.textContent = rallyCount === 1 ? '1 rally detected' : `${rallyCount} rallies detected`;
+    const avgShots = Number(rallies.avg_shots);
+    if (Number.isFinite(avgShots) && avgShots > 0) {
+      el.kpiRalliesSub.textContent = `${rallyCount === 1 ? '1 rally' : `${rallyCount} rallies`} · avg ${avgShots.toFixed(1)} shots/pt`;
+    } else {
+      el.kpiRalliesSub.textContent = rallyCount === 1 ? '1 rally detected' : `${rallyCount} rallies detected`;
+    }
 
     el.kpiAvgRally.textContent = formatSeconds(rallies.avg_sec, 1);
     el.kpiShortestRally.textContent = `Shortest: ${formatSeconds(rallies.shortest_sec, 1)}`;
