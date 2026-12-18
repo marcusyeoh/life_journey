@@ -5,8 +5,7 @@
   const AUTO_DOWNSIZE_BYTES = 180 * 1024 * 1024; // Auto-downsize when > 180 MB
   const DIRECT_UPLOAD_LIMIT_BYTES = 195 * 1024 * 1024;
   const CHUNK_UPLOAD_THRESHOLD_BYTES = 8 * 1024 * 1024; // Route > 8 MB uploads in retry-safe 8 MB chunks
-  const MAX_DURATION_FULL_SEC = 300; // 5 minutes for Full Video Analytics
-  const MAX_DURATION_DUPR_SEC = 1200; // 20 minutes for AI DUPR Rating Only
+  const MAX_DURATION_FULL_SEC = 300; // 5 minutes for Video Analytics
   const ALLOWED_EXTENSIONS = new Set(['.mp4', '.mov', '.webm']);
   const POLL_INTERVAL_MS = 1500;
 
@@ -17,12 +16,8 @@
     [0.12, 0.85]
   ];
 
-  const DUPR_ACTIVE_STATES = new Set(['ingesting', 'segmenting', 'evaluating', 'scoring']);
-
   const state = {
     analysisMode: 'full',
-    duprScope: 'single_player',
-    duprTier: 'standard_flash',
     selectedFile: null,
     selectedMeta: null,
     selectedDurationSec: 0,
@@ -53,7 +48,6 @@
     repinDragIdx: -1,
     repinBusy: false,
     pollTimer: null,
-    duprPollTimer: null,
     workerStatusTimer: null,
     executionMode: 'local',
     workerOnline: false,
@@ -86,11 +80,6 @@
     previewDuration: document.getElementById('preview-duration'),
     clearFileBtn: document.getElementById('clear-file-btn'),
     uploadLimitsPill: document.getElementById('upload-limits-pill'),
-    analysisModeSelector: document.getElementById('analysis-mode-selector'),
-    duprConfigPanel: document.getElementById('dupr-config-panel'),
-    duprScopeSelector: document.getElementById('dupr-scope-selector'),
-    duprTierSelector: document.getElementById('dupr-tier-selector'),
-    duprTagCard: document.getElementById('dupr-tag-card'),
     presetSelector: document.getElementById('preset-selector'),
     analyzeBtn: document.getElementById('analyze-btn'),
     analyzeBtnLabel: document.getElementById('analyze-btn-label'),
@@ -134,8 +123,6 @@
     metaAudioPill: document.getElementById('meta-audio-pill'),
     downloadVideoLink: document.getElementById('download-video-link'),
     downloadVideoLabel: document.getElementById('download-video-label'),
-    runDuprOnResultBtn: document.getElementById('run-dupr-on-result-btn'),
-    runDuprBtnLabel: document.getElementById('run-dupr-btn-label'),
     downloadTelemetryLink: document.getElementById('download-telemetry-link'),
     repinCourtBtn: document.getElementById('repin-court-btn'),
     analyzeAnotherBtn: document.getElementById('analyze-another-btn'),
@@ -587,9 +574,7 @@
     const busy = Boolean(
       state.activeJobId || state.activeXhr || state.activeCompressionCancel || state.activeChunkUploadAbort
     );
-    const isDuprOnly = state.analysisMode === 'dupr_only';
     const needsCornerConfirm =
-      !isDuprOnly &&
       state.selectedFile &&
       state.fileValid &&
       state.selectedMeta &&
@@ -601,13 +586,9 @@
       el.analyzeBtn.disabled = Boolean(!state.selectedFile || !state.fileValid || busy || needsCornerConfirm);
     }
     if (el.analyzeBtnLabel) {
-      if (isDuprOnly) {
-        el.analyzeBtnLabel.textContent = 'Run AI DUPR Rating Only';
-      } else if (needsCornerConfirm) {
-        el.analyzeBtnLabel.textContent = 'Confirm Court Corners Below First';
-      } else {
-        el.analyzeBtnLabel.textContent = 'Analyze Pickleball Video';
-      }
+      el.analyzeBtnLabel.textContent = needsCornerConfirm
+        ? 'Confirm Court Corners Below First'
+        : 'Analyze Pickleball Video';
     }
     updateCalibrationConfirmUi();
   }
@@ -957,9 +938,7 @@
     state.courtDetectSource = 'none';
     setCalibBadge('', '');
     destroyCalibVideo();
-    if (window.AnalyticsDupr) window.AnalyticsDupr.destroyTaggingVideo();
     if (el.courtCalibCard) el.courtCalibCard.classList.add('view-hidden');
-    if (el.duprTagCard) el.duprTagCard.classList.add('view-hidden');
     el.fileInput.value = '';
     el.filePreviewCard.classList.add('view-hidden');
     el.filePreviewCard.classList.remove('is-invalid', 'is-warning');
@@ -1008,18 +987,14 @@
 
   function updateLimitsPillText() {
     if (!el.uploadLimitsPill) return;
-    const isDupr = state.analysisMode === 'dupr_only';
-    el.uploadLimitsPill.textContent = isDupr
-      ? 'MP4 / MOV / WebM · ≤ 2 GB (Auto-Downsize) · ≤ 20 min'
-      : 'MP4 / MOV / WebM · ≤ 2 GB (Auto-Downsize) · ≤ 5 min';
+    el.uploadLimitsPill.textContent = 'MP4 / MOV / WebM · ≤ 2 GB (Auto-Downsize) · ≤ 5 min';
   }
 
   function revalidateSelectedFile() {
     const file = state.selectedFile;
     if (!file) return false;
     const meta = state.selectedMeta;
-    const isDuprOnly = state.analysisMode === 'dupr_only';
-    const maxDurSec = isDuprOnly ? MAX_DURATION_DUPR_SEC : MAX_DURATION_FULL_SEC;
+    const maxDurSec = MAX_DURATION_FULL_SEC;
 
     el.filePreviewCard.classList.remove('is-invalid', 'is-warning');
 
@@ -1033,27 +1008,23 @@
 
     if (meta && meta.readable && meta.duration !== null && meta.duration > maxDurSec) {
       el.filePreviewCard.classList.add('is-invalid');
-      el.previewValidationMsg.textContent = isDuprOnly
-        ? `Duration (${formatDuration(meta.duration)}) exceeds the 20-minute maximum limit.`
-        : `Duration (${formatDuration(meta.duration)}) exceeds 5-min Full Analytics limit — switch to AI DUPR Rating Only (up to 20 min).`;
+      el.previewValidationMsg.textContent = `Duration (${formatDuration(meta.duration)}) exceeds the 5-minute limit. Please trim your video to ≤ 5 minutes.`;
       state.fileValid = false;
       el.analyzeBtn.disabled = true;
       return false;
     }
 
     const willAutoDownsize = file.size > AUTO_DOWNSIZE_BYTES;
-    const targetResLabel = !isDuprOnly && state.preset === 'full' ? '1080p' : '720p';
+    const targetResLabel = state.preset === 'full' ? '1080p' : '720p';
 
     if (willAutoDownsize) {
       el.filePreviewCard.classList.add('is-warning');
       el.previewValidationMsg.textContent = `Large file (${formatBytes(file.size)}) — will auto-downsize to ${targetResLabel} before analysis.`;
     } else if (meta && !meta.readable) {
       el.filePreviewCard.classList.add('is-warning');
-      el.previewValidationMsg.textContent = isDuprOnly
-        ? 'Browser could not preview codec metadata; server will validate duration (≤ 20 min).'
-        : 'Browser could not preview codec metadata; server will validate duration (≤ 5 min).';
+      el.previewValidationMsg.textContent = 'Browser could not preview codec metadata; server will validate duration (≤ 5 min).';
     } else {
-      el.previewValidationMsg.textContent = isDuprOnly ? 'Ready for AI DUPR rating' : 'Ready for analysis';
+      el.previewValidationMsg.textContent = 'Ready for analysis';
     }
 
     state.fileValid = true;
@@ -1119,58 +1090,6 @@
     if (!isValid) return;
 
     initCalibrationVideo(file, meta);
-    if (state.analysisMode !== 'full' && el.courtCalibCard) {
-      el.courtCalibCard.classList.add('view-hidden');
-    }
-    if (window.AnalyticsDupr) {
-      window.AnalyticsDupr.initTaggingVideo(file, meta, state.analysisMode === 'dupr_only');
-    }
-  }
-
-  function setAnalysisMode(mode) {
-    state.analysisMode = mode === 'dupr_only' ? 'dupr_only' : 'full';
-    const isDuprOnly = state.analysisMode === 'dupr_only';
-    updateLimitsPillText();
-
-    if (el.analysisModeSelector) {
-      el.analysisModeSelector.querySelectorAll('.mode-card').forEach((btn) => {
-        const isCurrent = btn.dataset.mode === state.analysisMode;
-        btn.classList.toggle('active', isCurrent);
-        btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
-      });
-    }
-
-    document.querySelectorAll('.full-analytics-only').forEach((node) => {
-      if (node.id === 'court-calibration-card') {
-        const hasCalib = !isDuprOnly && state.selectedFile && state.selectedMeta && state.selectedMeta.readable;
-        node.classList.toggle('view-hidden', !hasCalib);
-      } else {
-        node.classList.toggle('view-hidden', isDuprOnly);
-      }
-    });
-
-    if (el.duprConfigPanel) {
-      el.duprConfigPanel.classList.toggle('view-hidden', !isDuprOnly);
-    }
-
-    if (el.analyzeBtnLabel) {
-      el.analyzeBtnLabel.textContent = isDuprOnly ? 'Run AI DUPR Rating Only' : 'Analyze Pickleball Video';
-    }
-
-    if (state.selectedFile) {
-      revalidateSelectedFile();
-      if (el.duprTagCard) {
-        const showTag = isDuprOnly && state.fileValid && state.selectedMeta && state.selectedMeta.readable;
-        el.duprTagCard.classList.toggle('view-hidden', !showTag);
-      }
-      if (!isDuprOnly && el.courtCalibCard) {
-        const showCalib = state.fileValid && state.selectedMeta && state.selectedMeta.readable;
-        el.courtCalibCard.classList.toggle('view-hidden', !showCalib);
-      }
-    } else if (el.duprTagCard) {
-      el.duprTagCard.classList.add('view-hidden');
-    }
-    updateAnalyzeButtonState();
   }
 
   // --- Preset & Filter Helpers ---
@@ -1184,41 +1103,6 @@
   }
 
   function initConfigControls() {
-    if (el.analysisModeSelector) {
-      el.analysisModeSelector.addEventListener('click', (e) => {
-        const card = e.target.closest('.mode-card');
-        if (!card || !card.dataset.mode) return;
-        setAnalysisMode(card.dataset.mode);
-      });
-    }
-
-    if (el.duprScopeSelector) {
-      el.duprScopeSelector.addEventListener('click', (e) => {
-        const card = e.target.closest('.dupr-scope-card');
-        if (!card || !card.dataset.duprScope) return;
-        state.duprScope = card.dataset.duprScope === 'all_four' ? 'all_four' : 'single_player';
-        el.duprScopeSelector.querySelectorAll('.dupr-scope-card').forEach((btn) => {
-          const isCurrent = btn === card;
-          btn.classList.toggle('active', isCurrent);
-          btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
-        });
-        if (window.AnalyticsDupr) window.AnalyticsDupr.setTagScope(state.duprScope);
-      });
-    }
-
-    if (el.duprTierSelector) {
-      el.duprTierSelector.addEventListener('click', (e) => {
-        const card = e.target.closest('.dupr-tier-card');
-        if (!card || !card.dataset.duprTier) return;
-        state.duprTier = card.dataset.duprTier === 'pro_precision' ? 'pro_precision' : 'standard_flash';
-        el.duprTierSelector.querySelectorAll('.dupr-tier-card').forEach((btn) => {
-          const isCurrent = btn === card;
-          btn.classList.toggle('active', isCurrent);
-          btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
-        });
-      });
-    }
-
     el.presetSelector.addEventListener('click', (e) => {
       const card = e.target.closest('.preset-card');
       if (!card) return;
@@ -1400,27 +1284,10 @@
     });
   }
 
-  function applyDuprStepperLabels() {
-    const labels = {
-      optimizing: 'Optimizing',
-      uploading: 'Uploading',
-      queued: 'Gemini Upload',
-      analyzing: 'Pass 1 · Rallies',
-      transcoding: 'Pass 2 · DUPR',
-      completed: 'Ready'
-    };
-    el.stageStepper.querySelectorAll('.stage-step').forEach((stepEl) => {
-      const name = stepEl.dataset.step;
-      const lbl = stepEl.querySelector('.stage-label');
-      if (lbl && labels[name]) lbl.textContent = labels[name];
-    });
-  }
-
   function renderJobProgress(job) {
-    const isDuprOnly = job.analysisMode === 'dupr_only' || String(job.stage || '').startsWith('dupr_');
     let pct = Number.isFinite(job.percent) ? Math.max(0, Math.min(100, job.percent)) : 0;
 
-    showProgressPanel(job.filename, isDuprOnly ? 'AI DUPR' : job.preset);
+    showProgressPanel(job.filename, job.preset);
     el.progressStatusBadge.className = 'status-badge';
 
     if (job.stage === 'optimizing') {
@@ -1444,36 +1311,6 @@
       || (!job.id && state.optimizingUsed)
       || (Number(job.fileSizeBytes) > AUTO_DOWNSIZE_BYTES);
     setOptimizingStepVisible(Boolean(showOptStep));
-
-    if (isDuprOnly) {
-      applyDuprStepperLabels();
-      const dStatus = job.duprStatus || 'ingesting';
-      if (job.status === 'completed' || dStatus === 'completed') {
-        el.progressStatusBadge.classList.add('status-completed');
-        el.progressStatusBadge.textContent = 'Ready';
-        updateStepper('completed', job);
-        setProgressBar(100, { phase: 'completed' });
-        el.progressStageDetail.textContent = 'AI DUPR rating complete! Results loaded below.';
-        el.progressEtaText.textContent = '100%';
-      } else {
-        el.progressStatusBadge.classList.add('status-processing');
-        pct = Math.max(8, Math.min(98, Number(job.duprProgressPct) || pct || 10));
-        if (dStatus === 'ingesting') {
-          el.progressStatusBadge.textContent = 'Gemini Upload';
-          updateStepper('queued', job);
-        } else if (dStatus === 'segmenting') {
-          el.progressStatusBadge.textContent = 'Pass 1 · Rallies';
-          updateStepper('analyzing', job);
-        } else {
-          el.progressStatusBadge.textContent = 'Pass 2/3 · DUPR';
-          updateStepper('transcoding', job);
-        }
-        setProgressBar(pct, { phase: 'analyzing' });
-        el.progressStageDetail.textContent = job.duprStageLabel || 'Evaluating doubles rallies with Gemini 3...';
-        el.progressEtaText.textContent = `${pct.toFixed(0)}%`;
-      }
-      return;
-    }
 
     resetStepperLabels();
     if (job.status === 'queued') {
@@ -1628,25 +1465,7 @@
     });
   }
 
-  async function triggerDuprAfterUpload(jobId, playerAnchors) {
-    const rateRes = await fetch(`/api/analytics/jobs/${encodeURIComponent(jobId)}/dupr-rate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: state.duprScope,
-        qualityTier: state.duprTier,
-        durationSec: state.selectedDurationSec || 0,
-        playerAnchors
-      })
-    });
-    const ratePayload = await rateRes.json().catch(() => ({}));
-    if (!rateRes.ok || !ratePayload.job) {
-      throw new Error(ratePayload.error || `AI DUPR start failed (HTTP ${rateRes.status})`);
-    }
-    return ratePayload.job;
-  }
-
-  function sendDirectXhrUpload(uploadFile, { url, isDuprOnly, playerAnchors, compressedNote }, attempt = 0) {
+  function sendDirectXhrUpload(uploadFile, { url, compressedNote }, attempt = 0) {
     if (attempt === 0) {
       el.progressStatusBadge.className = 'status-badge status-uploading';
       el.progressStatusBadge.textContent = 'Uploading';
@@ -1687,11 +1506,11 @@
       el.progressStageDetail.textContent = `Connection hiccup — retrying upload (${nextAttempt}/2)...`;
       setTimeout(() => {
         if (state.activeJobId) return;
-        sendDirectXhrUpload(uploadFile, { url, isDuprOnly, playerAnchors, compressedNote }, nextAttempt);
+        sendDirectXhrUpload(uploadFile, { url, compressedNote }, nextAttempt);
       }, waitMs);
     };
 
-    xhr.onload = async () => {
+    xhr.onload = () => {
       state.activeXhr = null;
       let payload = null;
       try {
@@ -1704,21 +1523,6 @@
         if (state.optimizingUsed) {
           state.optimizingJobId = payload.job.id;
         }
-        if (isDuprOnly) {
-          try {
-            const startedJob = await triggerDuprAfterUpload(payload.job.id, playerAnchors);
-            state.activeJobId = startedJob.id;
-            renderJobProgress(startedJob);
-            startPolling(startedJob.id);
-            fetchRecentJobs();
-          } catch (err) {
-            showAlert('AI DUPR Failed to Start', err.message || 'Could not start AI DUPR rating.');
-            hideProgressPanel();
-            fetchRecentJobs();
-          }
-          return;
-        }
-
         state.activeJobId = payload.job.id;
         renderJobProgress(payload.job);
         startPolling(payload.job.id);
@@ -1751,10 +1555,8 @@
   }
 
   async function uploadFileInChunks(file, {
-    isDuprOnly,
     filters,
     courtCorners,
-    playerAnchors,
     skipServerDownsize = true,
     compressedNote = null
   }) {
@@ -1791,11 +1593,11 @@
           fileSizeBytes: file.size,
           totalChunks: estimatedChunks,
           skipServerDownsize: Boolean(skipServerDownsize),
-          analysisMode: isDuprOnly ? 'dupr_only' : 'full',
+          analysisMode: 'full',
           preset: state.preset,
           filters,
           courtCorners,
-          deferStart: isDuprOnly,
+          deferStart: false,
           keepAudio,
         }),
       }, { retries: 2, isCancelled: () => cancelled });
@@ -1881,20 +1683,6 @@
         if (state.optimizingUsed) {
           state.optimizingJobId = job.id;
         }
-        if (isDuprOnly) {
-          try {
-            const startedJob = await triggerDuprAfterUpload(job.id, playerAnchors);
-            state.activeJobId = startedJob.id;
-            renderJobProgress(startedJob);
-            startPolling(startedJob.id);
-            fetchRecentJobs();
-          } catch (duprErr) {
-            showAlert('AI DUPR Failed to Start', duprErr.message || 'Could not start AI DUPR rating.');
-            hideProgressPanel();
-            fetchRecentJobs();
-          }
-          return;
-        }
         state.activeJobId = job.id;
         renderJobProgress(job);
         startPolling(job.id);
@@ -1912,43 +1700,8 @@
       setProgressBar(2, { instant: true, phase: 'optimizing' });
       renderJobProgress(job);
 
-      if (!isDuprOnly) {
-        startPolling(job.id);
-        fetchRecentJobs();
-        return;
-      }
-
-      // Wait for server ffmpeg downsize to finish ('uploaded'), then trigger AI DUPR
-      const waitOptimize = async () => {
-        if (state.activeJobId !== job.id) return;
-        try {
-          const pollRes = await fetch(`/api/analytics/jobs/${encodeURIComponent(job.id)}`, { cache: 'no-store' });
-          if (!pollRes.ok) throw new Error(`HTTP ${pollRes.status}`);
-          const pd = await pollRes.json();
-          const cur = pd && pd.job;
-          if (!cur) throw new Error('Missing job');
-
-          if (cur.status === 'failed') {
-            state.activeJobId = null;
-            hideProgressPanel();
-            showAlert('Auto-Downsize Failed', cur.error || 'Server failed to downsize video.');
-            fetchRecentJobs();
-            return;
-          }
-          if (cur.status === 'uploaded') {
-            const started = await triggerDuprAfterUpload(cur.id, playerAnchors);
-            renderJobProgress(started);
-            startPolling(started.id);
-            fetchRecentJobs();
-            return;
-          }
-          renderJobProgress(cur);
-          state.pollTimer = setTimeout(waitOptimize, POLL_INTERVAL_MS);
-        } catch (_) {
-          state.pollTimer = setTimeout(waitOptimize, POLL_INTERVAL_MS * 2);
-        }
-      };
-      state.pollTimer = setTimeout(waitOptimize, POLL_INTERVAL_MS);
+      startPolling(job.id);
+      fetchRecentJobs();
     } catch (err) {
       state.activeChunkUploadAbort = null;
       if (uploadId) {
@@ -1967,20 +1720,14 @@
 
     hideAlert();
     const origFile = state.selectedFile;
-    const isDuprOnly = state.analysisMode === 'dupr_only';
     const filters = getSelectedFilters();
     const filtersParam = filters.length > 0 ? filters.join(',') : 'none';
     const keepAudio = filters.includes('keep_audio');
-    const manualCorners = !isDuprOnly && state.courtCalibration === 'manual' && Array.isArray(state.courtCorners) && state.courtCorners.length === 4
+    const manualCorners = state.courtCalibration === 'manual' && Array.isArray(state.courtCorners) && state.courtCorners.length === 4
       ? state.courtCorners
       : null;
 
-    // Capture anchor thumbnails from the loaded local video BEFORE compressing/replacing
-    const playerAnchors = isDuprOnly && window.AnalyticsDupr ? window.AnalyticsDupr.captureAnchors() : [];
-
-    let url = isDuprOnly
-      ? `/api/analytics/jobs?filename=${encodeURIComponent(origFile.name)}&analysisMode=dupr_only&deferStart=1`
-      : `/api/analytics/jobs?filename=${encodeURIComponent(origFile.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
+    let url = `/api/analytics/jobs?filename=${encodeURIComponent(origFile.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
     if (manualCorners) {
       url += `&courtCorners=${encodeURIComponent(JSON.stringify(manualCorners))}`;
     }
@@ -1990,23 +1737,20 @@
     state.optimizingJobId = null;
     resetProgressSavingsPill();
     setOptimizingStepVisible(needsOptimize);
-    showProgressPanel(origFile.name, isDuprOnly ? 'AI DUPR' : state.preset);
+    showProgressPanel(origFile.name, state.preset);
     el.progressFilename.title = origFile.name;
-    if (isDuprOnly) applyDuprStepperLabels();
-    else resetStepperLabels();
+    resetStepperLabels();
 
     if (!needsOptimize) {
       if (origFile.size > CHUNK_UPLOAD_THRESHOLD_BYTES) {
         await uploadFileInChunks(origFile, {
-          isDuprOnly,
           filters,
           courtCorners: manualCorners,
-          playerAnchors,
           skipServerDownsize: true,
           compressedNote: null,
         });
       } else {
-        sendDirectXhrUpload(origFile, { url, isDuprOnly, playerAnchors, compressedNote: null });
+        sendDirectXhrUpload(origFile, { url, compressedNote: null });
       }
       return;
     }
@@ -2014,7 +1758,7 @@
     // Hybrid Step 1: Browser WebCodecs downsize first
     const compressor = window.AnalyticsCompress;
     if (compressor && compressor.isWebCodecsSupported()) {
-      const targetResLabel = !isDuprOnly && state.preset === 'full' ? '1080p' : '720p';
+      const targetResLabel = state.preset === 'full' ? '1080p' : '720p';
       el.progressStatusBadge.className = 'status-badge status-processing';
       el.progressStatusBadge.textContent = 'Optimizing';
       updateStepper('optimizing');
@@ -2031,7 +1775,7 @@
             width: state.selectedMeta && state.selectedMeta.width,
             height: state.selectedMeta && state.selectedMeta.height,
             preset: state.preset,
-            analysisMode: state.analysisMode,
+            analysisMode: 'full',
             keepAudio,
           },
           {
@@ -2073,24 +1817,18 @@
         const compressedNote = `shrunk from ${formatBytes(origFile.size)}`;
         if (outFile.size > CHUNK_UPLOAD_THRESHOLD_BYTES) {
           await uploadFileInChunks(outFile, {
-            isDuprOnly,
             filters,
             courtCorners: manualCorners,
-            playerAnchors,
             skipServerDownsize: true,
             compressedNote,
           });
         } else {
-          let outUrl = isDuprOnly
-            ? `/api/analytics/jobs?filename=${encodeURIComponent(outFile.name)}&analysisMode=dupr_only&deferStart=1`
-            : `/api/analytics/jobs?filename=${encodeURIComponent(outFile.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
+          let outUrl = `/api/analytics/jobs?filename=${encodeURIComponent(outFile.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
           if (manualCorners) {
             outUrl += `&courtCorners=${encodeURIComponent(JSON.stringify(manualCorners))}`;
           }
           sendDirectXhrUpload(outFile, {
             url: outUrl,
-            isDuprOnly,
-            playerAnchors,
             compressedNote,
           });
         }
@@ -2107,10 +1845,8 @@
 
     // Hybrid Step 2: Chunked 8 MB upload + EC2 ffmpeg auto-downsize fallback
     await uploadFileInChunks(origFile, {
-      isDuprOnly,
       filters,
       courtCorners: manualCorners,
-      playerAnchors,
       skipServerDownsize: false,
       compressedNote: 'server auto-downsize',
     });
@@ -2476,79 +2212,10 @@
     }
   }
 
-  function stopDuprPolling() {
-    if (state.duprPollTimer) {
-      clearTimeout(state.duprPollTimer);
-      state.duprPollTimer = null;
-    }
-  }
-
-  function startDuprPolling(jobId) {
-    stopDuprPolling();
-    const pollOnce = async () => {
-      if (state.selectedResultJobId !== jobId) return;
-      try {
-        const res = await fetch(`/api/analytics/jobs/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        const job = data && data.job;
-        if (!job) throw new Error('Missing job');
-
-        if (DUPR_ACTIVE_STATES.has(job.duprStatus)) {
-          state.selectedResultJob = job;
-          if (window.AnalyticsDupr) {
-            window.AnalyticsDupr.renderDuprReport(job, {
-              onSeekVideo: seekVideoTo,
-              onRequestRerun: (j) => window.AnalyticsDupr.openDuprModal(j, (opts) => triggerDuprOnJob(j, opts))
-            });
-          }
-          state.duprPollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
-          return;
-        }
-
-        stopDuprPolling();
-        renderResults(job);
-        fetchRecentJobs(false);
-      } catch (err) {
-        console.warn('DUPR polling error:', err);
-        state.duprPollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS * 2);
-      }
-    };
-    state.duprPollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
-  }
-
-  async function triggerDuprOnJob(job, { mode, qualityTier }) {
-    if (!job) return;
-    hideAlert();
-    try {
-      const res = await fetch(`/api/analytics/jobs/${encodeURIComponent(job.id)}/dupr-rate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: mode || 'single_player',
-          qualityTier: qualityTier || 'standard_flash',
-          durationSec: Number(job.summary?.duration_sec) || 0
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.job) {
-        throw new Error(data.error || `Failed to start AI DUPR rating (HTTP ${res.status})`);
-      }
-      renderResults(data.job);
-      const sec = document.getElementById('dupr-results-section');
-      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      fetchRecentJobs(false);
-    } catch (err) {
-      showAlert('AI DUPR Failed', err.message || 'Unable to run AI DUPR rating.');
-    }
-  }
-
   function renderResults(job) {
     if (!job) return;
-    stopDuprPolling();
     state.selectedResultJobId = job.id;
     state.selectedResultJob = job;
-    const isDuprOnly = job.analysisMode === 'dupr_only';
     const s = job.summary || {};
     const rallies = s.rallies || {};
     const kitchen = s.kitchen || {};
@@ -2558,15 +2225,13 @@
     const urls = job.urls || {};
 
     document.querySelectorAll('.cv-results-only').forEach((node) => {
-      node.classList.toggle('view-hidden', isDuprOnly);
+      node.classList.remove('view-hidden');
     });
 
     el.resultFilename.textContent = job.filename || 'Match Analysis';
-    el.metaPresetPill.textContent = isDuprOnly
-      ? 'Mode: AI DUPR Rating Only'
-      : `Preset: ${job.preset || s.preset || 'balanced'}`;
+    el.metaPresetPill.textContent = `Preset: ${job.preset || s.preset || 'balanced'}`;
     if (el.metaCourtPill) {
-      const calMode = !isDuprOnly && (s.court_calibration || job.courtCalibration);
+      const calMode = s.court_calibration || job.courtCalibration;
       if (calMode) {
         el.metaCourtPill.textContent = calMode === 'manual' ? 'Court: Manual Pin' : 'Court: Auto';
         el.metaCourtPill.classList.remove('view-hidden');
@@ -2574,13 +2239,10 @@
         el.metaCourtPill.classList.add('view-hidden');
       }
     }
-    const durVal = s.duration_sec ?? job.duprReport?.matchMeta?.videoDurationSec;
-    el.metaDurationPill.textContent = `Duration: ${formatDuration(durVal)}`;
-    el.metaProcPill.textContent = isDuprOnly
-      ? 'Engine: Gemini 3 Hybrid'
-      : `Processed in ${formatSeconds(s.processing_time_sec, 1)}`;
+    el.metaDurationPill.textContent = `Duration: ${formatDuration(s.duration_sec)}`;
+    el.metaProcPill.textContent = `Processed in ${formatSeconds(s.processing_time_sec, 1)}`;
 
-    if (!isDuprOnly && typeof s.audio_preserved === 'boolean') {
+    if (typeof s.audio_preserved === 'boolean') {
       el.metaAudioPill.textContent = s.audio_preserved ? 'Audio: Preserved' : 'Audio: Muted';
       el.metaAudioPill.classList.remove('view-hidden');
     } else {
@@ -2591,13 +2253,13 @@
       el.downloadVideoLink.href = urls.downloadVideo;
       el.downloadVideoLink.style.display = 'inline-flex';
       if (el.downloadVideoLabel) {
-        el.downloadVideoLabel.textContent = isDuprOnly ? 'Download Source Video' : 'Download Composite MP4';
+        el.downloadVideoLabel.textContent = 'Download Composite MP4';
       }
     } else {
       el.downloadVideoLink.style.display = 'none';
     }
 
-    if (!isDuprOnly && urls.telemetry) {
+    if (urls.telemetry) {
       el.downloadTelemetryLink.href = `${urls.telemetry}${urls.telemetry.includes('?') ? '&' : '?'}download=1`;
       el.downloadTelemetryLink.style.display = 'inline-flex';
     } else {
@@ -2605,20 +2267,7 @@
     }
 
     if (el.repinCourtBtn) {
-      el.repinCourtBtn.classList.toggle('view-hidden', isDuprOnly || !job.canRecalibrate);
-    }
-
-    if (el.runDuprOnResultBtn) {
-      const isDuprBusy = DUPR_ACTIVE_STATES.has(job.duprStatus);
-      el.runDuprOnResultBtn.classList.toggle('view-hidden', !job.canDuprRate || isDuprBusy);
-      if (el.runDuprBtnLabel) {
-        el.runDuprBtnLabel.textContent = job.duprStatus === 'completed' ? 'Re-run AI DUPR' : 'AI DUPR Rating';
-      }
-      el.runDuprOnResultBtn.onclick = () => {
-        if (window.AnalyticsDupr) {
-          window.AnalyticsDupr.openDuprModal(job, (opts) => triggerDuprOnJob(job, opts));
-        }
-      };
+      el.repinCourtBtn.classList.toggle('view-hidden', !job.canRecalibrate);
     }
 
     if (urls.video) {
@@ -2629,22 +2278,6 @@
     } else {
       el.resultVideo.removeAttribute('src');
       el.resultVideo.load();
-    }
-
-    if (window.AnalyticsDupr) {
-      window.AnalyticsDupr.renderDuprReport(job, {
-        onSeekVideo: seekVideoTo,
-        onRequestRerun: (j) => window.AnalyticsDupr.openDuprModal(j, (opts) => triggerDuprOnJob(j, opts))
-      });
-    }
-    if (DUPR_ACTIVE_STATES.has(job.duprStatus)) {
-      startDuprPolling(job.id);
-    }
-
-    if (isDuprOnly) {
-      el.resultsSection.classList.remove('view-hidden');
-      highlightSelectedRecentCard();
-      return;
     }
 
     // Interactive Timeline (Rallies + Bounces)
@@ -2930,7 +2563,7 @@
       const meta = document.createElement('div');
       meta.className = 'recent-job-meta';
       const ts = formatTimestamp(job.createdAt);
-      const preset = job.analysisMode === 'dupr_only' ? 'AI DUPR' : (job.preset || 'balanced');
+      const preset = job.preset || 'balanced';
       const metaParts = [preset];
       if (Number.isFinite(job.fileSizeBytes) && job.fileSizeBytes > 0) {
         metaParts.push(formatBytes(job.fileSizeBytes));
@@ -2940,28 +2573,15 @@
 
       const snippet = document.createElement('div');
       snippet.className = 'recent-job-snippet';
-      const ds = job.duprSummary;
-      if (job.status === 'completed' && job.analysisMode === 'dupr_only') {
-        if (ds && ds.status === 'rated' && ds.estimatedDupr != null) {
-          const band = Array.isArray(ds.displayRange) && ds.displayRange.length === 2
-            ? ` (${Number(ds.displayRange[0]).toFixed(2)}–${Number(ds.displayRange[1]).toFixed(2)})`
-            : '';
-          snippet.textContent = `DUPR ${Number(ds.estimatedDupr).toFixed(2)}${band} · ${ds.clubTierLabel || 'Rated'}`;
-        } else {
-          snippet.textContent = 'AI DUPR Rating complete (Unrateable sample)';
-        }
-      } else if (job.status === 'completed' && job.summary && job.summary.rallies) {
+      if (job.status === 'completed' && job.summary && job.summary.rallies) {
         const r = job.summary.rallies;
-        const duprTag = ds && ds.status === 'rated' && ds.estimatedDupr != null
-          ? ` · DUPR ${Number(ds.estimatedDupr).toFixed(2)}`
-          : '';
-        snippet.textContent = `${r.count ?? 0} rallies · ${formatNum(r.tempo_per_min, 1)}/min · ${formatDuration(job.summary.duration_sec)}${duprTag}`;
+        snippet.textContent = `${r.count ?? 0} rallies · ${formatNum(r.tempo_per_min, 1)}/min · ${formatDuration(job.summary.duration_sec)}`;
+      } else if (job.status === 'completed') {
+        snippet.textContent = 'Analysis complete · Click to view';
       } else if (job.status === 'processing' || job.status === 'queued') {
         snippet.textContent = job.status === 'queued'
           ? `Queued (#${job.queuePosition || 1}) · Click to monitor`
-          : (job.analysisMode === 'dupr_only'
-              ? `${job.duprStageLabel || 'AI DUPR Running'} (${Math.round(job.duprProgressPct || 0)}%)`
-              : `Processing (${Math.round(job.percent || 0)}%) · Click to monitor`);
+          : `Processing (${Math.round(job.percent || 0)}%) · Click to monitor`;
       } else if (job.status === 'failed') {
         const rawErr = job.error || 'Analysis failed';
         snippet.textContent = formatJobErrorText(rawErr);
@@ -3130,7 +2750,6 @@
       if (e.key === 'Escape') {
         if (!el.lightboxModal.classList.contains('view-hidden')) closeLightbox();
         if (el.repinModal && !el.repinModal.classList.contains('view-hidden')) closeRepinModal();
-        if (window.AnalyticsDupr) window.AnalyticsDupr.closeDuprModal();
       }
     });
 

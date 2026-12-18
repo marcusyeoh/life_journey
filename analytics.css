@@ -273,7 +273,7 @@ header.app-bar {
 /* Drop Zone */
 .drop-zone {
   flex: 1;
-  min-height: 260px;
+  min-height: 220px;
   border: 1.5px dashed var(--border-gloss-hover);
   border-radius: 20px;
   background: var(--input-bg);
