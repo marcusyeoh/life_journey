@@ -200,11 +200,17 @@
             </div>
           </div>
 
-          <div class="config-block">
-            <div class="config-label-row">
-              <span class="config-label">Analytics Layers</span>
-              <span class="config-hint">All ON by default</span>
-            </div>
+          <details class="config-block layers-disclosure" id="analytics-layers-disclosure">
+            <summary class="layers-disclosure-summary">
+              <span class="layers-summary-left">
+                <span class="material-symbols-outlined">tune</span>
+                <span class="config-label">Analytics Layers</span>
+              </span>
+              <span class="layers-summary-right">
+                <span class="config-hint layers-count-pill" id="analytics-layers-count">8 / 8 ON</span>
+                <span class="material-symbols-outlined layers-chevron">expand_more</span>
+              </span>
+            </summary>
             <div class="filters-grid">
               <label class="filter-toggle-row" for="filter-player-heatmap">
                 <div class="filter-info">
@@ -318,7 +324,7 @@
                 </span>
               </label>
             </div>
-          </div>
+          </details>
 
           <button type="button" id="analyze-btn" class="btn-primary neon-glow-active analyze-cta" disabled>
             <span class="material-symbols-outlined">auto_awesome</span>

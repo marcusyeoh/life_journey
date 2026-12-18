@@ -1264,7 +1264,24 @@
     return active;
   }
 
+  function updateLayersCountPill() {
+    const pill = document.getElementById('analytics-layers-count');
+    if (!pill) return;
+    const checkboxes = document.querySelectorAll('#upload-config-section input[data-filter]');
+    const total = checkboxes.length;
+    let checkedCount = 0;
+    checkboxes.forEach((cb) => {
+      if (cb.checked) checkedCount += 1;
+    });
+    pill.textContent = `${checkedCount} / ${total} ON`;
+  }
+
   function initConfigControls() {
+    updateLayersCountPill();
+    document.querySelectorAll('#upload-config-section input[data-filter]').forEach((cb) => {
+      cb.addEventListener('change', updateLayersCountPill);
+    });
+
     el.presetSelector.addEventListener('click', (e) => {
       const card = e.target.closest('.preset-card');
       if (!card) return;
