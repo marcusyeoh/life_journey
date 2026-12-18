@@ -473,6 +473,7 @@ def render_analytics_grid(
     peak_ball_kmh: Optional[float] = None,
     frame_idx: Optional[int] = None,
     heatmap_refresh_interval: int = 1,
+    current_time_sec: Optional[float] = None,
 ) -> np.ndarray:
     """Assemble 2x2 analytics dashboard column."""
     ph = analytics.panel_player_heatmap(
@@ -489,7 +490,10 @@ def render_analytics_grid(
     )
     kd = analytics.panel_kitchen_intrusion(canvas_players, panel_size)
     rl = analytics.panel_rally_tempo(
-        panel_size, bounce_count=bounce_count, peak_ball_kmh=peak_ball_kmh
+        panel_size,
+        bounce_count=bounce_count,
+        peak_ball_kmh=peak_ball_kmh,
+        current_time_sec=current_time_sec,
     )
     top = cv2.hconcat([ph, bh])
     bot = cv2.hconcat([kd, rl])
@@ -833,8 +837,18 @@ def run_pipeline(args: argparse.Namespace) -> int:
     enable_bounces = bool(filters.get("bounce_detection", True))
     enable_tracking = bool(filters.get("player_tracking", True))
 
+    audio_hit_times: List[float] = (
+        detect_audio_paddle_hits(ffmpeg_bin, input_path, duration_sec)
+        if probe_has_audio(ffmpeg_bin, input_path)
+        else []
+    )
+
     ball_analyzer = BallTrajectoryAnalyzer(processed_fps=processed_fps)
-    ball_results = ball_analyzer.analyze(records, detect_bounces=enable_bounces)
+    ball_results = ball_analyzer.analyze(
+        records,
+        detect_bounces=enable_bounces,
+        audio_hit_times=audio_hit_times,
+    )
     bounces_summary = ball_results["bounces"]
     ball_speed_summary = ball_results["ball_speed"]
     rally_events = ball_results["rallies_events"]
@@ -859,6 +873,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
     # ---------- Pass 2 (78% -> 92%): Re-read Video & Render Clean Overlays ----------
     analytics = PickleballAnalytics(filters=filters)
     analytics.set_video_context(total_frames=processed_frames, fps=processed_fps)
+    analytics.set_rally_events(rally_events)
 
     raw_video_path = os.path.join(output_dir, ".raw_overlay.mp4")
     final_video_path = os.path.join(output_dir, "Main_overlay.mp4")
@@ -986,6 +1001,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 peak_ball_kmh=peak_ball_kmh if enable_bounces else None,
                 frame_idx=i,
                 heatmap_refresh_interval=heatmap_refresh_interval,
+                current_time_sec=rec.time_sec,
             )
 
             composite = cv2.hconcat([main_col, bird_col, grid_col])
@@ -1041,10 +1057,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
             ffmpeg_threads = max(1, int(os.environ.get("FFMPEG_THREADS", "4")))
         except ValueError:
             ffmpeg_threads = 4
-        audio_hit_times = (
-            detect_audio_paddle_hits(ffmpeg_bin, input_path, actual_duration_sec)
-            if probe_has_audio(ffmpeg_bin, input_path)
-            else []
+        hl_audio_hits = (
+            [t for t in audio_hit_times if t <= actual_duration_sec]
+            if actual_duration_sec > 0.0
+            else list(audio_hit_times)
         )
         ball_detected_pct = 100.0 * analytics.ball_detected_frames / max(processed_frames, 1)
         fused_rallies, fusion_info = fuse_rally_activity(
@@ -1052,7 +1068,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             duration_sec=actual_duration_sec,
             ball_points=ball_analyzer.points,
             frame_assignments=movement_tracker.frame_assignments,
-            audio_hit_times=audio_hit_times,
+            audio_hit_times=hl_audio_hits,
             ball_detected_pct=ball_detected_pct,
         )
         hl_segments, rally_reel_map = build_highlight_segments(
