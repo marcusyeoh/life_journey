@@ -427,6 +427,78 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
+    def test_lob_audio_gap_extends_through_smash(self) -> None:
+        """A 3.1s high-lob hangtime gap between audio hits must not split or cut off an ongoing point."""
+        duration_sec = 18.0
+        rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 5.0, "duration_sec": 3.0}]
+        # 3.1s silent hangtime gap between 4.2s lob and 7.3s smash + follow-up at 8.9s
+        audio_hits = [2.5, 4.2, 7.3, 8.9]
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            audio_hit_times=audio_hits,
+            ball_detected_pct=55.0,
+        )
+        self.assertEqual(len(fused), 1, f"Expected 1 continuous rally through lob, got {fused}")
+        self.assertGreaterEqual(fused[0]["end_sec"], 8.9)
+        self.assertIn("audio", info["signals_used"])
+
+    def test_kitchen_dink_battle_chains_iteratively(self) -> None:
+        """Soft NVZ dinkers (0.5 m/s) during >3.4s ball/audio dropout chain iteratively into final hit."""
+        duration_sec = 16.0
+        rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 4.5, "duration_sec": 2.5}]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(160)]
+        frame_assignments = {}
+        # Both teams at kitchen shuffling softly (0.5 m/s) from 4.5s to 7.6s while ball & audio drop out
+        for i in range(45, 77):
+            frame_assignments[i] = [
+                {"id": "Far-1", "side": "far", "speed_ms": 0.5, "court_m": (2.5, 5.1)},
+                {"id": "Near-1", "side": "near", "speed_ms": 0.45, "court_m": (3.2, 8.4)},
+            ]
+        # Single resumed volley pop at 8.3s (3.8s after 4.5s -> unreachable by audio/adaptive gap alone)
+        audio_hits = [8.3]
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            audio_hit_times=audio_hits,
+            ball_detected_pct=55.0,
+        )
+        self.assertEqual(len(fused), 1, f"Expected 1 chained kitchen dink rally, got {fused}")
+        self.assertGreaterEqual(fused[0]["end_sec"], 8.3)
+        self.assertIn("player_motion", info["signals_used"])
+        self.assertIn("audio", info["signals_used"])
+
+    def test_moving_ball_extends_rally_while_dead_ball_ignored(self) -> None:
+        """Slow 0.7 m/s in-court ball flight extends an ongoing rally; stationary dead ball does not."""
+        duration_sec = 16.0
+        rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 4.5, "duration_sec": 2.5}]
+        ball_points = []
+        for i in range(160):
+            t_val = round(i * 0.1, 2)
+            if 4.6 <= t_val <= 7.4:
+                # Slow soft dink drifting across court at 0.7 m/s
+                cm = (2.5, 5.0 + (t_val - 4.6) * 0.7)
+            elif 9.5 <= t_val <= 13.0:
+                # Stationary dead ball lying on floor at rest
+                cm = (4.2, 10.5)
+            else:
+                cm = None
+            ball_points.append(BallPoint(i, t_val, None, None, cm, None))
+
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            ball_detected_pct=60.0,
+        )
+        self.assertEqual(len(fused), 1, f"Expected 1 rally extended by slow ball flight, got {fused}")
+        self.assertGreaterEqual(fused[0]["end_sec"], 7.3)
+        self.assertLess(fused[0]["end_sec"], 9.5)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
