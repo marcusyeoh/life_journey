@@ -216,22 +216,15 @@ export const GeoMapSection: React.FC<GeoMapSectionProps> = ({
     };
   }, []);
 
-  // Update basemap tile layer on theme change
+  // Load keyless OpenStreetMap tiles once (dark mode handled via CSS filter)
   React.useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !window.L) return;
-    if (tileLayerRef.current) {
-      tileLayerRef.current.remove();
-      tileLayerRef.current = null;
-    }
-    const tileUrl =
-      theme === 'dark'
-        ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-        : 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+    if (tileLayerRef.current) return;
 
-    tileLayerRef.current = window.L.tileLayer(tileUrl, {
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-      maxZoom: 18,
+    tileLayerRef.current = window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19,
     }).addTo(map);
   }, [theme]);
 
@@ -297,7 +290,7 @@ export const GeoMapSection: React.FC<GeoMapSectionProps> = ({
         ) : (
           <div
             ref={mapContainerRef}
-            className="h-[380px] w-full overflow-hidden rounded-lg border border-gray-200 dark:border-gray-800"
+            className="relative z-0 isolate h-[380px] w-full overflow-hidden rounded-lg border border-gray-200 dark:border-gray-800"
           />
         )}
 
