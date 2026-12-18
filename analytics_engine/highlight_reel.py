@@ -114,6 +114,74 @@ def detect_audio_paddle_hits(
     return accepted_times
 
 
+def detect_audio_speech_intervals(
+    ffmpeg_bin: str,
+    input_path: str,
+    duration_sec: float = 0.0,
+) -> List[Tuple[float, float]]:
+    """Detect sustained 300-1000 Hz human voice / score-call intervals (>= 0.8s)."""
+    if not input_path or not os.path.isfile(input_path):
+        return []
+
+    cmd = [
+        ffmpeg_bin,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        input_path,
+        "-vn",
+        "-af",
+        "highpass=f=300,lowpass=f=1000",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "pipe:1",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=45,
+        )
+    except Exception:
+        return []
+
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+
+    raw = proc.stdout
+    n_bytes = len(raw) - (len(raw) % 2)
+    if n_bytes < 3200:  # < 100 ms at 16 kHz
+        return []
+
+    samples = np.frombuffer(raw[:n_bytes], dtype=np.int16).astype(np.float32) / 32768.0
+    sr = 16000.0
+    win = 1600  # 100 ms
+    hop = 1600  # 100 ms
+    if samples.shape[0] < win:
+        return []
+
+    frames = np.lib.stride_tricks.sliding_window_view(samples, win)[::hop]
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    if len(rms) < 8:
+        return []
+
+    floor_rms = float(np.percentile(rms, 35))
+    thresh = max(0.012, floor_rms * 2.2)
+    active = rms >= thresh
+
+    dur_limit = float(duration_sec or 0.0)
+    raw_runs = _mask_to_intervals(active, win / sr, dur_limit if dur_limit > 0.0 else (len(rms) * win / sr))
+    return [(round(s, 2), round(e, 2)) for s, e in raw_runs if (e - s) >= 0.8]
+
+
 def _mask_to_intervals(mask: np.ndarray, step: float, dur_limit: float) -> List[Tuple[float, float]]:
     """Extract contiguous True intervals (start_sec, end_sec) from a boolean timeline mask."""
     intervals: List[Tuple[float, float]] = []
@@ -154,23 +222,33 @@ def fuse_rally_activity(
     frame_assignments: Optional[Dict[int, List[Dict[str, Any]]]] = None,
     audio_hit_times: Optional[Sequence[float]] = None,
     ball_detected_pct: Optional[float] = None,
+    bounces: Optional[Sequence[Dict[str, Any]]] = None,
+    speech_intervals: Optional[Sequence[Tuple[float, float]]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Fuse ball trajectory rallies, acoustic paddle pops, and player footwork into active intervals."""
+    """Fuse rally trajectories, paddle pops, bounces, speech, and footwork/NVZ stance."""
     dur_limit = max(0.0, float(duration_sec or 0.0))
     hits = sorted(
         float(t) for t in (audio_hit_times or [])
         if 0.0 <= float(t) <= (dur_limit if dur_limit > 0.0 else float(t))
     )
     if dur_limit <= 0.0:
-        return [], {"signals_used": [], "audio_hits_detected": len(hits)}
+        return [], {
+            "signals_used": [],
+            "audio_hits_detected": len(hits),
+            "indicators_used": [],
+            "bounces_used": 0,
+        }
 
     step = 0.1
     n_bins = max(1, int(math.ceil(dur_limit / step)))
     anchor_mask = np.zeros(n_bins, dtype=bool)
     signals_used: List[str] = []
+    indicators_used: List[str] = []
     has_ball_signal = False
     has_audio_signal = False
     has_player_signal = False
+    has_bounce_signal = False
+    has_point_over_signal = False
 
     # 1a) Ball trajectory rally anchors
     for ev in rally_events or []:
@@ -197,8 +275,46 @@ def fuse_rally_activity(
 
     active_mask = anchor_mask.copy()
 
-    # Precompute moving in-court ball timestamps (never standalone; ignores stationary dead balls)
+    # Classify bounces into Point-Alive (IN-bounds) vs Point-Over (OUT or 2x same-side w/o pop)
+    in_bounce_times: List[float] = []
+    over_bounce_times: List[float] = []
+    if bounces:
+        sorted_bounces = sorted(
+            (
+                b for b in bounces
+                if isinstance(b, dict) and "time_sec" in b and 0.0 <= float(b["time_sec"]) <= dur_limit
+            ),
+            key=lambda b: float(b["time_sec"]),
+        )
+        last_in_side: Optional[str] = None
+        last_in_t = -1e9
+        for b in sorted_bounces:
+            tb = float(b["time_sec"])
+            is_in = b.get("in_bounds", True) is not False
+            side = b.get("side")
+            if not is_in:
+                over_bounce_times.append(tb)
+                last_in_side = None
+                continue
+            if (
+                last_in_side is not None
+                and side is not None
+                and side == last_in_side
+                and (tb - last_in_t) <= 2.2
+            ):
+                pop_between = any((last_in_t + 0.05) < h < (tb - 0.05) for h in hits)
+                if not pop_between:
+                    over_bounce_times.append(tb)
+                    last_in_side = None
+                    continue
+            in_bounce_times.append(tb)
+            last_in_side = side if isinstance(side, str) else None
+            last_in_t = tb
+
+    # Precompute moving in-court ball & ball-exit masks (never standalone; ignores dead balls)
     ball_in_play_times: List[float] = []
+    ball_in_play_mask = np.zeros(n_bins, dtype=bool)
+    ball_exit_mask = np.zeros(n_bins, dtype=bool)
     if ball_points:
         in_court_ball: List[Tuple[float, float, float]] = []
         for pt in ball_points:
@@ -207,14 +323,13 @@ def fuse_rally_activity(
                 continue
             xm, ym = float(cm[0]), float(cm[1])
             t_b = float(getattr(pt, "time_sec", -1.0))
-            if (
-                0.0 <= t_b <= dur_limit
-                and math.isfinite(xm)
-                and math.isfinite(ym)
-                and -0.8 <= xm <= 6.9
-                and -1.0 <= ym <= 14.4
-            ):
+            if not (0.0 <= t_b <= dur_limit and math.isfinite(xm) and math.isfinite(ym)):
+                continue
+            if -0.8 <= xm <= 6.9 and -1.0 <= ym <= 14.4:
                 in_court_ball.append((t_b, xm, ym))
+            elif xm < -1.0 or xm > 7.1 or ym < -1.5 or ym > 15.0:
+                _mark_interval(ball_exit_mask, t_b, min(dur_limit, t_b + 2.5), step)
+
         in_court_ball.sort(key=lambda item: item[0])
         for idx, (t_b, xm, ym) in enumerate(in_court_ball):
             is_moving = False
@@ -234,9 +349,11 @@ def fuse_rally_activity(
                     break
             if is_moving:
                 ball_in_play_times.append(t_b)
+                _mark_interval(ball_in_play_mask, max(0.0, t_b - 0.15), min(dur_limit, t_b + 0.15), step)
 
-    # Precompute active player footwork & kitchen ready-stance mask (never standalone)
+    # Precompute active player footwork/NVZ stance & formation-break masks (never standalone)
     player_mask = np.zeros(n_bins, dtype=bool)
+    formation_break_mask = np.zeros(n_bins, dtype=bool)
     if frame_assignments:
         frame_to_time: Dict[int, float] = {}
         if ball_points:
@@ -251,40 +368,6 @@ def fuse_rally_activity(
         for f_idx, plist in frame_assignments.items():
             if not plist:
                 continue
-            speeds = [float(p.get("speed_ms", 0.0)) for p in plist if isinstance(p, dict)]
-            if not speeds:
-                continue
-            is_active_footwork = (max(speeds) >= 1.35) or (sum(1 for spd in speeds if spd >= 0.75) >= 2)
-
-            # Kitchen / NVZ ready-stance engagement (soft dink battles where footwork < 0.75 m/s)
-            is_kitchen_engaged = False
-            if not is_active_footwork and max(speeds) >= 0.35:
-                active_court_players = 0
-                has_far = False
-                has_near = False
-                has_nvz_player = False
-                for p in plist:
-                    if not isinstance(p, dict):
-                        continue
-                    cm = p.get("court_m")
-                    if not cm or len(cm) < 2:
-                        continue
-                    px, py = float(cm[0]), float(cm[1])
-                    if -0.3 <= px <= 6.4 and 1.8 <= py <= 11.6:
-                        active_court_players += 1
-                        side = p.get("side")
-                        if side == "far" or (side is None and py < 6.7056):
-                            has_far = True
-                        else:
-                            has_near = True
-                        if 3.2 <= py <= 10.2:
-                            has_nvz_player = True
-                if active_court_players >= 2 and has_far and has_near and has_nvz_player:
-                    is_kitchen_engaged = True
-
-            if not (is_active_footwork or is_kitchen_engaged):
-                continue
-
             if int(f_idx) in frame_to_time:
                 t_sec = frame_to_time[int(f_idx)]
             elif isinstance(plist[0], dict) and "time_sec" in plist[0]:
@@ -292,28 +375,131 @@ def fuse_rally_activity(
             else:
                 t_sec = float(f_idx) / est_fps
 
-            if 0.0 <= t_sec <= dur_limit:
-                b_center = max(0, min(n_bins - 1, int(round(t_sec / step))))
-                b_lo = max(0, b_center - 2)
-                b_hi = min(n_bins - 1, b_center + 2)
+            if not (0.0 <= t_sec <= dur_limit):
+                continue
+
+            speeds = [float(p.get("speed_ms", 0.0)) for p in plist if isinstance(p, dict)]
+            if not speeds:
+                continue
+
+            # Detect formation break: fence/sideline walk-off OR slow same-side convergence (paddle tap)
+            recent_pop_or_bounce = any(
+                (t_sec - 1.2) <= ev_t <= (t_sec + 0.2) for ev_t in hits
+            ) or any((t_sec - 1.2) <= ev_t <= (t_sec + 0.2) for ev_t in in_bounce_times)
+
+            is_formation_break = False
+            by_side: Dict[str, List[Tuple[float, float, float]]] = {"far": [], "near": []}
+            active_court_players = 0
+            has_far = False
+            has_near = False
+            has_nvz_player = False
+
+            for p in plist:
+                if not isinstance(p, dict):
+                    continue
+                cm = p.get("court_m")
+                if not cm or len(cm) < 2:
+                    continue
+                px, py = float(cm[0]), float(cm[1])
+                spd = float(p.get("speed_ms", 0.0))
+                if px < -0.3 or px > 6.4 or py < 0.7 or py > 12.7:
+                    is_formation_break = True
+                side_key = p.get("side")
+                if side_key not in ("far", "near"):
+                    side_key = "far" if py < 6.7056 else "near"
+                by_side[side_key].append((px, py, spd))
+                if -0.3 <= px <= 6.4 and 1.8 <= py <= 11.6:
+                    active_court_players += 1
+                    if side_key == "far":
+                        has_far = True
+                    else:
+                        has_near = True
+                    if 3.2 <= py <= 10.2:
+                        has_nvz_player = True
+
+            if not is_formation_break and not recent_pop_or_bounce:
+                for side_pts in by_side.values():
+                    if len(side_pts) >= 2:
+                        for a_i in range(len(side_pts)):
+                            for b_i in range(a_i + 1, len(side_pts)):
+                                x1, y1, s1 = side_pts[a_i]
+                                x2, y2, s2 = side_pts[b_i]
+                                if s1 < 1.0 and s2 < 1.0 and math.hypot(x1 - x2, y1 - y2) < 0.95:
+                                    is_formation_break = True
+                                    break
+                            if is_formation_break:
+                                break
+
+            b_center = max(0, min(n_bins - 1, int(round(t_sec / step))))
+            b_lo = max(0, b_center - 2)
+            b_hi = min(n_bins - 1, b_center + 2)
+
+            if is_formation_break and not recent_pop_or_bounce:
+                formation_break_mask[b_lo : b_hi + 1] = True
+                continue
+
+            is_active_footwork = (max(speeds) >= 1.35) or (sum(1 for spd in speeds if spd >= 0.75) >= 2)
+            is_kitchen_engaged = (
+                (not is_active_footwork)
+                and max(speeds) >= 0.35
+                and active_court_players >= 2
+                and has_far
+                and has_near
+                and has_nvz_player
+            )
+            if is_active_footwork or is_kitchen_engaged:
                 player_mask[b_lo : b_hi + 1] = True
+
+    # Build auxiliary Point-Alive / Point-Over indicator timeline masks & weighted score (0..100)
+    audio_pop_mask = np.zeros(n_bins, dtype=bool)
+    for h in hits:
+        _mark_interval(audio_pop_mask, max(0.0, h - 0.6), min(dur_limit, h + 0.6), step)
+
+    in_bounce_mask = np.zeros(n_bins, dtype=bool)
+    for tb in in_bounce_times:
+        _mark_interval(in_bounce_mask, max(0.0, tb - 0.05), min(dur_limit, tb + 1.8), step)
+
+    point_over_bounce_mask = np.zeros(n_bins, dtype=bool)
+    for t_ov in over_bounce_times:
+        if t_ov + 0.8 < dur_limit:
+            _mark_interval(point_over_bounce_mask, t_ov + 0.8, min(dur_limit, t_ov + 4.0), step)
+
+    speech_mask = np.zeros(n_bins, dtype=bool)
+    for sp_s, sp_e in speech_intervals or []:
+        _mark_interval(speech_mask, max(0.0, float(sp_s)), min(dur_limit, float(sp_e)), step)
+    speech_mask = speech_mask & (~audio_pop_mask)
+
+    alive_score = (
+        40.0 * ball_in_play_mask.astype(np.float32)
+        + 35.0 * audio_pop_mask.astype(np.float32)
+        + 25.0 * in_bounce_mask.astype(np.float32)
+        + 25.0 * player_mask.astype(np.float32)
+        - 40.0 * point_over_bounce_mask.astype(np.float32)
+        - 35.0 * formation_break_mask.astype(np.float32)
+        - 35.0 * ball_exit_mask.astype(np.float32)
+        - 30.0 * speech_mask.astype(np.float32)
+    )
+    has_neg_indicator = point_over_bounce_mask | formation_break_mask | ball_exit_mask | speech_mask
+    point_over_mask = has_neg_indicator & (alive_score < 15.0)
+    if np.any(point_over_mask):
+        has_point_over_signal = True
 
     has_player_mask = bool(np.any(player_mask))
 
-    # 2) Iterative multi-signal continuation loop (audio pops + moving ball + footwork/NVZ stance)
+    # 2) Iterative multi-signal continuation loop (audio pops + moving ball + IN-bounces + footwork/NVZ)
     for _ in range(5):
         loop_changed = False
 
         # 2a-i) Trailing audio continuation: extend through pops spaced <= 3.4s apart (covers high lobs)
         if hits and np.any(active_mask):
             intervals = _mask_to_intervals(active_mask, step, dur_limit)
-            for _, e in intervals:
+            for s, e in intervals:
                 cur_end = e
                 changed = True
                 while changed:
                     changed = False
                     for h in hits:
-                        if (cur_end - 0.5) <= h <= (cur_end + 3.4) and h > cur_end:
+                        if (s - 0.5) <= h <= (cur_end + 3.4) and h > cur_end:
                             _mark_interval(active_mask, cur_end, h, step)
                             cur_end = min(dur_limit, h)
                             has_audio_signal = True
@@ -323,18 +509,36 @@ def fuse_rally_activity(
         # 2a-ii) Moving in-court ball continuation (keeps soft dinks & lobs alive up to 3.2s)
         if ball_in_play_times and np.any(active_mask):
             intervals = _mask_to_intervals(active_mask, step, dur_limit)
-            for _, e in intervals:
+            for s, e in intervals:
                 cur_end = e
                 changed = True
                 while changed:
                     changed = False
                     for bt in ball_in_play_times:
-                        if (cur_end - 0.3) <= bt <= (cur_end + 3.2) and bt > cur_end:
+                        if (s - 0.3) <= bt <= (cur_end + 3.2) and bt > cur_end:
                             _mark_interval(active_mask, cur_end, bt, step)
                             cur_end = min(dur_limit, bt)
                             has_ball_signal = True
                             changed = True
                             loop_changed = True
+
+        # 2a-iii) IN-bounds bounce continuation (never cut while ball is bouncing in play; +1.8s tail)
+        if in_bounce_times and np.any(active_mask):
+            intervals = _mask_to_intervals(active_mask, step, dur_limit)
+            for s, e in intervals:
+                cur_end = e
+                changed = True
+                while changed:
+                    changed = False
+                    for tb in in_bounce_times:
+                        if (s - 0.5) <= tb <= (cur_end + 3.4):
+                            ext_to = min(dur_limit, tb + 1.8)
+                            if ext_to > cur_end + 0.05:
+                                _mark_interval(active_mask, cur_end, ext_to, step)
+                                cur_end = ext_to
+                                has_bounce_signal = True
+                                changed = True
+                                loop_changed = True
 
         # 2b) Active player footwork & kitchen stance (bridges <= 6.0s gaps & extends <= 3.5s)
         if has_player_mask and np.any(active_mask):
@@ -363,14 +567,22 @@ def fuse_rally_activity(
                             has_player_signal = True
                             loop_changed = True
 
-            # Extend up to 3.5s past the last anchor while active footwork / kitchen stance holds
+            # Extend up to 3.5s past last anchor unless sustained Point-Over indicator (< 15 for >= 0.5s) fires
             intervals = _mask_to_intervals(active_mask, step, dur_limit)
             for _, e in intervals:
                 b_start = max(0, min(n_bins - 1, int(math.floor(e / step))))
                 b_limit = max(b_start, min(n_bins - 1, int(math.floor(min(dur_limit, e + 3.5) / step))))
                 last_true = -1
                 dead_streak = 0
+                over_streak = 0
                 for b in range(b_start, b_limit + 1):
+                    if point_over_mask[b]:
+                        over_streak += 1
+                        if over_streak >= 5 or b == b_start:
+                            break
+                        continue
+                    over_streak = 0
+
                     if player_mask[b]:
                         last_true = b
                         dead_streak = 0
@@ -419,9 +631,19 @@ def fuse_rally_activity(
     if has_player_signal:
         signals_used.append("player_motion")
 
+    indicators_used = list(signals_used)
+    if has_bounce_signal:
+        indicators_used.append("in_bounce")
+    if np.any(player_mask):
+        indicators_used.append("court_stance")
+    if has_point_over_signal:
+        indicators_used.append("point_over_gate")
+
     fusion_info = {
         "signals_used": signals_used,
         "audio_hits_detected": int(len(hits)),
+        "indicators_used": indicators_used,
+        "bounces_used": int(len(in_bounce_times) + len(over_bounce_times)),
     }
     return fused_rallies, fusion_info
 

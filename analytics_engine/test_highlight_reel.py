@@ -499,6 +499,91 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertGreaterEqual(fused[0]["end_sec"], 7.3)
         self.assertLess(fused[0]["end_sec"], 9.5)
 
+    def test_in_bounds_bounce_keeps_rally_alive(self) -> None:
+        """An IN-bounds bounce shortly after rally close extends the clip through bounce + 1.8s."""
+        duration_sec = 14.0
+        rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 4.0, "duration_sec": 2.0}]
+        bounces = [{"time_sec": 6.2, "in_bounds": True, "side": "near"}]
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            bounces=bounces,
+            ball_detected_pct=60.0,
+        )
+        self.assertEqual(len(fused), 1, f"Expected 1 extended rally on IN bounce, got {fused}")
+        self.assertGreaterEqual(fused[0]["end_sec"], 7.9)
+        self.assertIn("in_bounce", info["indicators_used"])
+
+    def test_out_bounce_and_formation_break_stops_trailing_extension(self) -> None:
+        """An OUT bounce + fence walk-off triggers Point-Over and stops trailing footwork bleed."""
+        duration_sec = 14.0
+        rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 4.5, "duration_sec": 2.5}]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(140)]
+        bounces = [{"time_sec": 4.6, "in_bounds": False, "side": "far"}]
+        frame_assignments = {}
+        # Players walk off toward far back fence (y=0.3m) from 4.8s..8.2s
+        for i in range(48, 83):
+            frame_assignments[i] = [
+                {"id": "Far-1", "side": "far", "speed_ms": 1.6, "court_m": (2.5, 0.3)},
+                {"id": "Near-1", "side": "near", "speed_ms": 0.9, "court_m": (3.0, 9.5)},
+            ]
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            bounces=bounces,
+            ball_detected_pct=60.0,
+        )
+        self.assertEqual(len(fused), 1)
+        self.assertLess(fused[0]["end_sec"], 5.8, f"Point-Over should stop fence-walk extension: {fused}")
+        self.assertIn("point_over_gate", info["indicators_used"])
+
+    def test_double_bounce_same_side_ends_rally_without_audio_pop(self) -> None:
+        """2 bounces on same side within 2.2s with no pop end rally; a pop between them keeps it alive."""
+        duration_sec = 14.0
+        rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 4.5, "duration_sec": 2.5}]
+        bounces_double = [
+            {"time_sec": 4.2, "in_bounds": True, "side": "near"},
+            {"time_sec": 5.1, "in_bounds": True, "side": "near"},
+        ]
+        # Players walk/move after double bounce (5.5s..8.2s) -> Point-Over should prevent extending to 8.2s
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(140)]
+        frame_assignments = {
+            i: [
+                {"id": "Near-1", "side": "near", "speed_ms": 1.4, "court_m": (3.0, 9.5)},
+                {"id": "Far-1", "side": "far", "speed_ms": 0.9, "court_m": (2.5, 3.0)},
+            ]
+            for i in range(55, 83)
+        }
+
+        fused_double, info_double = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            bounces=bounces_double,
+            audio_hit_times=[],
+            ball_detected_pct=60.0,
+        )
+        self.assertEqual(len(fused_double), 1)
+        self.assertLess(fused_double[0]["end_sec"], 6.6)
+        self.assertIn("point_over_gate", info_double["indicators_used"])
+
+        # Same 2 bounces WITH a paddle pop in between -> second bounce IS a valid live shot
+        fused_live, info_live = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            bounces=bounces_double,
+            audio_hit_times=[4.7],
+            ball_detected_pct=60.0,
+        )
+        self.assertEqual(len(fused_live), 1)
+        self.assertGreaterEqual(fused_live[0]["end_sec"], 6.8)
+        self.assertIn("in_bounce", info_live["indicators_used"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
