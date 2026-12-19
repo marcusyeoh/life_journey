@@ -32,6 +32,8 @@
     calibVideoUrl: null,
     calibVideoEl: null,
     calibFrameCanvas: null,
+    calibNaturalW: 0,
+    calibNaturalH: 0,
     calibLoadSeq: 0,
     calibOnFrameReady: null,
     calibDuration: 0,
@@ -389,9 +391,13 @@
     }
     if (el.calibStage) {
       el.calibStage.style.aspectRatio = '';
+      el.calibStage.style.width = '';
+      el.calibStage.style.height = '';
     }
     state.calibLoadSeq += 1;
     state.calibOnFrameReady = null;
+    state.calibNaturalW = 0;
+    state.calibNaturalH = 0;
     if (state.calibVideoEl) {
       const vid = state.calibVideoEl;
       vid.onloadedmetadata = null;
@@ -831,7 +837,7 @@
 
   function captureVideoSnapshot(vid) {
     if (!vid || vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight) return null;
-    const maxDim = 960;
+    const maxDim = 1440;
     const scale = Math.min(1, maxDim / Math.max(vid.videoWidth, vid.videoHeight));
     const sw = Math.max(2, Math.round(vid.videoWidth * scale));
     const sh = Math.max(2, Math.round(vid.videoHeight * scale));
@@ -888,7 +894,9 @@
 
   async function runBrowserCourtAutoDetect() {
     const vid = state.calibVideoEl;
-    if (!vid || !state.calibFrameCaptured || vid.readyState < 2) return;
+    const hasVideo = Boolean(vid && vid.readyState >= 2);
+    const hasCanvasSnap = Boolean(state.calibFrameCanvas);
+    if (!state.calibFrameCaptured || (!hasVideo && !hasCanvasSnap)) return;
     if (!window.AnalyticsCourtDetect) {
       setCalibBadge('manual', 'Manual Pin');
       if (el.calibSubtitle) {
@@ -910,10 +918,10 @@
     updateAnalyzeButtonState();
 
     try {
-      const snap = await waitAndCaptureSnapshot(vid, loadSeq);
-      if (state.calibLoadSeq !== loadSeq || state.courtDetectRunId !== runId || state.calibVideoEl !== vid) return;
-      const res = await window.AnalyticsCourtDetect.detectCourtFromSource(snap || vid);
-      if (state.calibLoadSeq !== loadSeq || state.courtDetectRunId !== runId || state.calibVideoEl !== vid) return;
+      const source = hasVideo ? ((await waitAndCaptureSnapshot(vid, loadSeq)) || vid) : state.calibFrameCanvas;
+      if (state.calibLoadSeq !== loadSeq || state.courtDetectRunId !== runId) return;
+      const res = await window.AnalyticsCourtDetect.detectCourtFromSource(source);
+      if (state.calibLoadSeq !== loadSeq || state.courtDetectRunId !== runId) return;
       state.courtDetecting = false;
       if (el.calibRedetectBtn) el.calibRedetectBtn.disabled = false;
 
@@ -934,7 +942,7 @@
         }
       }
     } catch (err) {
-      if (state.courtDetectRunId !== runId || state.calibVideoEl !== vid) return;
+      if (state.courtDetectRunId !== runId) return;
       state.courtDetecting = false;
       if (el.calibRedetectBtn) el.calibRedetectBtn.disabled = false;
       state.courtDetectSource = 'fallback';
@@ -1043,14 +1051,17 @@
 
     const initW = meta.width || 640;
     const initH = meta.height || 360;
+    state.calibNaturalW = initW;
+    state.calibNaturalH = initH;
     if (el.calibStage && initW > 0 && initH > 0) {
       el.calibStage.style.aspectRatio = `${initW} / ${initH}`;
     }
-    const initScale = Math.min(1, 960 / Math.max(initW, initH));
+    const initScale = Math.min(1, 1440 / Math.max(initW, initH));
     el.courtCalibCanvas.width = Math.max(2, Math.round(initW * initScale));
     el.courtCalibCanvas.height = Math.max(2, Math.round(initH * initScale));
 
     setCalibrationMode('manual');
+    fitCalibStageSize();
     updateAnalyzeButtonState();
 
     const objUrl = URL.createObjectURL(file);
@@ -1185,13 +1196,16 @@
       state.calibDuration = Number.isFinite(vid.duration) ? vid.duration : 0;
       const vw = vid.videoWidth || meta.width || 640;
       const vh = vid.videoHeight || meta.height || 360;
+      state.calibNaturalW = vw;
+      state.calibNaturalH = vh;
       if (el.calibStage && vw > 0 && vh > 0) {
         el.calibStage.style.aspectRatio = `${vw} / ${vh}`;
       }
-      const maxDim = 960;
+      const maxDim = 1440;
       const scale = Math.min(1, maxDim / Math.max(vw, vh));
       el.courtCalibCanvas.width = Math.max(2, Math.round(vw * scale));
       el.courtCalibCanvas.height = Math.max(2, Math.round(vh * scale));
+      fitCalibStageSize();
 
       const defaultSec = state.calibDuration > 0.4
         ? Math.min(0.25, state.calibDuration * 0.02)
@@ -1282,6 +1296,7 @@
       el.calibSubtitle.textContent = 'Auto-detecting the 4 court corners in your browser. Verify or drag the pins, then lock before processing.';
     }
     if (isManual) {
+      fitCalibStageSize();
       drawCalibrationOverlay();
     }
     updateAnalyzeButtonState();
@@ -1340,6 +1355,46 @@
     updateAnalyzeButtonState();
   }
 
+  function fitCalibStageSize() {
+    if (!el.calibStage) return;
+    const nw = state.calibNaturalW || (el.courtCalibCanvas && el.courtCalibCanvas.width) || 16;
+    const nh = state.calibNaturalH || (el.courtCalibCanvas && el.courtCalibCanvas.height) || 9;
+    const aspect = Math.max(0.2, nw / Math.max(1, nh));
+
+    if (el.calibExpandDialog && el.calibExpandDialog.open && el.calibModalStageHost) {
+      const hostRect = el.calibModalStageHost.getBoundingClientRect();
+      const availW = Math.max(160, (hostRect.width || el.calibModalStageHost.clientWidth || window.innerWidth) - 8);
+      const availH = Math.max(120, (hostRect.height || el.calibModalStageHost.clientHeight || (window.innerHeight - 160)) - 8);
+      let fitW = availW;
+      let fitH = fitW / aspect;
+      if (fitH > availH) {
+        fitH = availH;
+        fitW = fitH * aspect;
+      }
+      el.calibStage.style.width = `${Math.floor(fitW)}px`;
+      el.calibStage.style.height = `${Math.floor(fitH)}px`;
+      return;
+    }
+
+    const wrapW = (el.calibInlineWrap && el.calibInlineWrap.clientWidth)
+      ? (el.calibInlineWrap.clientWidth - 16)
+      : 0;
+    if (wrapW > 40) {
+      const maxH = 480;
+      let fitW = wrapW;
+      let fitH = fitW / aspect;
+      if (fitH > maxH) {
+        fitH = maxH;
+        fitW = fitH * aspect;
+      }
+      el.calibStage.style.width = `${Math.floor(fitW)}px`;
+      el.calibStage.style.height = `${Math.floor(fitH)}px`;
+    } else {
+      el.calibStage.style.width = '';
+      el.calibStage.style.height = '';
+    }
+  }
+
   function openCalibrationExpandModal() {
     if (!el.calibExpandDialog || !el.calibModalStageHost || !el.calibStage) return;
     if (el.calibModalFrameSlider && el.calibFrameSlider) {
@@ -1347,6 +1402,11 @@
     }
     if (el.calibModalFrameTime && el.calibFrameTime) {
       el.calibModalFrameTime.textContent = el.calibFrameTime.textContent;
+    }
+    const modalScrubber = el.calibModalFrameSlider && el.calibModalFrameSlider.closest('.calib-modal-scrubber');
+    if (modalScrubber) {
+      const hasScrubVideo = Boolean(state.calibVideoEl && state.calibDuration > 0);
+      modalScrubber.classList.toggle('view-hidden', !hasScrubVideo);
     }
     moveStageTo(el.calibModalStageHost);
     if (!el.calibExpandDialog.open) {
@@ -1356,10 +1416,17 @@
         el.calibExpandDialog.setAttribute('open', '');
       }
     }
+    fitCalibStageSize();
     setActiveCalibPin(state.calibActivePin);
-    if (state.calibVideoEl && state.calibVideoEl.readyState >= 2) {
+    if (state.calibFrameCanvas || (state.calibVideoEl && state.calibVideoEl.readyState >= 2)) {
       drawCalibrationOverlay();
     }
+    requestAnimationFrame(() => {
+      fitCalibStageSize();
+      if (state.calibFrameCanvas || (state.calibVideoEl && state.calibVideoEl.readyState >= 2)) {
+        drawCalibrationOverlay();
+      }
+    });
   }
 
   const COURT_PRESETS_KEY = 'ljp_court_presets_v1';
@@ -1511,9 +1578,27 @@
       el.calibExpandDialog.addEventListener('close', () => {
         moveStageTo(el.calibInlineWrap);
         el.calibExpandDialog.returnValue = '';
+        fitCalibStageSize();
         drawCalibrationOverlay();
+        requestAnimationFrame(() => {
+          fitCalibStageSize();
+          drawCalibrationOverlay();
+        });
       });
     }
+    let calibResizeRaf = 0;
+    window.addEventListener('resize', () => {
+      if (calibResizeRaf) return;
+      calibResizeRaf = requestAnimationFrame(() => {
+        calibResizeRaf = 0;
+        const modalOpen = Boolean(el.calibExpandDialog && el.calibExpandDialog.open);
+        const cardVisible = Boolean(el.courtCalibCard && !el.courtCalibCard.classList.contains('view-hidden'));
+        if (el.calibStage && (modalOpen || cardVisible)) {
+          fitCalibStageSize();
+          drawCalibrationOverlay();
+        }
+      });
+    });
     if (el.calibModalCloseBtn && el.calibExpandDialog) {
       el.calibModalCloseBtn.addEventListener('click', () => {
         el.calibExpandDialog.close('cancel');
@@ -2766,7 +2851,9 @@
       img.onload = async () => {
         const nw = img.naturalWidth || 1280;
         const nh = img.naturalHeight || 720;
-        const maxDim = 960;
+        state.calibNaturalW = nw;
+        state.calibNaturalH = nh;
+        const maxDim = 1440;
         const scale = Math.min(1, maxDim / Math.max(nw, nh));
         const cw = Math.max(2, Math.round(nw * scale));
         const ch = Math.max(2, Math.round(nh * scale));
@@ -2784,7 +2871,12 @@
         el.courtCalibCard.classList.remove('view-hidden');
         setCalibrationMode('manual');
         state.courtConfirmed = false;
+        fitCalibStageSize();
         drawCalibrationOverlay();
+        requestAnimationFrame(() => {
+          fitCalibStageSize();
+          drawCalibrationOverlay();
+        });
 
         if (window.AnalyticsCourtDetect) {
           try {
