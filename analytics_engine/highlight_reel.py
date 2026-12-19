@@ -273,6 +273,7 @@ def filter_serve_validated_rallies(
     ball_obs.sort(key=lambda item: item[0])
 
     player_obs: List[Tuple[float, float]] = []
+    player_obs_frames = 0
     if frame_assignments:
         max_fidx = max((int(k) for k in frame_assignments.keys()), default=0)
         est_fps = 15.0
@@ -287,6 +288,7 @@ def filter_serve_validated_rallies(
                 t_sec = float(plist[0]["time_sec"])
             else:
                 t_sec = float(f_idx) / est_fps
+            frame_has_valid = False
             for p in plist:
                 if not isinstance(p, dict):
                     continue
@@ -296,8 +298,12 @@ def filter_serve_validated_rallies(
                 py = float(cm[1])
                 if math.isfinite(py):
                     player_obs.append((t_sec, py))
+                    frame_has_valid = True
+            if frame_has_valid:
+                player_obs_frames += 1
     player_obs.sort(key=lambda item: item[0])
-    has_player_obs = len(player_obs) > 0
+    avg_players_per_obs = len(player_obs) / max(player_obs_frames, 1)
+    has_reliable_player_obs = len(player_obs) > 0 and avg_players_per_obs >= 1.5
 
     kept: List[Dict[str, Any]] = []
     for ev in events:
@@ -322,8 +328,8 @@ def filter_serve_validated_rallies(
         if net_x == 0 and shots <= 1 and dur < 2.0 and bnc <= 1:
             continue
 
-        # Rule 4: serve-required gate when player tracking is available
-        if has_player_obs:
+        # Rule 4: serve-required gate when player tracking is reliable (>=1.5 players/obs frame)
+        if has_reliable_player_obs:
             p_lo = max(0.0, s - 2.5)
             p_hi = s + 0.6
             has_baseline_server = any(

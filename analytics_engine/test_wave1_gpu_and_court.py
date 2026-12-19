@@ -271,6 +271,58 @@ class Wave1GpuAndCourtTests(unittest.TestCase):
         finally:
             onnx_detectors.create_ort_session = orig_create
 
+    def test_ball_tracker_diagonal_camera_keeps_airborne_ball_above_court(self) -> None:
+        diag_corners = [[0.59, 0.52], [0.77, 0.53], [0.47, 0.89], [0.18, 0.67]]
+        _kps, diag_H = CourtDetectorONNX.from_manual_corners(diag_corners, 1280, 720)
+        is_diag, bounds = BallTrackerONNX._classify_camera_and_court_bounds(diag_H)
+        self.assertTrue(is_diag)
+        self.assertIsNotNone(bounds)
+
+        def _make_ball_output(dets: list, blob_scale: float, blob_pad: tuple) -> np.ndarray:
+            out = np.zeros((1, 5, 33600), dtype=np.float32)
+            pad_x, pad_y = blob_pad
+            for idx, (ix, iy, conf) in enumerate(dets):
+                out[0, 0, idx] = ix * blob_scale + pad_x
+                out[0, 1, idx] = iy * blob_scale + pad_y
+                out[0, 2, idx] = 14.0 * blob_scale
+                out[0, 3, idx] = 14.0 * blob_scale
+                out[0, 4, idx] = conf
+            return out
+
+        next_dets = []
+
+        class _FakeBallSession:
+            def get_inputs(self):
+                return [_FakeInput([1, 3, 1280, 1280])]
+
+            def get_providers(self):
+                return ["CPUExecutionProvider"]
+
+            def run(self, _outputs, _feeds):
+                return [_make_ball_output(next_dets, scale, pad)]
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        blob, scale, pad, orig_size = prepare_blob(frame, new_shape=(1280, 1280))
+        orig_create = onnx_detectors.create_ort_session
+        try:
+            onnx_detectors.create_ort_session = lambda _path: _FakeBallSession()
+            tracker = BallTrackerONNX("fake_1280.onnx", conf=0.15)
+
+            # Airborne ball high above center of diagonal court -> projects far sideways in flat-ground x,
+            # yet sits cleanly inside the court's 2D horizontal image span -> MUST be kept!
+            air_x, air_y = 600.0, 220.0
+            proj_air = tracker.project_ball([air_x - 7, air_y - 7, air_x + 7, air_y + 7], diag_H)
+            self.assertIsNotNone(proj_air)
+            self.assertTrue(proj_air[0] < -110.0 or proj_air[0] > 510.0)
+            next_dets = [(air_x, air_y, 0.80)]
+            self.assertIsNotNone(tracker.detect_preprocessed(blob, scale, pad, orig_size, H=diag_H))
+
+            # Ball far outside diagonal court's horizontal span -> MUST be rejected!
+            next_dets = [(50.0, 350.0, 0.85)]
+            self.assertIsNone(tracker.detect_preprocessed(blob, scale, pad, orig_size, H=diag_H))
+        finally:
+            onnx_detectors.create_ort_session = orig_create
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

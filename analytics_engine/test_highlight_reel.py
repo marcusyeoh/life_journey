@@ -1066,6 +1066,60 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertEqual(len(segs), 3)
         self.assertLessEqual(sum(float(s["duration_sec"]) for s in segs), 30.0)
 
+    def test_centered_court_clears_img_pt_for_rejected_offcourt_balls(self) -> None:
+        """On a centered court, off-court ball projections clear img_pt so they cannot create fake rallies."""
+        from trajectory_analytics import FrameRecord
+        import numpy as np
+
+        centered_kps = np.zeros((12, 2), dtype=np.float32)
+        centered_kps[0] = [400.0, 300.0]   # TL
+        centered_kps[2] = [880.0, 300.0]   # TR
+        centered_kps[9] = [100.0, 680.0]   # BL
+        centered_kps[11] = [1180.0, 680.0] # BR
+
+        records = []
+        for i in range(60):
+            t_val = round(i * 0.1, 2)
+            # Moving ball strictly on adjacent left court (canon_x = -350 => ~-5.3m)
+            records.append(
+                FrameRecord(
+                    processed_idx=i,
+                    raw_idx=i,
+                    time_sec=t_val,
+                    keypoints=centered_kps,
+                    canvas_kpts=None,
+                    players=[],
+                    players_canon={},
+                    ball_bbox=[20.0 + (i % 10) * 12.0, 350.0, 30.0 + (i % 10) * 12.0, 360.0],
+                    ball_canon=(-350.0, 440.0 + (i % 10) * 15.0),
+                )
+            )
+        analyzer = BallTrajectoryAnalyzer(processed_fps=10.0)
+        analyzer.analyze(records, detect_bounces=False)
+        self.assertEqual(len(analyzer.rally_events), 0, f"Rejected off-court balls leaked: {analyzer.rally_events}")
+        self.assertTrue(all(pt.image is None for pt in analyzer.points))
+
+    def test_serve_validated_filter_skips_rule4_when_player_tracking_is_sparse(self) -> None:
+        """When avg detected players per observed frame < 1.5, Rule 4 must not drop real rallies."""
+        raw_rallies = [
+            {"index": 1, "start_sec": 12.0, "end_sec": 15.5, "duration_sec": 3.5, "bounces": 1, "shots": 2, "net_crossings": 1},
+            {"index": 2, "start_sec": 28.0, "end_sec": 31.2, "duration_sec": 3.2, "bounces": 1, "shots": 2, "net_crossings": 1},
+        ]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, (3.0, 6.2), None) for i in range(400)]
+        # Only 1 mid-court player detected per observed frame (avg_players_per_obs = 1.0 < 1.5)
+        frame_assignments = {
+            i: [{"id": "Near-1", "side": "near", "speed_ms": 1.1, "court_m": (3.0, 7.6)}]
+            for i in range(100, 340)
+        }
+        kept, stats = filter_serve_validated_rallies(
+            rally_events=raw_rallies,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            duration_sec=40.0,
+        )
+        self.assertEqual(stats["dropped_non_serve"], 0)
+        self.assertEqual(len(kept), 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

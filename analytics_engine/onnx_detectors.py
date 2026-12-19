@@ -183,17 +183,28 @@ class BallTrackerONNX:
         candidates.sort(key=lambda item: item[0], reverse=True)
 
         if H is not None:
+            is_diagonal, img_bounds = self._classify_camera_and_court_bounds(H)
             # Pass 1: prefer highest-confidence ball strictly on or just around our court
             for _, box in candidates:
                 proj = self.project_ball(box, H)
                 if proj is not None and -85.0 <= proj[0] <= 485.0 and -160.0 <= proj[1] <= 1040.0:
                     return box
-            # Pass 2: allow high lobs projecting above far baseline while still inside our horizontal court corridor
-            for _, box in candidates:
-                proj = self.project_ball(box, H)
-                if proj is not None and -110.0 <= proj[0] <= 510.0 and -550.0 <= proj[1] <= 1120.0:
-                    return box
-            # All detections lie on adjacent left/right or distant background courts — ignore them
+            # Pass 2: allow elevated airborne balls / high lobs using camera-angle-aware corridor
+            if not is_diagonal:
+                for _, box in candidates:
+                    proj = self.project_ball(box, H)
+                    if proj is not None and -110.0 <= proj[0] <= 510.0 and -550.0 <= proj[1] <= 1120.0:
+                        return box
+            elif img_bounds is not None:
+                min_x, max_x, max_y = img_bounds
+                pad_x = 0.08 * float(orig_w)
+                pad_y = 0.08 * float(orig_h)
+                for _, box in candidates:
+                    cx = (box[0] + box[2]) * 0.5
+                    cy = (box[1] + box[3]) * 0.5
+                    if (min_x - pad_x) <= cx <= (max_x + pad_x) and cy <= (max_y + pad_y):
+                        return box
+            # All detections lie outside our court's valid corridor — ignore them
             return None
 
         return candidates[0][1]
@@ -209,6 +220,29 @@ class BallTrackerONNX:
         """Return {1: bbox} matching legacy BallTracker interface if detected."""
         bbox = self.detect_frame(frame)
         return {1: bbox} if bbox is not None else {}
+
+    @staticmethod
+    def _classify_camera_and_court_bounds(
+        H: np.ndarray,
+    ) -> Tuple[bool, Optional[Tuple[float, float, float]]]:
+        """Classify diagonal vs centered camera and return court image span (min_x, max_x, max_y)."""
+        try:
+            H_inv = np.linalg.inv(H).astype(np.float32)
+        except np.linalg.LinAlgError:
+            return False, None
+        dst_4 = np.array(
+            [[[0.0, 0.0], [400.0, 0.0], [400.0, 880.0], [0.0, 880.0]]], dtype=np.float32
+        )
+        img_c = cv2.perspectiveTransform(dst_4, H_inv)[0]
+        if not np.all(np.isfinite(img_c)):
+            return False, None
+        tl, tr, br, bl = img_c
+        d_left = float(tl[0] - bl[0])
+        d_right = float(tr[0] - br[0])
+        is_diagonal = (d_left * d_right) >= 0.0
+        xs = [float(p[0]) for p in img_c]
+        max_y = max(float(bl[1]), float(br[1]))
+        return is_diagonal, (min(xs), max(xs), max_y)
 
     @staticmethod
     def project_ball(
