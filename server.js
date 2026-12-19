@@ -1685,6 +1685,87 @@ async function handleServeAnalyticsAsset(req, res, jobId, assetName, parsedUrl) 
   });
 }
 
+function extractReferenceFrameLocal(ffmpegBin, inputPath, outJpgPath, durationSec) {
+  const safeDur = Number(durationSec) || 0;
+  const firstSeek = safeDur > 2.0 ? Math.min(1.5, safeDur * 0.1) : 0;
+  const candidates = firstSeek > 0 ? [firstSeek.toFixed(2), '0'] : ['0'];
+  return new Promise(async (resolve) => {
+    for (const ss of candidates) {
+      const ok = await new Promise((resOne) => {
+        const child = spawn(ffmpegBin, [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-ss', ss,
+          '-i', inputPath,
+          '-vframes', '1',
+          '-vf', "scale='min(1280,iw)':-2",
+          '-q:v', '2',
+          outJpgPath,
+        ], { cwd: ROOT_DIR });
+        child.on('error', () => resOne(false));
+        child.on('close', (code) => {
+          resOne(code === 0 && fs.existsSync(outJpgPath) && fs.statSync(outJpgPath).size > 1000);
+        });
+      });
+      if (ok) return resolve(true);
+    }
+    resolve(false);
+  });
+}
+
+async function handleStartDeferredJob(req, res, jobId) {
+  await ensureAnalyticsHydrated();
+  const job = analyticsJobs.get(jobId);
+  if (!job) {
+    return sendJson(res, 404, { error: 'Analytics job not found.' });
+  }
+  if (job.status !== 'awaiting_corners' && job.status !== 'uploaded') {
+    return sendJson(res, 409, { error: `Job cannot be started from status "${job.status}".` });
+  }
+  if (job.analysisMode !== 'dupr_only' && analyticsQueue.length >= ANALYTICS_MAX_QUEUE_DEPTH) {
+    return sendJson(res, 503, { error: 'Analysis queue is full (max 10 queued jobs). Please try again shortly.' });
+  }
+
+  let body = {};
+  try {
+    body = await readJsonBody(req, 64 * 1024);
+  } catch (err) {
+    return sendJson(res, err.statusCode || 400, { error: err.message });
+  }
+
+  if (body.courtCorners === null) {
+    job.courtCorners = null;
+  } else if (Array.isArray(body.courtCorners)) {
+    const parsedCorners = parseCourtCorners(JSON.stringify(body.courtCorners));
+    if (!parsedCorners.valid) {
+      return sendJson(res, 400, { error: parsedCorners.error });
+    }
+    job.courtCorners = parsedCorners.corners;
+  }
+
+  if (body.preset && ANALYTICS_PRESETS.has(String(body.preset).toLowerCase())) {
+    job.preset = String(body.preset).toLowerCase();
+  }
+  if (Array.isArray(body.filters)) {
+    job.filters = parseAnalyticsFilters(new URLSearchParams([['filters', body.filters.join(',')]]));
+  }
+
+  job.deferStart = false;
+  job.needsOptimize = false;
+  job.status = 'queued';
+  job.stage = 'queued';
+  job.percent = 0;
+  job.etaSec = null;
+  job.error = null;
+  if (!analyticsQueue.includes(job.id)) {
+    analyticsQueue.push(job.id);
+  }
+  saveAnalyticsIndex();
+  if (!isRemoteWorkerMode()) {
+    processNextAnalyticsJob();
+  }
+  return sendJson(res, 200, { job: serializeAnalyticsJob(job) });
+}
+
 async function handleRecalibrateAnalyticsJob(req, res, jobId) {
   await ensureAnalyticsHydrated();
   const job = analyticsJobs.get(jobId);
@@ -2636,6 +2717,7 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
       preset: isDuprOnly ? 'dupr_only' : session.preset,
       courtCorners: isDuprOnly ? null : session.courtCorners,
       filters: session.filters,
+      deferStart: Boolean(session.deferStart),
       duprStatus: 'idle',
       duprStageLabel: null,
       duprProgressPct: 0,
@@ -2650,6 +2732,21 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
 
     analyticsJobs.set(jobId, job);
     if (isDuprOnly && session.deferStart) {
+      saveAnalyticsIndex();
+      if (r2.isEnabled()) {
+        syncJobArtifactsToR2(job, { purgeLocal: false });
+      }
+      return sendJson(res, 201, { job: serializeAnalyticsJob(job) });
+    }
+
+    if (!isDuprOnly && session.deferStart && !isRemoteWorkerMode()) {
+      const ffmpegBin = resolveFfmpegBinary();
+      const info = await probeVideoInfoFfmpeg(directInputPath, ffmpegBin);
+      const refPath = path.join(jobDir, 'reference_frame.jpg');
+      await extractReferenceFrameLocal(ffmpegBin, directInputPath, refPath, info.durationSec || 0);
+      job.status = 'awaiting_corners';
+      job.stage = 'awaiting_corners';
+      job.percent = 100;
       saveAnalyticsIndex();
       if (r2.isEnabled()) {
         syncJobArtifactsToR2(job, { purgeLocal: false });
@@ -2802,6 +2899,16 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
       if (isDuprOnly && session.deferStart) {
         job.status = 'uploaded';
         job.stage = 'uploaded';
+        job.percent = 100;
+        saveAnalyticsIndex();
+        if (r2.isEnabled()) {
+          syncJobArtifactsToR2(job, { purgeLocal: false });
+        }
+      } else if (!isDuprOnly && session.deferStart) {
+        const refPath = path.join(jobDir, 'reference_frame.jpg');
+        await extractReferenceFrameLocal(ffmpegBin, outMp4Path, refPath, info.durationSec || 0);
+        job.status = 'awaiting_corners';
+        job.stage = 'awaiting_corners';
         job.percent = 100;
         saveAnalyticsIndex();
         if (r2.isEnabled()) {
@@ -3038,6 +3145,30 @@ async function handleWorkerJobComplete(req, res, jobId) {
     return sendJson(res, 200, { job: serializeAnalyticsJob(job) });
   }
 
+  if (finalStatus === 'awaiting_corners') {
+    job.status = 'awaiting_corners';
+    job.stage = 'awaiting_corners';
+    job.percent = 100;
+    job.etaSec = 0;
+    job.needsOptimize = false;
+    job.workerId = null;
+    job.lastHeartbeatAt = null;
+    if (Number.isFinite(Number(body.fileSizeBytes)) && Number(body.fileSizeBytes) > 0) {
+      job.fileSizeBytes = Number(body.fileSizeBytes);
+    }
+    if (uploadedFiles.includes('input.mp4')) {
+      job.ext = '.mp4';
+      job.r2InputFile = 'input.mp4';
+      if (prevInputFile && prevInputFile !== 'input.mp4' && r2.isEnabled()) {
+        r2.deleteObject(r2.objectKey(jobId, prevInputFile)).catch(() => {});
+      }
+    }
+    job.r2Synced = true;
+    job.r2Files = Array.from(new Set([...(Array.isArray(job.r2Files) ? job.r2Files : []), ...uploadedFiles])).sort();
+    saveAnalyticsIndex();
+    return sendJson(res, 200, { job: serializeAnalyticsJob(job) });
+  }
+
   if (finalStatus === 'completed') {
     job.status = 'completed';
     job.stage = 'completed';
@@ -3258,6 +3389,18 @@ function handleAnalyticsRoutes(req, res, parsedUrl) {
     }
     if (req.method === 'GET') {
       return handleServeAnalyticsAsset(req, res, jobId, assetName, parsedUrl);
+    }
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  match = /^\/api\/analytics\/jobs\/([^/]+)\/start\/?$/.exec(pathname);
+  if (match) {
+    const jobId = match[1];
+    if (!ANALYTICS_JOB_ID_RE.test(jobId)) {
+      return sendJson(res, 400, { error: 'Invalid job ID.' });
+    }
+    if (req.method === 'POST') {
+      return handleStartDeferredJob(req, res, jobId);
     }
     return sendJson(res, 405, { error: 'Method not allowed.' });
   }
