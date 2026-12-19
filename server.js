@@ -1805,6 +1805,152 @@ async function extractPreviewFramesLocal(ffmpegBin, inputPath, outDir, durationS
   return created;
 }
 
+const MAX_PREVIEW_SLICE_BODY_BYTES = 11 * 1024 * 1024;
+
+function readRawBinaryBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    req.on('data', (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        settled = true;
+        const err = new Error('Preview slice exceeds maximum size limit.');
+        err.statusCode = 413;
+        req.destroy();
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks, total));
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+async function handlePreviewSlice(req, res, parsedUrl) {
+  const filename = String(parsedUrl.searchParams.get('filename') || 'preview.mp4');
+  const rawExt = path.extname(filename).toLowerCase();
+  const ext = ANALYTICS_ALLOWED_EXTS.has(rawExt) ? rawExt : '.mp4';
+  const totalSize = Number(parsedUrl.searchParams.get('totalSize'));
+  const headLen = Number(parsedUrl.searchParams.get('headLen'));
+  const tailOffset = Number(parsedUrl.searchParams.get('tailOffset') || 0);
+  const tailLen = Number(parsedUrl.searchParams.get('tailLen') || 0);
+
+  if (!Number.isInteger(totalSize) || totalSize <= 0 || totalSize > ANALYTICS_MAX_RAW_UPLOAD_BYTES) {
+    return sendJson(res, 400, { error: 'Invalid totalSize for preview slice.' });
+  }
+  if (!Number.isInteger(headLen) || headLen <= 0 || headLen > MAX_PREVIEW_SLICE_BODY_BYTES) {
+    return sendJson(res, 400, { error: 'Invalid headLen for preview slice.' });
+  }
+  if (!Number.isInteger(tailLen) || tailLen < 0 || headLen + tailLen > MAX_PREVIEW_SLICE_BODY_BYTES) {
+    return sendJson(res, 400, { error: 'Invalid tailLen for preview slice.' });
+  }
+  if (tailLen > 0 && (!Number.isInteger(tailOffset) || tailOffset < headLen || tailOffset + tailLen > totalSize)) {
+    return sendJson(res, 400, { error: 'Invalid tailOffset for preview slice.' });
+  }
+  if (headLen > totalSize) {
+    return sendJson(res, 400, { error: 'headLen exceeds totalSize.' });
+  }
+
+  let bodyBuf;
+  try {
+    bodyBuf = await readRawBinaryBody(req, MAX_PREVIEW_SLICE_BODY_BYTES);
+  } catch (err) {
+    return sendJson(res, err.statusCode || 400, { error: err.message || 'Failed reading preview slice.' });
+  }
+  if (bodyBuf.length !== headLen + tailLen) {
+    return sendJson(res, 400, { error: `Preview slice length mismatch (got ${bodyBuf.length}, expected ${headLen + tailLen}).` });
+  }
+
+  const tmpDir = path.join(ANALYTICS_UPLOADS_DIR, `slice_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`);
+  const sparsePath = path.join(tmpDir, `slice${ext}`);
+  const outJpg = path.join(tmpDir, 'frame.jpg');
+  try {
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const fd = fs.openSync(sparsePath, 'w');
+    try {
+      fs.ftruncateSync(fd, totalSize);
+      fs.writeSync(fd, bodyBuf, 0, headLen, 0);
+      if (tailLen > 0) {
+        fs.writeSync(fd, bodyBuf, headLen, tailLen, tailOffset);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    const ffmpegBin = resolveFfmpegBinary();
+    const info = await probeVideoInfoFfmpeg(sparsePath, ffmpegBin);
+    const tries = (info.durationSec && info.durationSec > 1.5) ? ['0.50', '0'] : ['0'];
+    let extracted = false;
+    for (const ss of tries) {
+      const ok = await new Promise((resOne) => {
+        const child = spawn(ffmpegBin, [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-err_detect', 'ignore_err',
+          '-ss', ss,
+          '-i', sparsePath,
+          '-vframes', '1',
+          '-vf', "scale='min(1440,iw)':-2",
+          '-q:v', '2',
+          outJpg,
+        ], { cwd: ROOT_DIR });
+        const timer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch {}
+          resOne(false);
+        }, 15000);
+        child.on('error', () => {
+          clearTimeout(timer);
+          resOne(false);
+        });
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          resOne(code === 0 && fs.existsSync(outJpg) && fs.statSync(outJpg).size > 1000);
+        });
+      });
+      if (ok) {
+        extracted = true;
+        break;
+      }
+    }
+
+    if (!extracted) {
+      return sendJson(res, 422, { error: 'Could not extract preview frame from slice.' });
+    }
+
+    const jpgBuf = fs.readFileSync(outJpg);
+    const headers = {
+      'Content-Type': 'image/jpeg',
+      'Content-Length': jpgBuf.length,
+      'Cache-Control': 'no-store',
+      'Access-Control-Expose-Headers': 'X-Video-Width, X-Video-Height, X-Video-Duration',
+    };
+    if (info.width && info.width > 0) headers['X-Video-Width'] = String(info.width);
+    if (info.height && info.height > 0) headers['X-Video-Height'] = String(info.height);
+    if (info.durationSec && Number.isFinite(info.durationSec) && info.durationSec > 0) {
+      headers['X-Video-Duration'] = String(Number(info.durationSec.toFixed(2)));
+    }
+    res.writeHead(200, headers);
+    res.end(jpgBuf);
+  } catch (err) {
+    return sendJson(res, 500, { error: `Preview extraction error: ${err.message}` });
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
 async function handleStartDeferredJob(req, res, jobId) {
   await ensureAnalyticsHydrated();
   const job = analyticsJobs.get(jobId);
@@ -3462,6 +3608,11 @@ function handleAnalyticsRoutes(req, res, parsedUrl) {
       return sendJson(res, 400, { error: 'Invalid job ID.' });
     }
     if (req.method === 'POST') return handleWorkerJobComplete(req, res, jobId);
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  if (pathname === '/api/analytics/preview-slice' || pathname === '/api/analytics/preview-slice/') {
+    if (req.method === 'POST') return handlePreviewSlice(req, res, parsedUrl);
     return sendJson(res, 405, { error: 'Method not allowed.' });
   }
 
