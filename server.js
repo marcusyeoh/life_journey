@@ -743,6 +743,7 @@ async function enqueueRemoteAnalyticsJob(job, localInputPath, { needsOptimize = 
   job.status = 'queued';
   job.stage = 'queued';
   job.percent = 0;
+  job.queuedAtMs = Date.now();
 
   removeJobDir(job.id);
   if (!analyticsQueue.includes(job.id)) {
@@ -843,6 +844,7 @@ function serializeAnalyticsJob(job, { includeDuprReport = false, preloadedDuprRe
     etaSec: typeof job.etaSec === 'number' ? job.etaSec : null,
     queuePosition,
     filename: job.filename,
+    workerName: job.workerName || null,
     fileSizeBytes: job.fileSizeBytes,
     preset: job.preset,
     courtCalibration: (job.summary && job.summary.court_calibration) || (hasManualCorners ? 'manual' : 'auto'),
@@ -1992,6 +1994,7 @@ async function handleStartDeferredJob(req, res, jobId) {
   job.status = 'queued';
   job.stage = 'queued';
   job.percent = 0;
+  job.queuedAtMs = Date.now();
   job.etaSec = null;
   job.error = null;
   if (!analyticsQueue.includes(job.id)) {
@@ -3245,15 +3248,24 @@ function recordWorkerPresence(body = {}) {
   const activeJobId = body.activeJobId && ANALYTICS_JOB_ID_RE.test(String(body.activeJobId))
     ? String(body.activeJobId)
     : null;
+  const prev = remoteWorkers.get(workerId);
+  const engineVersion = body.engineVersion !== undefined
+    ? (Number(body.engineVersion) || 0)
+    : (prev && Number(prev.engineVersion)) || 0;
+  const hasGpu = body.hasGpu !== undefined
+    ? Boolean(body.hasGpu)
+    : Boolean(prev && prev.hasGpu);
   const nowMs = Date.now();
   remoteWorkers.set(workerId, {
     workerId,
     name,
     activeJobId,
+    engineVersion,
+    hasGpu,
     lastSeenMs: nowMs,
     lastSeenAt: new Date(nowMs).toISOString(),
   });
-  return { workerId, name, activeJobId, nowMs };
+  return { workerId, name, activeJobId, engineVersion, hasGpu, nowMs };
 }
 
 async function handleWorkerHeartbeat(req, res) {
@@ -3302,12 +3314,11 @@ async function handleWorkerClaim(req, res) {
     return sendJson(res, err.statusCode || 400, { error: err.message });
   }
 
-  const { workerId, nowMs } = recordWorkerPresence(body);
+  const { workerId, name, engineVersion: myVersion, hasGpu: myHasGpu, nowMs } = recordWorkerPresence(body);
 
-  // Pick next queued remote job from analyticsQueue or scan analyticsJobs FIFO
+  // Peek next queued remote job WITHOUT popping yet so better workers claim first
   let nextJob = null;
-  while (analyticsQueue.length > 0) {
-    const candId = analyticsQueue.shift();
+  for (const candId of analyticsQueue) {
     const cand = analyticsJobs.get(candId);
     if (cand && cand.status === 'queued' && cand.r2InputFile) {
       nextJob = cand;
@@ -3327,9 +3338,29 @@ async function handleWorkerClaim(req, res) {
     return;
   }
 
+  // Defer up to 15s if a newer engineVersion or GPU idle worker is online
+  const jobAgeMs = nowMs - (Number(nextJob.queuedAtMs) || Date.parse(nextJob.createdAt) || nowMs);
+  const hasBetterWorker = Array.from(remoteWorkers.values()).some((w) => {
+    if (w.workerId === workerId) return false;
+    if (nowMs - w.lastSeenMs > WORKER_ONLINE_TTL_MS) return false;
+    if (w.activeJobId) return false;
+    const wVer = Number(w.engineVersion) || 0;
+    const wGpu = Boolean(w.hasGpu);
+    return wVer > myVersion || (wVer === myVersion && wGpu && !myHasGpu);
+  });
+  if (hasBetterWorker && jobAgeMs < 15000) {
+    res.writeHead(204, { 'Cache-Control': 'no-store' });
+    res.end();
+    return;
+  }
+
+  const qPos = analyticsQueue.indexOf(nextJob.id);
+  if (qPos >= 0) analyticsQueue.splice(qPos, 1);
+
   nextJob.status = 'processing';
   nextJob.stage = nextJob.needsOptimize ? 'optimizing' : 'analyzing';
   nextJob.workerId = workerId;
+  nextJob.workerName = name;
   nextJob.claimedAt = new Date(nowMs).toISOString();
   nextJob.lastHeartbeatAt = nowMs;
   nextJob.remoteAttempts = (Number(nextJob.remoteAttempts) || 0) + 1;
