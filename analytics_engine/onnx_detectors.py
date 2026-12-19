@@ -182,11 +182,19 @@ class BallTrackerONNX:
             candidates.append((float(scores[i]), box))
         candidates.sort(key=lambda item: item[0], reverse=True)
 
-        if H is not None and len(candidates) > 1:
+        if H is not None:
+            # Pass 1: prefer highest-confidence ball strictly on or just around our court
             for _, box in candidates:
                 proj = self.project_ball(box, H)
-                if proj is not None and -60.0 <= proj[0] <= 460.0 and -60.0 <= proj[1] <= 940.0:
+                if proj is not None and -85.0 <= proj[0] <= 485.0 and -160.0 <= proj[1] <= 1040.0:
                     return box
+            # Pass 2: allow high lobs projecting above far baseline while still inside our horizontal court corridor
+            for _, box in candidates:
+                proj = self.project_ball(box, H)
+                if proj is not None and -110.0 <= proj[0] <= 510.0 and -550.0 <= proj[1] <= 1120.0:
+                    return box
+            # All detections lie on adjacent left/right or distant background courts — ignore them
+            return None
 
         return candidates[0][1]
 

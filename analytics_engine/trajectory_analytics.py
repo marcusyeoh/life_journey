@@ -159,10 +159,10 @@ class BallTrajectoryAnalyzer:
                 img_pt = (float((x1 + x2) * 0.5), float((y1 + y2) * 0.5))
             canon = rec.ball_canon
             court_m = canonical_to_meters(canon)
-            # Reject wildly impossible homography projections (>10m off court)
+            # Reject wildly impossible or adjacent-court homography projections while allowing high lobs
             if court_m is not None:
                 xm, ym = court_m
-                if not (-8.0 <= xm <= COURT_WIDTH_M + 8.0 and -10.0 <= ym <= COURT_LENGTH_M + 10.0):
+                if not (-1.6 <= xm <= COURT_WIDTH_M + 1.6 and -4.5 <= ym <= COURT_LENGTH_M + 3.0):
                     canon = None
                     court_m = None
             canvas = canonical_to_canvas_pt(canon) if canon is not None else None
@@ -558,7 +558,11 @@ class BallTrajectoryAnalyzer:
             return []
 
         n = len(points)
-        bounce_times = [float(b["time_sec"]) for b in bounces if "time_sec" in b]
+        bounce_times = [
+            float(b["time_sec"])
+            for b in bounces
+            if "time_sec" in b and b.get("in_bounds", True) is not False
+        ]
 
         # Estimate frame diagonal for fallback normalized speed/spread when court_m is absent
         img_pts = [pt.image for pt in points if pt.image is not None]
@@ -645,13 +649,13 @@ class BallTrajectoryAnalyzer:
                         loitering_arr[i] = True
 
         # Per-frame active classification & adaptive time-based rally hysteresis
-        if valid_ratio >= 0.45:
+        if valid_ratio >= 0.30:
+            close_gap_sec = 1.6
+        elif valid_ratio <= 0.12:
             close_gap_sec = 2.2
-        elif valid_ratio <= 0.15:
-            close_gap_sec = 3.6
         else:
-            frac = (0.45 - valid_ratio) / (0.45 - 0.15)
-            close_gap_sec = 2.2 + frac * (3.6 - 2.2)
+            frac = (0.30 - valid_ratio) / (0.30 - 0.12)
+            close_gap_sec = 1.6 + frac * (2.2 - 1.6)
 
         rallies: List[Tuple[float, float]] = []
         active = False
@@ -672,8 +676,8 @@ class BallTrajectoryAnalyzer:
             s_ms = speed_ms_arr[i]
             s_norm = norm_speed_arr[i]
             fast_motion = (not loitering_arr[i]) and (
-                (s_ms is not None and s_ms >= 1.6)
-                or (s_ms is None and s_norm is not None and s_norm >= 0.055)
+                (s_ms is not None and 1.8 <= s_ms <= 48.0)
+                or (s_ms is None and s_norm is not None and 0.055 <= s_norm <= 4.0)
             )
             near_bounce = any(abs(pt.time_sec - bt) <= 0.35 for bt in bounce_times)
             is_active = (in_court and fast_motion) or near_bounce

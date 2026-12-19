@@ -206,6 +206,71 @@ class Wave1GpuAndCourtTests(unittest.TestCase):
         self.assertTrue(detector.last_detection_fresh)
         self.assertEqual(detector._stable_hits, 0)
 
+    def test_ball_tracker_rejects_adjacent_court_and_keeps_high_lob(self) -> None:
+        norm_corners = [[0.25, 0.25], [0.75, 0.25], [0.90, 0.90], [0.10, 0.90]]
+        _kps, real_H = CourtDetectorONNX.from_manual_corners(norm_corners, 1280, 720)
+        inv_H = np.linalg.inv(real_H)
+
+        def _img_pt_for_canon(cx: float, cy: float) -> tuple:
+            pt = np.array([[[cx, cy]]], dtype=np.float32)
+            out = cv2.perspectiveTransform(pt, inv_H)[0][0]
+            return float(out[0]), float(out[1])
+
+        def _make_ball_output(dets: list, blob_scale: float, blob_pad: tuple) -> np.ndarray:
+            out = np.zeros((1, 5, 33600), dtype=np.float32)
+            pad_x, pad_y = blob_pad
+            for idx, (ix, iy, conf) in enumerate(dets):
+                out[0, 0, idx] = ix * blob_scale + pad_x
+                out[0, 1, idx] = iy * blob_scale + pad_y
+                out[0, 2, idx] = 14.0 * blob_scale
+                out[0, 3, idx] = 14.0 * blob_scale
+                out[0, 4, idx] = conf
+            return out
+
+        next_dets = []
+
+        class _FakeBallSession:
+            def get_inputs(self):
+                return [_FakeInput([1, 3, 1280, 1280])]
+
+            def get_providers(self):
+                return ["CPUExecutionProvider"]
+
+            def run(self, _outputs, _feeds):
+                return [_make_ball_output(next_dets, scale, pad)]
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        blob, scale, pad, orig_size = prepare_blob(frame, new_shape=(1280, 1280))
+        orig_create = onnx_detectors.create_ort_session
+        try:
+            onnx_detectors.create_ort_session = lambda _path: _FakeBallSession()
+            tracker = BallTrackerONNX("fake_1280.onnx", conf=0.15)
+
+            # 1) Single detection on adjacent left court (canon_x = -250) -> rejected (None)
+            left_x, left_y = _img_pt_for_canon(-250.0, 440.0)
+            next_dets = [(left_x, left_y, 0.88)]
+            self.assertIsNone(tracker.detect_preprocessed(blob, scale, pad, orig_size, H=real_H))
+
+            # 2) Adjacent court higher confidence + our court lower confidence -> picks our court
+            our_x, our_y = _img_pt_for_canon(200.0, 440.0)
+            next_dets = [(left_x, left_y, 0.92), (our_x, our_y, 0.40)]
+            chosen = tracker.detect_preprocessed(blob, scale, pad, orig_size, H=real_H)
+            self.assertIsNotNone(chosen)
+            proj = tracker.project_ball(chosen, real_H)
+            self.assertIsNotNone(proj)
+            self.assertAlmostEqual(proj[0], 200.0, delta=10.0)
+
+            # 3) High lob projecting behind far baseline inside horizontal corridor -> kept
+            lob_x, lob_y = _img_pt_for_canon(200.0, -250.0)
+            next_dets = [(lob_x, lob_y, 0.65)]
+            lob_box = tracker.detect_preprocessed(blob, scale, pad, orig_size, H=real_H)
+            self.assertIsNotNone(lob_box)
+            lob_proj = tracker.project_ball(lob_box, real_H)
+            self.assertIsNotNone(lob_proj)
+            self.assertAlmostEqual(lob_proj[0], 200.0, delta=15.0)
+        finally:
+            onnx_detectors.create_ort_session = orig_create
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
