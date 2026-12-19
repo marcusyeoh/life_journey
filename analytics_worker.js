@@ -69,6 +69,8 @@ const ASSET_CONTENT_TYPES = {
   'detections_cache.json': 'application/json; charset=utf-8',
   'thumbnail.jpg': 'image/jpeg',
   'reference_frame.jpg': 'image/jpeg',
+  'reference_frame_2.jpg': 'image/jpeg',
+  'reference_frame_3.jpg': 'image/jpeg',
   'player_heatmap.png': 'image/png',
   'ball_heatmap.png': 'image/png',
   'kitchen_zones.png': 'image/png',
@@ -450,6 +452,50 @@ async function extractReferenceFrameFfmpeg({ ffmpegBin, inputPath, outJpgPath, d
   return false;
 }
 
+async function extractPreviewFramesFfmpeg({ ffmpegBin, inputPath, jobDir, durationSec }) {
+  const safeDur = Number(durationSec) || 0;
+  let specs;
+  if (safeDur > 12) {
+    specs = [
+      { name: 'reference_frame.jpg', ss: Math.min(2.0, safeDur * 0.05) },
+      { name: 'reference_frame_2.jpg', ss: safeDur * 0.25 },
+      { name: 'reference_frame_3.jpg', ss: safeDur * 0.50 },
+    ];
+  } else if (safeDur > 4) {
+    specs = [
+      { name: 'reference_frame.jpg', ss: Math.min(1.5, safeDur * 0.10) },
+      { name: 'reference_frame_2.jpg', ss: safeDur * 0.50 },
+    ];
+  } else {
+    specs = [{ name: 'reference_frame.jpg', ss: 0 }];
+  }
+
+  const created = [];
+  for (const spec of specs) {
+    const outPath = path.join(jobDir, spec.name);
+    const tries = spec.name === 'reference_frame.jpg' && spec.ss > 0
+      ? [spec.ss.toFixed(2), '0']
+      : [spec.ss.toFixed(2)];
+    for (const ss of tries) {
+      const args = [
+        '-y', '-hide_banner', '-loglevel', 'error',
+        '-ss', ss,
+        '-i', inputPath,
+        '-vframes', '1',
+        '-vf', "scale='min(1440,iw)':-2",
+        '-q:v', '2',
+        outPath,
+      ];
+      const ok = await runFfmpegOnce(ffmpegBin, args);
+      if (ok && fs.existsSync(outPath) && fs.statSync(outPath).size > 1000) {
+        created.push(spec.name);
+        break;
+      }
+    }
+  }
+  return created;
+}
+
 function runPythonAnalysis({ pyBin, job, inputPath, jobDir, onProgress }) {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(ROOT_DIR, 'analytics_engine', 'run_analysis.py');
@@ -587,6 +633,41 @@ async function processClaimedJob(job) {
 
     let analysisInputPath = rawPath;
     let probedDurationSec = 0;
+
+    if (job.analysisMode !== 'dupr_only' && job.deferStart) {
+      if (activeJobCancelled) throw new Error('Cancelled by user.');
+      await pushProgress({ stage: 'extracting_preview', percent: 90 }, true);
+      const info = await probeVideoFfmpeg(ffmpegBin, rawPath);
+      probedDurationSec = info.durationSec || 0;
+      const extractedNames = await extractPreviewFramesFfmpeg({
+        ffmpegBin,
+        inputPath: rawPath,
+        jobDir,
+        durationSec: probedDurationSec,
+      });
+      if (!extractedNames.includes('reference_frame.jpg')) {
+        throw new Error('Could not extract court preview frame from uploaded video.');
+      }
+
+      const uploadedFiles = [];
+      for (const name of extractedNames) {
+        const putRefUrl = job.uploadUrls && job.uploadUrls[name];
+        if (!putRefUrl) continue;
+        await uploadWithRetry(putRefUrl, path.join(jobDir, name), 'image/jpeg');
+        uploadedFiles.push(name);
+      }
+
+      const finalSize = fs.statSync(rawPath).size;
+      await apiJson(`/api/analytics/worker/jobs/${encodeURIComponent(jobId)}/complete`, {
+        status: 'awaiting_corners',
+        keepNeedsOptimize: Boolean(job.needsOptimize),
+        fileSizeBytes: finalSize,
+        uploadedFiles,
+      });
+      log(`Extracted ${uploadedFiles.length} court preview frame(s) for job ${jobId} (fast path, awaiting court corners).`);
+      return;
+    }
+
     if (job.needsOptimize) {
       const info = await probeVideoFfmpeg(ffmpegBin, rawPath);
       probedDurationSec = info.durationSec || 0;
@@ -627,46 +708,6 @@ async function processClaimedJob(job) {
         log(`Completed remote ffmpeg optimize for DUPR job ${jobId} (${(finalSize / (1024 * 1024)).toFixed(1)} MB)`);
         return;
       }
-    }
-
-    if (job.analysisMode !== 'dupr_only' && job.deferStart) {
-      if (activeJobCancelled) throw new Error('Cancelled by user.');
-      await pushProgress({ stage: 'extracting_preview', percent: 95 }, true);
-      if (probedDurationSec <= 0) {
-        const info = await probeVideoFfmpeg(ffmpegBin, analysisInputPath);
-        probedDurationSec = info.durationSec || 0;
-      }
-      const refFramePath = path.join(jobDir, 'reference_frame.jpg');
-      const okRef = await extractReferenceFrameFfmpeg({
-        ffmpegBin,
-        inputPath: analysisInputPath,
-        outJpgPath: refFramePath,
-        durationSec: probedDurationSec,
-      });
-      if (!okRef) {
-        throw new Error('Could not extract court preview frame from uploaded video.');
-      }
-
-      const uploadedFiles = [];
-      if (job.needsOptimize) {
-        const putVideoUrl = job.uploadUrls && job.uploadUrls['input.mp4'];
-        if (!putVideoUrl) throw new Error('Missing R2 upload URL for input.mp4');
-        await uploadWithRetry(putVideoUrl, analysisInputPath, 'video/mp4');
-        uploadedFiles.push('input.mp4');
-      }
-      const putRefUrl = job.uploadUrls && job.uploadUrls['reference_frame.jpg'];
-      if (!putRefUrl) throw new Error('Missing R2 upload URL for reference_frame.jpg');
-      await uploadWithRetry(putRefUrl, refFramePath, 'image/jpeg');
-      uploadedFiles.push('reference_frame.jpg');
-
-      const finalSize = fs.statSync(analysisInputPath).size;
-      await apiJson(`/api/analytics/worker/jobs/${encodeURIComponent(jobId)}/complete`, {
-        status: 'awaiting_corners',
-        fileSizeBytes: finalSize,
-        uploadedFiles,
-      });
-      log(`Extracted court preview frame for job ${jobId} (awaiting court corners).`);
-      return;
     }
 
     if (activeJobCancelled) throw new Error('Cancelled by user.');
