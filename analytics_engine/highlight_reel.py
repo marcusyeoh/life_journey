@@ -279,16 +279,6 @@ def fuse_rally_activity(
     has_bounce_signal = False
     has_point_over_signal = False
 
-    # 1a) Ball trajectory rally anchors
-    for ev in rally_events or []:
-        s = max(0.0, min(dur_limit, float(ev.get("start_sec", 0.0))))
-        e = max(s, min(dur_limit, float(ev.get("end_sec", s))))
-        if e - s >= 0.05:
-            _mark_interval(anchor_mask, s, e, step)
-            has_ball_signal = True
-
-    ball_anchor_mask = anchor_mask.copy()
-
     # Classify bounces into Point-Alive (IN-bounds) vs Point-Over (OUT or 2x same-side w/o pop)
     in_bounce_times: List[float] = []
     over_bounce_times: List[float] = []
@@ -367,6 +357,7 @@ def fuse_rally_activity(
 
     # Precompute active player footwork/NVZ stance, idle-between-points, & formation-break masks
     player_mask = np.zeros(n_bins, dtype=bool)
+    kitchen_mask = np.zeros(n_bins, dtype=bool)
     formation_break_mask = np.zeros(n_bins, dtype=bool)
     frame_observed_mask = np.zeros(n_bins, dtype=bool)
     low_activity_mask = np.zeros(n_bins, dtype=bool)
@@ -471,6 +462,8 @@ def fuse_rally_activity(
             )
             if is_active_footwork or is_kitchen_engaged:
                 player_mask[b_lo : b_hi + 1] = True
+                if is_kitchen_engaged:
+                    kitchen_mask[b_lo : b_hi + 1] = True
             elif max(speeds) < 0.65:
                 low_activity_mask[b_lo : b_hi + 1] = True
 
@@ -525,6 +518,39 @@ def fuse_rally_activity(
 
     has_player_mask = bool(np.any(player_mask))
     has_frame_obs = bool(np.any(frame_observed_mask))
+
+    # 1a) Ball trajectory rally anchors (drops dead-time tosses & trims confirmed dead tails)
+    for ev in rally_events or []:
+        s = max(0.0, min(dur_limit, float(ev.get("start_sec", 0.0))))
+        e = max(s, min(dur_limit, float(ev.get("end_sec", s))))
+        if e - s < 0.05:
+            continue
+        if has_frame_obs:
+            b0 = max(0, min(n_bins - 1, int(math.floor(s / step))))
+            b1 = max(b0, min(n_bins - 1, int(math.ceil(e / step)) - 1))
+            shots_val = ev.get("shots")
+            low_shots = shots_val is None or int(shots_val) <= 1
+            if (
+                (e - s) < 2.2
+                and int(ev.get("bounces", 0) or 0) == 0
+                and low_shots
+                and float(np.mean(point_over_mask[b0 : b1 + 1])) >= 0.50
+                and float(np.mean(player_mask[b0 : b1 + 1])) < 0.25
+            ):
+                continue
+            dead_tail = 0
+            for b in range(b1, b0 - 1, -1):
+                if point_over_mask[b] and not ball_in_play_mask[b] and not in_bounce_mask[b]:
+                    dead_tail += 1
+                else:
+                    break
+            if dead_tail >= 15:
+                trimmed_end = (b1 - dead_tail + 1) * step
+                e = max(s + 0.3, min(e, trimmed_end))
+        _mark_interval(anchor_mask, s, e, step)
+        has_ball_signal = True
+
+    ball_anchor_mask = anchor_mask.copy()
 
     # 1b) Acoustic paddle-hit bursts gated against adjacent-court bleed during confirmed idle/dead time
     def _accept_audio_cluster(cluster_hits: List[float]) -> bool:
@@ -663,7 +689,7 @@ def fuse_rally_activity(
                             has_player_signal = True
                             loop_changed = True
 
-            # Extend up to 3.2s past last non-player evidence (prevents 5x compounding on jogs/walk-offs)
+            # Extend up to 3.2s for NVZ kitchen dinks, 2.0s for non-NVZ jogging (anchored to evidence_mask)
             intervals = _mask_to_intervals(active_mask, step, dur_limit)
             for s, e in intervals:
                 bs_iv = max(0, min(n_bins - 1, int(math.floor(s / step))))
@@ -671,11 +697,13 @@ def fuse_rally_activity(
                 ev_hits = np.flatnonzero(evidence_mask[bs_iv : be_iv + 1])
                 ev_end = ((bs_iv + int(ev_hits[-1]) + 1) * step) if len(ev_hits) > 0 else e
                 ev_end = min(dur_limit, ev_end)
-                if e >= ev_end + 3.2:
+                b_start = max(0, min(n_bins - 1, int(math.floor(ev_end / step))))
+                b_kitchen_end = max(b_start, min(n_bins - 1, int(math.floor(min(dur_limit, ev_end + 3.2) / step))))
+                max_ext = 3.2 if bool(np.any(kitchen_mask[b_start : b_kitchen_end + 1])) else 2.0
+                if e >= ev_end + max_ext:
                     continue
 
-                b_start = max(0, min(n_bins - 1, int(math.floor(ev_end / step))))
-                b_limit = max(b_start, min(n_bins - 1, int(math.floor(min(dur_limit, ev_end + 3.2) / step))))
+                b_limit = max(b_start, min(n_bins - 1, int(math.floor(min(dur_limit, ev_end + max_ext) / step))))
                 last_true = -1
                 dead_streak = 0
                 over_streak = 0

@@ -3942,3 +3942,10 @@ dialog.calib-expand-dialog::backdrop {
     min-width: 44px;
   }
 }
+
+.progress-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
