@@ -121,6 +121,25 @@ function resolveFfmpegBin(pyBin) {
   return cachedFfmpegBin;
 }
 
+let cachedNvencAvailable = null;
+
+function detectNvencAvailable(ffmpegBin) {
+  const pref = String(process.env.ANALYTICS_FFMPEG_ENCODER || 'auto').toLowerCase();
+  if (pref === 'cpu' || pref === 'libx264') return false;
+  if (cachedNvencAvailable !== null) return cachedNvencAvailable;
+  try {
+    const out = execFileSync(ffmpegBin, ['-hide_banner', '-encoders'], {
+      cwd: ROOT_DIR,
+      timeout: 8000,
+      encoding: 'utf8',
+    });
+    cachedNvencAvailable = /\bh264_nvenc\b/.test(out);
+  } catch {
+    cachedNvencAvailable = false;
+  }
+  return cachedNvencAvailable;
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -295,37 +314,8 @@ function probeVideoFfmpeg(ffmpegBin, filePath) {
   });
 }
 
-function transcodeWithFfmpeg({ ffmpegBin, rawPath, outPath, targetShortSide, durationSec, keepAudio, onProgress }) {
+function runSingleFfmpegTranscode({ ffmpegBin, args, safeDur, onProgress }) {
   return new Promise((resolve, reject) => {
-    const safeDur = Math.max(10, Number(durationSec) || 180);
-    const audioBps = 96_000;
-    const maxVBps = targetShortSide >= 1080 ? 5_000_000 : 3_200_000;
-    const budgetVBps = Math.floor((165 * 1024 * 1024 * 8) / safeDur - audioBps);
-    const vBps = Math.max(600_000, Math.min(maxVBps, budgetVBps));
-    const vKbps = Math.round(vBps / 1000);
-    const maxKbps = Math.round(vKbps * 1.25);
-    const bufKbps = vKbps * 2;
-    const scaleFilter = `scale='if(gt(iw,ih),-2,min(iw,${targetShortSide}))':'if(gt(iw,ih),min(ih,${targetShortSide}),-2)'`;
-
-    const args = [
-      '-y', '-hide_banner',
-      '-threads', FFMPEG_THREADS,
-      '-i', rawPath,
-      '-vf', scaleFilter,
-      '-r', '30',
-      '-c:v', 'libx264',
-      '-preset', 'veryfast',
-      '-threads', FFMPEG_THREADS,
-      '-pix_fmt', 'yuv420p',
-      '-b:v', `${vKbps}k`,
-      '-maxrate', `${maxKbps}k`,
-      '-bufsize', `${bufKbps}k`,
-      '-movflags', '+faststart',
-    ];
-    if (keepAudio) args.push('-c:a', 'aac', '-b:a', '96k');
-    else args.push('-an');
-    args.push(outPath);
-
     const child = spawn(ffmpegBin, args, { cwd: ROOT_DIR });
     activeChildProc = child;
     setBelowNormalPriority(child.pid);
@@ -355,9 +345,71 @@ function transcodeWithFfmpeg({ ffmpegBin, rawPath, outPath, targetShortSide, dur
         const lines = stderrTail.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
         return reject(new Error(lines[lines.length - 1] || `FFmpeg failed with code ${code}`));
       }
-      resolve(outPath);
+      resolve();
     });
   });
+}
+
+async function transcodeWithFfmpeg({ ffmpegBin, rawPath, outPath, targetShortSide, durationSec, keepAudio, onProgress }) {
+  const safeDur = Math.max(10, Number(durationSec) || 180);
+  const audioBps = 96_000;
+  const maxVBps = targetShortSide >= 1080 ? 5_000_000 : 3_200_000;
+  const budgetVBps = Math.floor((165 * 1024 * 1024 * 8) / safeDur - audioBps);
+  const vBps = Math.max(600_000, Math.min(maxVBps, budgetVBps));
+  const vKbps = Math.round(vBps / 1000);
+  const maxKbps = Math.round(vKbps * 1.25);
+  const bufKbps = vKbps * 2;
+  const scaleFilter = `scale='if(gt(iw,ih),-2,min(iw,${targetShortSide}))':'if(gt(iw,ih),min(ih,${targetShortSide}),-2)'`;
+
+  const buildArgs = (useNvenc) => {
+    const args = [
+      '-y', '-hide_banner',
+      '-threads', FFMPEG_THREADS,
+      '-i', rawPath,
+      '-vf', scaleFilter,
+      '-r', '30',
+    ];
+    if (useNvenc) {
+      args.push(
+        '-c:v', 'h264_nvenc',
+        '-preset', 'p4',
+        '-rc', 'vbr',
+        '-cq', '23',
+        '-b:v', `${vKbps}k`,
+        '-maxrate', `${maxKbps}k`,
+        '-bufsize', `${bufKbps}k`,
+        '-pix_fmt', 'yuv420p',
+      );
+    } else {
+      args.push(
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-threads', FFMPEG_THREADS,
+        '-pix_fmt', 'yuv420p',
+        '-b:v', `${vKbps}k`,
+        '-maxrate', `${maxKbps}k`,
+        '-bufsize', `${bufKbps}k`,
+      );
+    }
+    args.push('-movflags', '+faststart');
+    if (keepAudio) args.push('-c:a', 'aac', '-b:a', '96k');
+    else args.push('-an');
+    args.push(outPath);
+    return args;
+  };
+
+  if (detectNvencAvailable(ffmpegBin)) {
+    try {
+      await runSingleFfmpegTranscode({ ffmpegBin, args: buildArgs(true), safeDur, onProgress });
+      return outPath;
+    } catch (nvErr) {
+      if (activeJobCancelled) throw nvErr;
+      log(`NVENC transcode failed (${nvErr.message}), falling back to libx264...`);
+    }
+  }
+
+  await runSingleFfmpegTranscode({ ffmpegBin, args: buildArgs(false), safeDur, onProgress });
+  return outPath;
 }
 
 function runPythonAnalysis({ pyBin, job, inputPath, jobDir, onProgress }) {
@@ -498,15 +550,15 @@ async function processClaimedJob(job) {
     let analysisInputPath = rawPath;
     if (job.needsOptimize) {
       const info = await probeVideoFfmpeg(ffmpegBin, rawPath);
-      const maxDur = job.analysisMode === 'dupr_only' ? 1210 : 305;
+      const maxDur = job.analysisMode === 'dupr_only' ? 1210 : 915;
       if (info.durationSec !== null && info.durationSec > maxDur) {
         throw new Error(
           job.analysisMode === 'dupr_only'
             ? 'Video exceeds 20-minute maximum limit for AI DUPR Rating.'
-            : 'Video exceeds 5-minute maximum limit for Full Video Analytics.'
+            : 'Video exceeds 15-minute maximum limit for Full Video Analytics.'
         );
       }
-      const targetShortSide = job.analysisMode !== 'dupr_only' && job.preset === 'full' ? 1080 : 720;
+      const targetShortSide = job.analysisMode !== 'dupr_only' && (job.preset === 'full' || detectNvencAvailable(ffmpegBin)) ? 1080 : 720;
       const optPath = path.join(jobDir, 'input.mp4');
       await transcodeWithFfmpeg({
         ffmpegBin,

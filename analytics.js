@@ -1,11 +1,11 @@
 (() => {
   'use strict';
 
-  const MAX_RAW_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB raw input
-  const AUTO_DOWNSIZE_BYTES = 180 * 1024 * 1024; // Auto-downsize when > 180 MB
+  const MAX_RAW_FILE_BYTES = 4 * 1024 * 1024 * 1024; // 4 GB raw input
+  const AUTO_DOWNSIZE_BYTES = 80 * 1024 * 1024; // Auto-downsize when > 80 MB
   const DIRECT_UPLOAD_LIMIT_BYTES = 195 * 1024 * 1024;
-  const CHUNK_UPLOAD_THRESHOLD_BYTES = 8 * 1024 * 1024; // Route > 8 MB uploads in retry-safe 8 MB chunks
-  const MAX_DURATION_FULL_SEC = 300; // 5 minutes for Video Analytics
+  const CHUNK_UPLOAD_THRESHOLD_BYTES = 12 * 1024 * 1024; // Route > 12 MB uploads in retry-safe 12 MB chunks
+  const MAX_DURATION_FULL_SEC = 900; // 15 minutes for Video Analytics
   const ALLOWED_EXTENSIONS = new Set(['.mp4', '.mov', '.webm']);
   const POLL_INTERVAL_MS = 1500;
 
@@ -38,6 +38,9 @@
     calibFrameCaptured: false,
     calibDragIdx: -1,
     calibActivePin: 0,
+    calibNudgeLoupeUntil: 0,
+    calibNudgeLoupeTimer: null,
+    queueRefreshTimer: null,
     activeXhr: null,
     activeCompressionCancel: null,
     activeChunkUploadAbort: null,
@@ -135,6 +138,7 @@
     progressSavingsPill: document.getElementById('progress-savings-pill'),
     progressFilename: document.getElementById('progress-filename'),
     cancelJobBtn: document.getElementById('cancel-job-btn'),
+    queueAnotherBtn: document.getElementById('queue-another-btn'),
     stageStepper: document.getElementById('stage-stepper'),
     stepOptimizing: document.getElementById('step-optimizing'),
     stepOptimizingLabel: document.getElementById('step-optimizing-label'),
@@ -177,6 +181,8 @@
     scoreboardStartFar: document.getElementById('scoreboard-start-far'),
     scoreboardSwitch8: document.getElementById('scoreboard-switch-8'),
     scoreboardResetBtn: document.getElementById('scoreboard-reset-btn'),
+    scoreboardCopyBtn: document.getElementById('scoreboard-copy-btn'),
+    scoreboardCopyLabel: document.getElementById('scoreboard-copy-label'),
     scoreboardRalliesRow: document.getElementById('scoreboard-rallies-row'),
 
     timelineMomentsCard: document.getElementById('timeline-moments-card'),
@@ -569,12 +575,15 @@
       ctx.restore();
     });
 
-    if (dragIdx >= 0 && dragIdx < corners.length) {
-      const [nx, ny] = corners[dragIdx];
-      const [px] = pxCorners[dragIdx];
-      const loupeR = Math.max(44, Math.min(72, Math.round(Math.min(w, h) * 0.14)));
+    const loupeTargetIdx = dragIdx >= 0
+      ? dragIdx
+      : (typeof options.loupePinIdx === 'number' && options.loupePinIdx >= 0 ? options.loupePinIdx : -1);
+    if (loupeTargetIdx >= 0 && loupeTargetIdx < corners.length) {
+      const [nx, ny] = corners[loupeTargetIdx];
+      const [px] = pxCorners[loupeTargetIdx];
+      const loupeR = Math.max(84, Math.min(156, Math.round(Math.min(w, h) * 0.28)));
       const lx = px > w * 0.5 ? loupeR + 14 : w - loupeR - 14;
-      const ly = loupeR + 14;
+      const ly = Math.min(Math.max(loupeR + 14, h * 0.34), Math.max(loupeR + 14, h - loupeR - 30));
       const srcMedia = options.loupeVideoEl && options.loupeVideoEl.readyState >= 2
         ? options.loupeVideoEl
         : imgSource;
@@ -589,7 +598,7 @@
       if (srcMedia) {
         const srcW = srcMedia.videoWidth || srcMedia.naturalWidth || w;
         const srcH = srcMedia.videoHeight || srcMedia.naturalHeight || h;
-        const zoom = 2.5;
+        const zoom = 3.2;
         const halfSw = (loupeR / zoom) * (srcW / w);
         const halfSh = (loupeR / zoom) * (srcH / h);
         const cxSrc = nx * srcW;
@@ -611,13 +620,29 @@
         }
       }
 
-      ctx.strokeStyle = 'rgba(255, 214, 10, 0.92)';
-      ctx.lineWidth = 1.5;
+      // Double-contrast crosshair (dark halo + bright yellow line + center ring)
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+      ctx.lineWidth = 3.5;
       ctx.beginPath();
       ctx.moveTo(lx - loupeR, ly);
       ctx.lineTo(lx + loupeR, ly);
       ctx.moveTo(lx, ly - loupeR);
       ctx.lineTo(lx, ly + loupeR);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#FFD60A';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(lx - loupeR, ly);
+      ctx.lineTo(lx + loupeR, ly);
+      ctx.moveTo(lx, ly - loupeR);
+      ctx.lineTo(lx, ly + loupeR);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(lx, ly, 4, 0, Math.PI * 2);
+      ctx.strokeStyle = '#FFD60A';
+      ctx.lineWidth = 1.6;
       ctx.stroke();
       ctx.restore();
 
@@ -625,18 +650,19 @@
       ctx.beginPath();
       ctx.arc(lx, ly, loupeR, 0, Math.PI * 2);
       ctx.strokeStyle = '#FFD60A';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3.5;
       ctx.stroke();
 
-      const badgeText = `${labels[dragIdx]} · 2.5x`;
-      ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
-      const btw = ctx.measureText(badgeText).width + 12;
-      ctx.fillStyle = 'rgba(11, 15, 20, 0.90)';
-      ctx.fillRect(lx - btw / 2, ly + loupeR + 4, btw, 18);
+      const badgeText = `${labels[loupeTargetIdx]} · 3.2x`;
+      ctx.font = '800 14px "Plus Jakarta Sans", sans-serif';
+      const btw = ctx.measureText(badgeText).width + 16;
+      const badgeY = Math.min(h - 24, ly + loupeR + 6);
+      ctx.fillStyle = 'rgba(11, 15, 20, 0.92)';
+      ctx.fillRect(lx - btw / 2, badgeY, btw, 22);
       ctx.fillStyle = '#FFD60A';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(badgeText, lx, ly + loupeR + 13.5);
+      ctx.fillText(badgeText, lx, badgeY + 11.5);
       ctx.restore();
     }
   }
@@ -733,9 +759,10 @@
   }
 
   function updateAnalyzeButtonState() {
-    const busy = Boolean(
-      state.activeJobId || state.activeXhr || state.activeCompressionCancel || state.activeChunkUploadAbort
+    const uploadBusy = Boolean(
+      state.activeXhr || state.activeCompressionCancel || state.activeChunkUploadAbort
     );
+    const hasActiveJob = Boolean(state.activeJobId);
     const needsCornerConfirm =
       state.selectedFile &&
       state.fileValid &&
@@ -745,12 +772,16 @@
       !state.courtConfirmed;
 
     if (el.analyzeBtn) {
-      el.analyzeBtn.disabled = Boolean(!state.selectedFile || !state.fileValid || busy || needsCornerConfirm);
+      el.analyzeBtn.disabled = Boolean(!state.selectedFile || !state.fileValid || uploadBusy || needsCornerConfirm);
     }
     if (el.analyzeBtnLabel) {
-      el.analyzeBtnLabel.textContent = needsCornerConfirm
-        ? 'Confirm Court Corners Above First'
-        : 'Analyze Pickleball Video';
+      if (needsCornerConfirm) {
+        el.analyzeBtnLabel.textContent = 'Confirm Court Corners Above First';
+      } else if (hasActiveJob && state.selectedFile && state.fileValid) {
+        el.analyzeBtnLabel.textContent = 'Add to Analysis Queue';
+      } else {
+        el.analyzeBtnLabel.textContent = 'Analyze Pickleball Video';
+      }
     }
     const step3Hint = document.getElementById('analyze-step3-hint');
     if (step3Hint) {
@@ -758,8 +789,10 @@
         step3Hint.textContent = 'Select a video in Step 1 to begin.';
       } else if (needsCornerConfirm) {
         step3Hint.textContent = 'Confirm or adjust court corners in Step 2 above first.';
-      } else if (busy) {
-        step3Hint.textContent = 'Analysis in progress...';
+      } else if (uploadBusy) {
+        step3Hint.textContent = 'Upload in progress...';
+      } else if (hasActiveJob) {
+        step3Hint.textContent = 'Ready — will automatically join the analysis queue.';
       } else {
         step3Hint.textContent = 'All set — tap to start analysis.';
       }
@@ -893,6 +926,7 @@
   function drawCalibrationOverlay() {
     const vidReady = Boolean(state.calibVideoEl && state.calibFrameCaptured && state.calibVideoEl.readyState >= 2);
     const modalOpen = Boolean(el.calibExpandDialog && el.calibExpandDialog.open);
+    const nudgeLoupeIdx = (modalOpen && Date.now() < state.calibNudgeLoupeUntil) ? state.calibActivePin : -1;
     drawCourtCalibrationCanvas(
       el.courtCalibCanvas,
       null,
@@ -904,6 +938,7 @@
         videoReady: vidReady,
         loupeVideoEl: state.calibVideoEl,
         activePinIdx: modalOpen ? state.calibActivePin : -1,
+        loupePinIdx: nudgeLoupeIdx,
       }
     );
   }
@@ -1363,6 +1398,12 @@
       const nx = Math.max(0.01, Math.min(0.99, state.courtCorners[idx][0] + dx * step));
       const ny = Math.max(0.01, Math.min(0.99, state.courtCorners[idx][1] + dy * step));
       state.courtCorners[idx] = [nx, ny];
+      state.calibNudgeLoupeUntil = Date.now() + 2200;
+      if (state.calibNudgeLoupeTimer) clearTimeout(state.calibNudgeLoupeTimer);
+      state.calibNudgeLoupeTimer = setTimeout(() => {
+        state.calibNudgeLoupeTimer = null;
+        drawCalibrationOverlay();
+      }, 2250);
       lockAdjustedCourtCorners(false);
       drawCalibrationOverlay();
     };
@@ -1552,7 +1593,7 @@
 
   function updateLimitsPillText() {
     if (!el.uploadLimitsPill) return;
-    el.uploadLimitsPill.textContent = 'MP4 / MOV / WebM · ≤ 2 GB (Auto-Downsize) · ≤ 5 min';
+    el.uploadLimitsPill.textContent = 'MP4 / MOV / WebM · ≤ 4 GB (Auto-Downsize) · ≤ 15 min';
   }
 
   function revalidateSelectedFile() {
@@ -1565,7 +1606,7 @@
 
     if (file.size > MAX_RAW_FILE_BYTES) {
       el.filePreviewCard.classList.add('is-invalid');
-      el.previewValidationMsg.textContent = `File exceeds 2 GB maximum limit (${formatBytes(file.size)}). Please trim it first.`;
+      el.previewValidationMsg.textContent = `File exceeds 4 GB maximum limit (${formatBytes(file.size)}). Please trim it first.`;
       state.fileValid = false;
       el.analyzeBtn.disabled = true;
       return false;
@@ -1573,7 +1614,7 @@
 
     if (meta && meta.readable && meta.duration !== null && meta.duration > maxDurSec) {
       el.filePreviewCard.classList.add('is-invalid');
-      el.previewValidationMsg.textContent = `Duration (${formatDuration(meta.duration)}) exceeds the 5-minute limit. Please trim your video to ≤ 5 minutes.`;
+      el.previewValidationMsg.textContent = `Duration (${formatDuration(meta.duration)}) exceeds the 15-minute limit. Please trim your video to ≤ 15 minutes.`;
       state.fileValid = false;
       el.analyzeBtn.disabled = true;
       return false;
@@ -1587,7 +1628,7 @@
       el.previewValidationMsg.textContent = `Large file (${formatBytes(file.size)}) — will auto-downsize to ${targetResLabel} before analysis.`;
     } else if (meta && !meta.readable) {
       el.filePreviewCard.classList.add('is-warning');
-      el.previewValidationMsg.textContent = 'Browser could not preview codec metadata; server will validate duration (≤ 5 min).';
+      el.previewValidationMsg.textContent = 'Browser could not preview codec metadata; server will validate duration (≤ 15 min).';
     } else {
       el.previewValidationMsg.textContent = 'Ready for analysis';
     }
@@ -1634,7 +1675,7 @@
       el.filePreviewCard.classList.add('is-invalid');
       el.previewResolution.textContent = '—';
       el.previewDuration.textContent = '—';
-      el.previewValidationMsg.textContent = `File exceeds 2 GB maximum limit (${formatBytes(file.size)}). Please trim it first.`;
+      el.previewValidationMsg.textContent = `File exceeds 4 GB maximum limit (${formatBytes(file.size)}). Please trim it first.`;
       return;
     }
 
@@ -1871,6 +1912,9 @@
 
     showProgressPanel(job.filename, job.preset);
     el.progressStatusBadge.className = 'status-badge';
+    if (el.queueAnotherBtn) {
+      el.queueAnotherBtn.classList.toggle('view-hidden', !(job.status === 'queued' || job.status === 'processing'));
+    }
 
     if (job.stage === 'optimizing') {
       state.optimizingUsed = true;
@@ -1963,12 +2007,12 @@
 
   // --- Upload & Job Submission ---
   function getFriendlyHttpError(status, serverMsg) {
-    if (status === 413) return serverMsg || 'Video exceeds the 200 MB maximum file size.';
+    if (status === 413) return serverMsg || 'Video exceeds the 4 GB maximum file size.';
     if (status === 429) return serverMsg || 'Upload rate limit reached (10 uploads per 15 minutes). Please wait a few minutes.';
     if (status === 502 || status === 504) {
-      return serverMsg || 'Server gateway interrupted the upload connection (502). Please retry — large clips automatically upload in 8 MB chunks.';
+      return serverMsg || 'Server gateway interrupted the upload connection (502). Please retry — large clips automatically upload in 12 MB parallel chunks.';
     }
-    if (status === 503) return serverMsg || 'Analysis queue is currently full (max 5 queued jobs). Please try again shortly.';
+    if (status === 503) return serverMsg || 'Analysis queue is currently full (max 10 queued jobs). Please try again shortly.';
     if (status === 400) return serverMsg || 'Invalid video file or request parameters.';
     return serverMsg || `Request failed with status ${status}.`;
   }
@@ -2191,57 +2235,81 @@
       const chunkSize = Number(initData.chunkSizeBytes) || CHUNK_UPLOAD_THRESHOLD_BYTES;
       const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
       const uploadStartMs = performance.now();
+      const concurrency = Math.min(3, totalChunks);
+      const inFlightBytes = new Map();
+      let completedBytes = 0;
+      let nextChunkIdx = 0;
+      let firstError = null;
 
-      for (let i = 0; i < totalChunks; i++) {
+      const reportUploadProgress = () => {
         if (cancelled) return;
-        const start = i * chunkSize;
-        const end = Math.min(file.size, start + chunkSize);
-        const slice = file.slice(start, end);
-        const maxRetries = 3;
+        let inFlightTotal = 0;
+        for (const b of inFlightBytes.values()) inFlightTotal += b;
+        const totalLoaded = Math.min(file.size, completedBytes + inFlightTotal);
+        const pct = Math.min(99, Math.round((totalLoaded / file.size) * 100));
+        const elapsedSec = Math.max(0.15, (performance.now() - uploadStartMs) / 1000);
+        const bytesPerSec = totalLoaded / elapsedSec;
+        const mbps = bytesPerSec / (1024 * 1024);
+        const etaSec = bytesPerSec > 1024 ? Math.max(0, (file.size - totalLoaded) / bytesPerSec) : 0;
+        const etaTag = etaSec >= 1 ? ` · ~${formatDuration(etaSec)} left` : '';
+        if (pct > 0) {
+          setProgressBar(pct, { phase: 'uploading' });
+        } else {
+          setProgressBar(0, { phase: 'uploading', indeterminate: true });
+        }
+        const suffix = compressedNote ? ` (${compressedNote})` : '';
+        el.progressStageDetail.textContent = `Uploading ${formatBytes(totalLoaded)} / ${formatBytes(file.size)} · ${mbps.toFixed(1)} MB/s${etaTag}${suffix}`;
+        el.progressEtaText.textContent = `${pct}%`;
+      };
 
-        for (let attempt = 1; attempt <= maxRetries; attempt++) {
-          if (cancelled) return;
-          try {
-            await sendChunkXhr({
-              url: `/api/analytics/uploads/${encodeURIComponent(uploadId)}/chunk?index=${i}`,
-              blob: slice,
-              onProgress: (chunkLoaded) => {
-                if (cancelled) return;
-                const totalLoaded = Math.min(file.size, start + chunkLoaded);
-                const pct = Math.min(99, Math.round((totalLoaded / file.size) * 100));
-                const elapsedSec = Math.max(0.1, (performance.now() - uploadStartMs) / 1000);
-                const mbps = (totalLoaded / (1024 * 1024)) / elapsedSec;
-                if (pct > 0) {
-                  setProgressBar(pct, { phase: 'uploading' });
-                } else {
-                  setProgressBar(0, { phase: 'uploading', indeterminate: true });
+      const runChunkWorker = async () => {
+        while (!cancelled && !firstError) {
+          const i = nextChunkIdx++;
+          if (i >= totalChunks) return;
+          const start = i * chunkSize;
+          const end = Math.min(file.size, start + chunkSize);
+          const slice = file.slice(start, end);
+          const sliceLen = end - start;
+          const maxRetries = 3;
+
+          for (let attempt = 1; attempt <= maxRetries; attempt++) {
+            if (cancelled || firstError) return;
+            inFlightBytes.set(i, 0);
+            try {
+              await sendChunkXhr({
+                url: `/api/analytics/uploads/${encodeURIComponent(uploadId)}/chunk?index=${i}`,
+                blob: slice,
+                onProgress: (chunkLoaded) => {
+                  if (cancelled || firstError) return;
+                  inFlightBytes.set(i, Math.min(sliceLen, chunkLoaded));
+                  reportUploadProgress();
                 }
-                const suffix = compressedNote ? ` (${compressedNote})` : '';
-                el.progressStageDetail.textContent = `Uploading ${formatBytes(totalLoaded)} / ${formatBytes(file.size)} · ${mbps.toFixed(1)} MB/s${suffix}`;
-                el.progressEtaText.textContent = `${pct}%`;
+              });
+              inFlightBytes.delete(i);
+              completedBytes += sliceLen;
+              reportUploadProgress();
+              break;
+            } catch (chunkErr) {
+              inFlightBytes.delete(i);
+              if (cancelled || (chunkErr && chunkErr.cancelled)) return;
+              if (!chunkErr || !chunkErr.retryable || attempt >= maxRetries) {
+                firstError = chunkErr || new Error('Chunk upload failed.');
+                return;
               }
-            });
-            break;
-          } catch (chunkErr) {
-            if (cancelled || (chunkErr && chunkErr.cancelled)) return;
-            if (!chunkErr || !chunkErr.retryable || attempt >= maxRetries) {
-              throw chunkErr || new Error('Chunk upload failed.');
+              const backoffMs = 1000 * Math.pow(2, attempt - 1);
+              el.progressStageDetail.textContent = `Connection hiccup on part ${i + 1}/${totalChunks} — retrying (${attempt}/${maxRetries})...`;
+              await sleepMs(backoffMs);
             }
-            const backoffMs = 1000 * Math.pow(2, attempt - 1);
-            el.progressStageDetail.textContent = `Connection hiccup on part ${i + 1}/${totalChunks} — retrying (${attempt}/${maxRetries})...`;
-            await sleepMs(backoffMs);
           }
         }
+      };
 
-        if (cancelled) return;
-        const donePct = Math.min(100, Math.round((end / file.size) * 100));
-        const elapsedSec = Math.max(0.1, (performance.now() - uploadStartMs) / 1000);
-        const mbps = (end / (1024 * 1024)) / elapsedSec;
-        setProgressBar(donePct, { phase: 'uploading' });
-        const suffix = compressedNote ? ` (${compressedNote})` : '';
-        el.progressStageDetail.textContent = `Uploading ${formatBytes(end)} / ${formatBytes(file.size)} · ${mbps.toFixed(1)} MB/s${suffix}`;
-        el.progressEtaText.textContent = `${donePct}%`;
-      }
+      await Promise.all(Array.from({ length: concurrency }, () => runChunkWorker()));
+      if (firstError) throw firstError;
+
+      if (cancelled) return;
+      setProgressBar(100, { phase: 'uploading' });
+      el.progressEtaText.textContent = '100%';
 
       if (cancelled) return;
 
@@ -2298,7 +2366,7 @@
 
   async function startUploadAndAnalyze() {
     if (!state.selectedFile || !state.fileValid) return;
-    if (state.activeXhr || state.activeJobId || state.activeCompressionCancel || state.activeChunkUploadAbort) return;
+    if (state.activeXhr || state.activeCompressionCancel || state.activeChunkUploadAbort) return;
 
     hideAlert();
     const origFile = state.selectedFile;
@@ -2750,6 +2818,7 @@
       flipBtn.addEventListener('click', () => {
         const nextWinner = isNear ? 'far_team' : 'near_team';
         state.scoreboardOverrides[String(row.index)] = nextWinner;
+        saveJobScoreboardEdits();
         paintScoreboard();
       });
 
@@ -2760,13 +2829,76 @@
     el.scoreboardRalliesRow.appendChild(frag);
   }
 
+  const SCOREBOARD_EDITS_KEY = 'ljp_scoreboard_edits_v1';
+
+  function loadAllScoreboardEdits() {
+    try {
+      const raw = window.localStorage ? window.localStorage.getItem(SCOREBOARD_EDITS_KEY) : null;
+      const parsed = raw ? JSON.parse(raw) : {};
+      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveJobScoreboardEdits() {
+    const jobId = state.selectedResultJobId;
+    if (!jobId || !window.localStorage) return;
+    try {
+      const all = loadAllScoreboardEdits();
+      all[jobId] = {
+        mode: state.scoreboardMode,
+        startNear: state.scoreboardStartNear,
+        startFar: state.scoreboardStartFar,
+        switchAt8: Boolean(state.scoreboardSwitchAt8),
+        nearName: state.scoreboardNearName,
+        farName: state.scoreboardFarName,
+        overrides: state.scoreboardOverrides,
+      };
+      window.localStorage.setItem(SCOREBOARD_EDITS_KEY, JSON.stringify(all));
+    } catch (_) {}
+  }
+
+  function clearJobScoreboardEdits() {
+    const jobId = state.selectedResultJobId;
+    if (!jobId || !window.localStorage) return;
+    try {
+      const all = loadAllScoreboardEdits();
+      delete all[jobId];
+      window.localStorage.setItem(SCOREBOARD_EDITS_KEY, JSON.stringify(all));
+    } catch (_) {}
+  }
+
   function renderScoreboard(scoreboard) {
     state.scoreboardRaw = scoreboard && Array.isArray(scoreboard.rallies) && scoreboard.rallies.length > 0
       ? scoreboard
       : null;
-    state.scoreboardOverrides = {};
-    if (el.scoreboardStartNear) el.scoreboardStartNear.value = String(state.scoreboardStartNear || 0);
-    if (el.scoreboardStartFar) el.scoreboardStartFar.value = String(state.scoreboardStartFar || 0);
+
+    const saved = state.selectedResultJobId ? loadAllScoreboardEdits()[state.selectedResultJobId] : null;
+    if (saved && typeof saved === 'object') {
+      state.scoreboardMode = saved.mode || 'rally_15_serve_to_win';
+      state.scoreboardStartNear = Math.max(0, Math.min(30, Number(saved.startNear) || 0));
+      state.scoreboardStartFar = Math.max(0, Math.min(30, Number(saved.startFar) || 0));
+      state.scoreboardSwitchAt8 = Boolean(saved.switchAt8);
+      state.scoreboardNearName = saved.nearName || 'Near Team';
+      state.scoreboardFarName = saved.farName || 'Far Team';
+      state.scoreboardOverrides = (saved.overrides && typeof saved.overrides === 'object') ? { ...saved.overrides } : {};
+    } else {
+      state.scoreboardMode = 'rally_15_serve_to_win';
+      state.scoreboardStartNear = 0;
+      state.scoreboardStartFar = 0;
+      state.scoreboardSwitchAt8 = false;
+      state.scoreboardNearName = 'Near Team';
+      state.scoreboardFarName = 'Far Team';
+      state.scoreboardOverrides = {};
+    }
+
+    if (el.scoreboardModeSelect) el.scoreboardModeSelect.value = state.scoreboardMode;
+    if (el.scoreboardStartNear) el.scoreboardStartNear.value = String(state.scoreboardStartNear);
+    if (el.scoreboardStartFar) el.scoreboardStartFar.value = String(state.scoreboardStartFar);
+    if (el.scoreboardSwitch8) el.scoreboardSwitch8.checked = state.scoreboardSwitchAt8;
+    if (el.scoreboardNearName) el.scoreboardNearName.value = state.scoreboardNearName;
+    if (el.scoreboardFarName) el.scoreboardFarName.value = state.scoreboardFarName;
     paintScoreboard();
   }
 
@@ -2775,50 +2907,85 @@
     if (el.scoreboardModeSelect) {
       el.scoreboardModeSelect.addEventListener('change', () => {
         state.scoreboardMode = el.scoreboardModeSelect.value;
+        saveJobScoreboardEdits();
         paintScoreboard();
       });
     }
     if (el.scoreboardStartNear) {
       el.scoreboardStartNear.addEventListener('input', () => {
         state.scoreboardStartNear = Math.max(0, Math.min(30, Number(el.scoreboardStartNear.value) || 0));
+        saveJobScoreboardEdits();
         paintScoreboard();
       });
     }
     if (el.scoreboardStartFar) {
       el.scoreboardStartFar.addEventListener('input', () => {
         state.scoreboardStartFar = Math.max(0, Math.min(30, Number(el.scoreboardStartFar.value) || 0));
+        saveJobScoreboardEdits();
         paintScoreboard();
       });
     }
     if (el.scoreboardSwitch8) {
       el.scoreboardSwitch8.addEventListener('change', () => {
         state.scoreboardSwitchAt8 = Boolean(el.scoreboardSwitch8.checked);
+        saveJobScoreboardEdits();
         paintScoreboard();
       });
     }
     if (el.scoreboardNearName) {
       el.scoreboardNearName.addEventListener('input', () => {
         state.scoreboardNearName = el.scoreboardNearName.value.trim() || 'Near Team';
+        saveJobScoreboardEdits();
         paintScoreboard();
       });
     }
     if (el.scoreboardFarName) {
       el.scoreboardFarName.addEventListener('input', () => {
         state.scoreboardFarName = el.scoreboardFarName.value.trim() || 'Far Team';
+        saveJobScoreboardEdits();
         paintScoreboard();
+      });
+    }
+    if (el.scoreboardCopyBtn) {
+      el.scoreboardCopyBtn.addEventListener('click', async () => {
+        const computed = recomputeClientScoreboard();
+        if (!computed) return;
+        const nearName = state.scoreboardNearName || 'Near Team';
+        const farName = state.scoreboardFarName || 'Far Team';
+        const ruleTxt = computed.serve_to_win
+          ? `Rally ${computed.target_points} · Serve-to-Win`
+          : `Rally ${computed.target_points}`;
+        const nR = computed.rallies.length;
+        const summaryText = `${nearName} ${computed.final_score.near_team} - ${computed.final_score.far_team} ${farName} (${ruleTxt} · ${nR} ${nR === 1 ? 'rally' : 'rallies'})`;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(summaryText);
+          }
+          if (el.scoreboardCopyLabel) {
+            el.scoreboardCopyLabel.textContent = 'Copied ✓';
+            setTimeout(() => {
+              if (el.scoreboardCopyLabel) el.scoreboardCopyLabel.textContent = 'Copy Score';
+            }, 1600);
+          }
+        } catch (_) {}
       });
     }
     if (el.scoreboardResetBtn) {
       el.scoreboardResetBtn.addEventListener('click', () => {
+        clearJobScoreboardEdits();
         state.scoreboardOverrides = {};
         state.scoreboardStartNear = 0;
         state.scoreboardStartFar = 0;
         state.scoreboardSwitchAt8 = false;
         state.scoreboardMode = 'rally_15_serve_to_win';
+        state.scoreboardNearName = 'Near Team';
+        state.scoreboardFarName = 'Far Team';
         if (el.scoreboardStartNear) el.scoreboardStartNear.value = '0';
         if (el.scoreboardStartFar) el.scoreboardStartFar.value = '0';
         if (el.scoreboardSwitch8) el.scoreboardSwitch8.checked = false;
         if (el.scoreboardModeSelect) el.scoreboardModeSelect.value = 'rally_15_serve_to_win';
+        if (el.scoreboardNearName) el.scoreboardNearName.value = 'Near Team';
+        if (el.scoreboardFarName) el.scoreboardFarName.value = 'Far Team';
         paintScoreboard();
       });
     }
@@ -3592,6 +3759,20 @@
         workerName: data.workerName || null,
       });
 
+      const hasActiveQueue = jobs.some((j) => j.status === 'queued' || j.status === 'processing');
+      if (state.queueRefreshTimer) {
+        clearTimeout(state.queueRefreshTimer);
+        state.queueRefreshTimer = null;
+      }
+      if (hasActiveQueue && document.visibilityState === 'visible') {
+        state.queueRefreshTimer = setTimeout(() => {
+          state.queueRefreshTimer = null;
+          if (!state.activeXhr && !state.activeCompressionCancel && !state.activeChunkUploadAbort) {
+            fetchRecentJobs(false);
+          }
+        }, 5000);
+      }
+
       if (data.executionMode === 'remote' && !state.workerStatusTimer) {
         state.workerStatusTimer = setInterval(() => {
           if (document.visibilityState === 'visible' && !state.activeXhr && !state.activeCompressionCancel && !state.activeChunkUploadAbort) {
@@ -3627,6 +3808,13 @@
     initScoreboardControls();
 
     el.cancelJobBtn.addEventListener('click', cancelActiveJob);
+    if (el.queueAnotherBtn) {
+      el.queueAnotherBtn.addEventListener('click', () => {
+        clearSelectedFile();
+        hideAlert();
+        el.uploadSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
     el.refreshJobsBtn.addEventListener('click', () => fetchRecentJobs(false));
 
     if (el.videoTabComposite) {

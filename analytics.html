@@ -25,7 +25,7 @@
 
   <!-- Design System & Studio CSS -->
   <link rel="stylesheet" href="index.css?v=2.57">
-  <link rel="stylesheet" href="analytics.css?v=3.3">
+  <link rel="stylesheet" href="analytics.css?v=3.4">
 
   <script>
     // Initialize theme based on preference, defaulting to light mode (daylight)
@@ -430,10 +430,16 @@
           </div>
           <h3 class="section-title" id="progress-filename">match_video.mp4</h3>
         </div>
-        <button type="button" id="cancel-job-btn" class="danger-outline-btn neon-glow-active">
-          <span class="material-symbols-outlined">close</span>
-          <span>Cancel Analysis</span>
-        </button>
+        <div class="progress-header-actions">
+          <button type="button" id="queue-another-btn" class="action-pill-btn secondary-pill view-hidden">
+            <span class="material-symbols-outlined" aria-hidden="true">playlist_add</span>
+            <span>Queue Another</span>
+          </button>
+          <button type="button" id="cancel-job-btn" class="danger-outline-btn neon-glow-active">
+            <span class="material-symbols-outlined">close</span>
+            <span>Cancel Analysis</span>
+          </button>
+        </div>
       </div>
 
       <!-- Stage Stepper -->
@@ -577,6 +583,10 @@
             <input type="checkbox" id="scoreboard-switch-8">
             <span>Switch sides at 8</span>
           </label>
+          <button type="button" id="scoreboard-copy-btn" class="action-pill-btn secondary-pill scoreboard-reset-btn">
+            <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
+            <span id="scoreboard-copy-label">Copy Score</span>
+          </button>
           <button type="button" id="scoreboard-reset-btn" class="action-pill-btn secondary-pill scoreboard-reset-btn">
             <span class="material-symbols-outlined" aria-hidden="true">restart_alt</span>
             <span>Reset</span>
@@ -1085,7 +1095,7 @@
 
   <script src="analytics-compress.js?v=1.1"></script>
   <script src="analytics-court-detect.js?v=1.0"></script>
-  <script src="analytics.js?v=3.3"></script>
+  <script src="analytics.js?v=3.4"></script>
 </body>
 
 </html>

@@ -96,12 +96,12 @@ const ANALYTICS_JOBS_DIR = path.join(ANALYTICS_DATA_DIR, 'jobs');
 const ANALYTICS_UPLOADS_DIR = path.join(ANALYTICS_DATA_DIR, 'uploads');
 const ANALYTICS_INDEX_PATH = path.join(ANALYTICS_DATA_DIR, 'jobs.json');
 const ANALYTICS_MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
-const ANALYTICS_MAX_RAW_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB raw for server fallback
-const ANALYTICS_CHUNK_BYTES = 8 * 1024 * 1024;
+const ANALYTICS_MAX_RAW_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024; // 4 GB raw for server fallback
+const ANALYTICS_CHUNK_BYTES = 12 * 1024 * 1024;
 const ANALYTICS_MAX_CHUNK_BYTES = 20 * 1024 * 1024;
-const ANALYTICS_MAX_DURATION_FULL_SEC = 305;
+const ANALYTICS_MAX_DURATION_FULL_SEC = 915;
 const ANALYTICS_MAX_DURATION_DUPR_SEC = 1210;
-const ANALYTICS_MAX_QUEUE_DEPTH = 5;
+const ANALYTICS_MAX_QUEUE_DEPTH = 10;
 const ANALYTICS_JOB_MAX_TIMEOUT_MS = 45 * 60 * 1000;
 const ANALYTICS_JOB_STALL_TIMEOUT_MS = 4 * 60 * 1000;
 const ANALYTICS_JOB_TRANSCODE_STALL_MS = 8 * 60 * 1000;
@@ -1155,7 +1155,7 @@ function handleCreateAnalyticsJob(req, res, parsedUrl) {
   const deferStart = parsedUrl.searchParams.get('deferStart') === '1';
 
   if (analysisMode === 'full' && analyticsQueue.length >= ANALYTICS_MAX_QUEUE_DEPTH) {
-    return rejectEarly(503, 'Analysis queue is full (max 5 queued jobs). Please try again shortly.');
+    return rejectEarly(503, 'Analysis queue is full (max 10 queued jobs). Please try again shortly.');
   }
   if (analysisMode === 'dupr_only' && activeDuprJobs.size >= DUPR_MAX_CONCURRENT) {
     return rejectEarly(503, 'AI DUPR rating queue is busy. Please try again in a minute.');
@@ -1261,7 +1261,7 @@ function handleCreateAnalyticsJob(req, res, parsedUrl) {
       }
       if (analysisMode === 'full' && analyticsQueue.length >= ANALYTICS_MAX_QUEUE_DEPTH) {
         cleanupUpload();
-        sendJson(res, 503, { error: 'Analysis queue is full (max 5 queued jobs). Please try again shortly.' });
+        sendJson(res, 503, { error: 'Analysis queue is full (max 10 queued jobs). Please try again shortly.' });
         return;
       }
 
@@ -2297,7 +2297,7 @@ function getOrLoadChunkSession(uploadId) {
       totalChunks: Number.isInteger(meta.totalChunks) ? meta.totalChunks : null,
       chunks,
       receivedBytes,
-      writing: false,
+      writingChunks: new Set(),
       skipServerDownsize: Boolean(meta.skipServerDownsize),
       analysisMode: meta.analysisMode || 'full',
       preset: meta.preset || 'balanced',
@@ -2367,7 +2367,7 @@ async function handleInitChunkUpload(req, res) {
     return sendJson(res, 400, { error: 'Invalid analysisMode. Allowed: full, dupr_only.' });
   }
   if (analysisMode === 'full' && analyticsQueue.length >= ANALYTICS_MAX_QUEUE_DEPTH) {
-    return sendJson(res, 503, { error: 'Analysis queue is full (max 5 queued jobs). Please try again shortly.' });
+    return sendJson(res, 503, { error: 'Analysis queue is full (max 10 queued jobs). Please try again shortly.' });
   }
   if (analysisMode === 'dupr_only' && activeDuprJobs.size >= DUPR_MAX_CONCURRENT) {
     return sendJson(res, 503, { error: 'AI DUPR rating queue is busy. Please try again in a minute.' });
@@ -2384,11 +2384,11 @@ async function handleInitChunkUpload(req, res) {
     return sendJson(res, 400, { error: 'Valid fileSizeBytes is required.' });
   }
   if (declaredSize > ANALYTICS_MAX_RAW_UPLOAD_BYTES) {
-    return sendJson(res, 413, { error: 'Raw video exceeds maximum 2 GB limit.' });
+    return sendJson(res, 413, { error: 'Raw video exceeds maximum 4 GB limit.' });
   }
 
   const totalChunksRaw = Number(body.totalChunks);
-  const totalChunks = Number.isInteger(totalChunksRaw) && totalChunksRaw > 0 && totalChunksRaw <= 512
+  const totalChunks = Number.isInteger(totalChunksRaw) && totalChunksRaw > 0 && totalChunksRaw <= 1024
     ? totalChunksRaw
     : null;
 
@@ -2429,7 +2429,7 @@ async function handleInitChunkUpload(req, res) {
     totalChunks,
     chunks: new Map(),
     receivedBytes: 0,
-    writing: false,
+    writingChunks: new Set(),
     skipServerDownsize: Boolean(body.skipServerDownsize),
     analysisMode,
     preset,
@@ -2453,12 +2453,15 @@ function handleUploadChunk(req, res, uploadId, parsedUrl) {
   if (!session) {
     return sendJson(res, 404, { error: 'Upload session not found or expired.' });
   }
-  if (session.writing) {
-    return sendJson(res, 409, { error: 'Previous chunk is still finishing; retry sequentially.' });
+  if (!(session.writingChunks instanceof Set)) {
+    session.writingChunks = new Set();
   }
   const chunkIndex = Number(parsedUrl.searchParams.get('index'));
-  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex > 511) {
-    return sendJson(res, 400, { error: 'Chunk index must be an integer between 0 and 511.' });
+  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex > 1023) {
+    return sendJson(res, 400, { error: 'Chunk index must be an integer between 0 and 1023.' });
+  }
+  if (session.writingChunks.has(chunkIndex)) {
+    return sendJson(res, 409, { error: `Chunk ${chunkIndex} is already uploading.` });
   }
   if (session.totalChunks && chunkIndex >= session.totalChunks) {
     return sendJson(res, 400, { error: `Chunk index ${chunkIndex} out of range (totalChunks=${session.totalChunks}).` });
@@ -2473,7 +2476,7 @@ function handleUploadChunk(req, res, uploadId, parsedUrl) {
   const tmpPath = path.join(session.uploadDir, `chunk_${padIdx}.tmp`);
   const partPath = path.join(session.uploadDir, `chunk_${padIdx}.part`);
 
-  session.writing = true;
+  session.writingChunks.add(chunkIndex);
   const ws = fs.createWriteStream(tmpPath, { flags: 'w' });
   let chunkBytes = 0;
   let aborted = false;
@@ -2484,7 +2487,7 @@ function handleUploadChunk(req, res, uploadId, parsedUrl) {
   const failChunk = (statusCode, msg) => {
     if (aborted) return;
     aborted = true;
-    session.writing = false;
+    session.writingChunks.delete(chunkIndex);
     try { ws.destroy(); } catch {}
     try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
     if (!res.headersSent) {
@@ -2504,7 +2507,7 @@ function handleUploadChunk(req, res, uploadId, parsedUrl) {
       return failChunk(413, 'Chunk exceeds 20 MB maximum chunk size.');
     }
     if (existingWithoutChunk + chunkBytes > ANALYTICS_MAX_RAW_UPLOAD_BYTES) {
-      return failChunk(413, 'Total uploaded file exceeds 2 GB maximum limit.');
+      return failChunk(413, 'Total uploaded file exceeds 4 GB maximum limit.');
     }
     if (!ws.write(chunk)) {
       req.pause();
@@ -2527,7 +2530,7 @@ function handleUploadChunk(req, res, uploadId, parsedUrl) {
       } catch (renameErr) {
         return failChunk(500, `Failed committing chunk: ${renameErr.message}`);
       }
-      session.writing = false;
+      session.writingChunks.delete(chunkIndex);
       session.chunks.set(chunkIndex, chunkBytes);
       let totalReceived = 0;
       for (const size of session.chunks.values()) totalReceived += size;
@@ -2549,7 +2552,7 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
   if (!session) {
     return sendJson(res, 404, { error: 'Upload session not found or already completed.' });
   }
-  if (session.writing) {
+  if (session.writingChunks instanceof Set && session.writingChunks.size > 0) {
     return sendJson(res, 409, { error: 'Chunk write is still in progress.' });
   }
 
@@ -2584,7 +2587,7 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
   if (totalBytes > ANALYTICS_MAX_RAW_UPLOAD_BYTES) {
     activeChunkUploads.delete(uploadId);
     removeChunkUploadDir(uploadId);
-    return sendJson(res, 413, { error: 'Total uploaded file exceeds 2 GB maximum limit.' });
+    return sendJson(res, 413, { error: 'Total uploaded file exceeds 4 GB maximum limit.' });
   }
 
   activeChunkUploads.delete(uploadId);
@@ -2615,7 +2618,7 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
 
     if (session.analysisMode === 'full' && analyticsQueue.length >= ANALYTICS_MAX_QUEUE_DEPTH) {
       removeJobDir(jobId);
-      return sendJson(res, 503, { error: 'Analysis queue is full (max 5 queued jobs). Please try again shortly.' });
+      return sendJson(res, 503, { error: 'Analysis queue is full (max 10 queued jobs). Please try again shortly.' });
     }
 
     const job = {
@@ -2770,7 +2773,7 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
         throw new Error(
           isDuprOnly
             ? 'Video exceeds 20-minute maximum limit for AI DUPR Rating.'
-            : 'Video exceeds 5-minute maximum limit for Full Video Analytics.'
+            : 'Video exceeds 15-minute maximum limit for Full Video Analytics.'
         );
       }
 

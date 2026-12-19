@@ -683,6 +683,57 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertEqual(len(fused), 1)
         self.assertLessEqual(fused[0]["end_sec"], 8.4, f"Extension compounded past cap: {fused}")
 
+    def test_ball_toss_false_anchor_during_idle_dead_time_is_dropped(self) -> None:
+        """A short 1.4s ball toss with 0 bounces & <=1 shot during idle dead time must be dropped."""
+        duration_sec = 32.0
+        rally_events = [
+            {"index": 1, "start_sec": 2.0, "end_sec": 7.0, "duration_sec": 5.0, "bounces": 2, "shots": 4},
+            {"index": 2, "start_sec": 15.0, "end_sec": 16.4, "duration_sec": 1.4, "bounces": 0, "shots": 1},
+            {"index": 3, "start_sec": 24.0, "end_sec": 29.0, "duration_sec": 5.0, "bounces": 2, "shots": 4},
+        ]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(320)]
+        frame_assignments = {
+            i: [
+                {"id": "Far-1", "side": "far", "speed_ms": 0.3, "court_m": (2.5, 3.0)},
+                {"id": "Near-1", "side": "near", "speed_ms": 0.3, "court_m": (3.2, 10.5)},
+            ]
+            for i in range(70, 241)
+        }
+
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            ball_detected_pct=60.0,
+        )
+        self.assertEqual(len(fused), 2, f"Expected false ball-toss anchor to be dropped: {fused}")
+        self.assertLessEqual(fused[0]["end_sec"], 7.2)
+        self.assertGreaterEqual(fused[1]["start_sec"], 23.8)
+
+    def test_non_nvz_jogging_trailing_extension_caps_at_2s(self) -> None:
+        """Non-NVZ post-point jogging caps at <= 2.0s past evidence (preserving 3.2s for NVZ dinks)."""
+        duration_sec = 20.0
+        rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 5.0, "duration_sec": 3.0}]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(200)]
+        frame_assignments = {
+            i: [
+                {"id": "Near-1", "side": "near", "speed_ms": 1.9, "court_m": (3.0, 10.8)},
+                {"id": "Far-1", "side": "far", "speed_ms": 1.7, "court_m": (2.5, 2.5)},
+            ]
+            for i in range(50, 140)
+        }
+
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            ball_detected_pct=60.0,
+        )
+        self.assertEqual(len(fused), 1)
+        self.assertLessEqual(fused[0]["end_sec"], 7.2, f"Non-NVZ jog extended past 2.0s cap: {fused}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
