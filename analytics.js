@@ -41,6 +41,8 @@
     calibNudgeLoupeUntil: 0,
     calibNudgeLoupeTimer: null,
     calibDecodeGuardTimer: null,
+    previewNeedsServerFrame: false,
+    pendingDeferredJobId: null,
     queueRefreshTimer: null,
     activeXhr: null,
     activeCompressionCancel: null,
@@ -771,23 +773,35 @@
       state.activeXhr || state.activeCompressionCancel || state.activeChunkUploadAbort
     );
     const hasActiveJob = Boolean(state.activeJobId);
+    const hasDeferredReady = Boolean(state.pendingDeferredJobId);
+    const needsServerExtract = Boolean(
+      state.previewNeedsServerFrame && !hasDeferredReady && state.courtCalibration === 'manual'
+    );
     const needsCornerConfirm =
-      state.selectedFile &&
-      state.fileValid &&
-      state.selectedMeta &&
-      state.selectedMeta.readable &&
-      state.selectedMeta.videoReadable !== false &&
-      state.selectedMeta.width > 0 &&
-      state.selectedMeta.height > 0 &&
+      (hasDeferredReady || (
+        state.selectedFile &&
+        state.fileValid &&
+        state.selectedMeta &&
+        state.selectedMeta.readable &&
+        state.selectedMeta.videoReadable !== false &&
+        state.selectedMeta.width > 0 &&
+        state.selectedMeta.height > 0
+      )) &&
+      !needsServerExtract &&
       state.courtCalibration === 'manual' &&
       !state.courtConfirmed;
 
+    const canSubmit = hasDeferredReady || (state.selectedFile && state.fileValid);
     if (el.analyzeBtn) {
-      el.analyzeBtn.disabled = Boolean(!state.selectedFile || !state.fileValid || uploadBusy || needsCornerConfirm);
+      el.analyzeBtn.disabled = Boolean(!canSubmit || uploadBusy || needsCornerConfirm);
     }
     if (el.analyzeBtnLabel) {
       if (needsCornerConfirm) {
         el.analyzeBtnLabel.textContent = 'Confirm Court Corners Above First';
+      } else if (hasDeferredReady) {
+        el.analyzeBtnLabel.textContent = 'Start Analysis (Video Uploaded ✓)';
+      } else if (needsServerExtract) {
+        el.analyzeBtnLabel.textContent = 'Upload & Preview Court';
       } else if (hasActiveJob && state.selectedFile && state.fileValid) {
         el.analyzeBtnLabel.textContent = 'Add to Analysis Queue';
       } else {
@@ -796,12 +810,16 @@
     }
     const step3Hint = document.getElementById('analyze-step3-hint');
     if (step3Hint) {
-      if (!state.selectedFile || !state.fileValid) {
+      if (!canSubmit) {
         step3Hint.textContent = 'Select a video in Step 1 to begin.';
       } else if (needsCornerConfirm) {
         step3Hint.textContent = 'Confirm or adjust court corners in Step 2 above first.';
       } else if (uploadBusy) {
         step3Hint.textContent = 'Upload in progress...';
+      } else if (hasDeferredReady) {
+        step3Hint.textContent = 'Video uploaded and preview frame ready — tap to start analysis.';
+      } else if (needsServerExtract) {
+        step3Hint.textContent = 'Video will upload once and extract a clear court frame so you can pin corners before analysis.';
       } else if (hasActiveJob) {
         step3Hint.textContent = 'Ready — will automatically join the analysis queue.';
       } else {
@@ -1000,16 +1018,22 @@
       meta && meta.readable && meta.videoReadable !== false && meta.width > 0 && meta.height > 0
     );
     if (!canPreviewVideo) {
+      state.previewNeedsServerFrame = true;
+      state.courtDetecting = false;
       el.courtCalibCard.classList.remove('view-hidden');
-      setCalibrationMode('auto');
-      setCalibBadge('detected', 'HEVC Preview Unavailable · Dynamic Auto');
+      setCalibrationMode('manual');
+      if (el.calibInlineWrap) el.calibInlineWrap.classList.add('view-hidden');
+      setCalibBadge('detected', 'HEVC · Server Frame Extract Ready');
       if (el.calibSubtitle) {
         el.calibSubtitle.textContent =
-          'This browser cannot preview this video codec (likely iPhone/Android HEVC H.265), but your GPU worker decodes it fully. Switched to Dynamic Auto — you can start analysis now and use Re-pin Court afterward if needed.';
+          'This browser cannot preview HEVC/HDR locally — click "Upload & Preview Court" below and Life Journey will extract a clear court frame on the server so you can pin the 4 corners before analysis (or switch to Dynamic Auto to run immediately).';
       }
       updateAnalyzeButtonState();
       return;
     }
+
+    state.previewNeedsServerFrame = false;
+    if (el.calibInlineWrap) el.calibInlineWrap.classList.remove('view-hidden');
 
     el.courtCalibCard.classList.remove('view-hidden');
     const isPortraitOrAngled = meta.width && meta.height && (meta.height >= meta.width || (meta.width / meta.height) < 1.25);
@@ -1050,11 +1074,14 @@
         clearTimeout(state.calibDecodeGuardTimer);
         state.calibDecodeGuardTimer = null;
       }
+      state.previewNeedsServerFrame = true;
       state.courtDetecting = false;
-      setCalibrationMode('auto');
-      setCalibBadge('detected', badgeText);
+      setCalibrationMode('manual');
+      if (el.calibInlineWrap) el.calibInlineWrap.classList.add('view-hidden');
+      setCalibBadge('detected', 'HEVC · Server Frame Extract Ready');
       if (el.calibSubtitle) {
-        el.calibSubtitle.textContent = messageText;
+        el.calibSubtitle.textContent =
+          'This browser cannot preview HEVC/HDR locally — click "Upload & Preview Court" below and Life Journey will extract a clear court frame on the server so you can pin the 4 corners before analysis (or switch to Dynamic Auto to run immediately).';
       }
       updateAnalyzeButtonState();
     };
@@ -1668,6 +1695,8 @@
     state.fileValid = false;
     state.courtConfirmed = false;
     state.courtDetecting = false;
+    state.previewNeedsServerFrame = false;
+    state.pendingDeferredJobId = null;
     state.courtDetectRunId += 1;
     state.courtDetectSource = 'none';
     setCalibBadge('', '');
@@ -2053,6 +2082,27 @@
       el.queueAnotherBtn.classList.toggle('view-hidden', !(job.status === 'queued' || job.status === 'processing'));
     }
 
+    if (job.stage === 'extracting_preview') {
+      setOptimizingStepVisible(true);
+      resetStepperLabels();
+      el.progressStatusBadge.classList.add('status-processing');
+      el.progressStatusBadge.textContent = 'Extracting Frame';
+      updateStepper('optimizing', job);
+      setProgressBar(95, { phase: 'optimizing' });
+      el.progressStageDetail.textContent = 'Extracting a clear court preview frame so you can pin the 4 corners...';
+      el.progressEtaText.textContent = '95%';
+      return;
+    }
+
+    if (job.status === 'awaiting_corners') {
+      el.progressStatusBadge.classList.add('status-detected');
+      el.progressStatusBadge.textContent = 'Frame Ready · Pin Court';
+      setProgressBar(100, { phase: 'completed' });
+      el.progressStageDetail.textContent = 'Preview frame extracted! Confirm the 4 court corners in Step 2 above, then click Start Analysis.';
+      el.progressEtaText.textContent = 'Ready';
+      return;
+    }
+
     if (job.stage === 'optimizing') {
       state.optimizingUsed = true;
       if (job.id) state.optimizingJobId = job.id;
@@ -2321,6 +2371,7 @@
     filters,
     courtCorners,
     skipServerDownsize = true,
+    deferStart = false,
     compressedNote = null
   }) {
     let uploadId = null;
@@ -2360,7 +2411,7 @@
           preset: state.preset,
           filters,
           courtCorners,
-          deferStart: false,
+          deferStart: Boolean(deferStart),
           keepAudio,
         }),
       }, { retries: 2, isCancelled: () => cancelled });
@@ -2502,21 +2553,73 @@
   }
 
   async function startUploadAndAnalyze() {
-    if (!state.selectedFile || !state.fileValid) return;
     if (state.activeXhr || state.activeCompressionCancel || state.activeChunkUploadAbort) return;
 
-    hideAlert();
-    const origFile = state.selectedFile;
     const filters = getSelectedFilters();
-    const filtersParam = filters.length > 0 ? filters.join(',') : 'none';
     const keepAudio = filters.includes('keep_audio');
     const manualCorners = state.courtCalibration === 'manual' && Array.isArray(state.courtCorners) && state.courtCorners.length === 4
       ? state.courtCorners
       : null;
 
+    // Branch A: deferred job already uploaded & court frame pinned -> start analysis directly!
+    if (state.pendingDeferredJobId) {
+      hideAlert();
+      const jobId = state.pendingDeferredJobId;
+      el.analyzeBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/analytics/jobs/${encodeURIComponent(jobId)}/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            courtCorners: manualCorners,
+            preset: state.preset,
+            filters,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.job) {
+          throw new Error(data.error || `Failed to start analysis (HTTP ${res.status}).`);
+        }
+        state.pendingDeferredJobId = null;
+        state.activeJobId = data.job.id;
+        renderJobProgress(data.job);
+        startPolling(data.job.id);
+        fetchRecentJobs();
+      } catch (err) {
+        showAlert('Start Failed', err.message || 'Could not start analysis for uploaded video.');
+        updateAnalyzeButtonState();
+      }
+      return;
+    }
+
+    if (!state.selectedFile || !state.fileValid) return;
+
+    hideAlert();
+    const origFile = state.selectedFile;
+    const filtersParam = filters.length > 0 ? filters.join(',') : 'none';
+
     let url = `/api/analytics/jobs?filename=${encodeURIComponent(origFile.name)}&preset=${encodeURIComponent(state.preset)}&filters=${encodeURIComponent(filtersParam)}`;
     if (manualCorners) {
       url += `&courtCorners=${encodeURIComponent(JSON.stringify(manualCorners))}`;
+    }
+
+    // Branch B: browser cannot preview HEVC/HDR locally -> upload once and extract server frame first
+    if (state.previewNeedsServerFrame && state.courtCalibration === 'manual') {
+      state.optimizingUsed = true;
+      state.optimizingJobId = null;
+      resetProgressSavingsPill();
+      setOptimizingStepVisible(true);
+      showProgressPanel(origFile.name, state.preset);
+      el.progressFilename.title = origFile.name;
+      resetStepperLabels();
+      await uploadFileInChunks(origFile, {
+        filters,
+        courtCorners: null,
+        skipServerDownsize: false,
+        deferStart: true,
+        compressedNote: 'extracting court preview frame',
+      });
+      return;
     }
 
     const needsOptimize = origFile.size > AUTO_DOWNSIZE_BYTES;
@@ -2647,6 +2750,72 @@
     }
   }
 
+  function loadAwaitingCornersFrame(job) {
+    stopPolling();
+    state.activeJobId = null;
+    state.pendingDeferredJobId = job.id;
+    state.previewNeedsServerFrame = false;
+    renderJobProgress(job);
+
+    const refUrl = (job.urls && job.urls.referenceFrame)
+      ? `${job.urls.referenceFrame}?t=${Date.now()}`
+      : null;
+    if (refUrl && el.courtCalibCard && el.courtCalibCanvas) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = async () => {
+        const nw = img.naturalWidth || 1280;
+        const nh = img.naturalHeight || 720;
+        const maxDim = 960;
+        const scale = Math.min(1, maxDim / Math.max(nw, nh));
+        const cw = Math.max(2, Math.round(nw * scale));
+        const ch = Math.max(2, Math.round(nh * scale));
+        const off = document.createElement('canvas');
+        off.width = cw;
+        off.height = ch;
+        const octx = off.getContext('2d');
+        if (octx) octx.drawImage(img, 0, 0, cw, ch);
+        state.calibFrameCanvas = off;
+        state.calibFrameCaptured = true;
+        el.courtCalibCanvas.width = cw;
+        el.courtCalibCanvas.height = ch;
+        if (el.calibStage) el.calibStage.style.aspectRatio = `${nw} / ${nh}`;
+        if (el.calibInlineWrap) el.calibInlineWrap.classList.remove('view-hidden');
+        el.courtCalibCard.classList.remove('view-hidden');
+        setCalibrationMode('manual');
+        state.courtConfirmed = false;
+        drawCalibrationOverlay();
+
+        if (window.AnalyticsCourtDetect) {
+          try {
+            const res = await window.AnalyticsCourtDetect.detectCourtFromSource(off);
+            if (res && res.detected && Array.isArray(res.corners) && res.corners.length === 4) {
+              state.courtCorners = res.corners.map((pt) => [...pt]);
+              state.courtDetectSource = 'auto_preview';
+              drawCalibrationOverlay();
+            }
+          } catch (_) {}
+        }
+        setCalibBadge('detected', 'Server Frame Ready · Verify Pins');
+        if (el.calibSubtitle) {
+          el.calibSubtitle.textContent =
+            'Extracted a clear court frame on the server. Adjust or lock the 4 pins, then click "Start Analysis (Video Uploaded ✓)".';
+        }
+        updateAnalyzeButtonState();
+        el.courtCalibCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      };
+      img.onerror = () => {
+        setCalibBadge('manual', 'Frame Load Failed · Dynamic Auto');
+        setCalibrationMode('auto');
+        updateAnalyzeButtonState();
+      };
+      img.src = refUrl;
+    } else {
+      setCalibrationMode('auto');
+      updateAnalyzeButtonState();
+    }
+  }
+
   function startPolling(jobId) {
     stopPolling();
 
@@ -2667,6 +2836,12 @@
         const data = await res.json();
         const job = data && data.job;
         if (!job) throw new Error('Missing job payload');
+
+        if (job.status === 'awaiting_corners') {
+          loadAwaitingCornersFrame(job);
+          fetchRecentJobs();
+          return;
+        }
 
         if (job.status === 'completed') {
           stopPolling();
@@ -3850,6 +4025,11 @@
       });
 
       card.addEventListener('click', async () => {
+        if (job.status === 'awaiting_corners') {
+          loadAwaitingCornersFrame(job);
+          return;
+        }
+
         if (job.status === 'completed') {
           try {
             const res = await fetch(`/api/analytics/jobs/${encodeURIComponent(job.id)}`, { cache: 'no-store' });

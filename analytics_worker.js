@@ -412,6 +412,44 @@ async function transcodeWithFfmpeg({ ffmpegBin, rawPath, outPath, targetShortSid
   return outPath;
 }
 
+function runFfmpegOnce(ffmpegBin, args) {
+  return new Promise((resolve) => {
+    const child = spawn(ffmpegBin, args, { cwd: ROOT_DIR });
+    activeChildProc = child;
+    setBelowNormalPriority(child.pid);
+    child.on('error', () => {
+      if (activeChildProc === child) activeChildProc = null;
+      resolve(false);
+    });
+    child.on('close', (code) => {
+      if (activeChildProc === child) activeChildProc = null;
+      resolve(code === 0);
+    });
+  });
+}
+
+async function extractReferenceFrameFfmpeg({ ffmpegBin, inputPath, outJpgPath, durationSec }) {
+  const safeDur = Number(durationSec) || 0;
+  const firstSeek = safeDur > 2.0 ? Math.min(1.5, safeDur * 0.1) : 0;
+  const seekCandidates = firstSeek > 0 ? [firstSeek.toFixed(2), '0'] : ['0'];
+  for (const ss of seekCandidates) {
+    const args = [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-ss', ss,
+      '-i', inputPath,
+      '-vframes', '1',
+      '-vf', "scale='min(1280,iw)':-2",
+      '-q:v', '2',
+      outJpgPath,
+    ];
+    const ok = await runFfmpegOnce(ffmpegBin, args);
+    if (ok && fs.existsSync(outJpgPath) && fs.statSync(outJpgPath).size > 1000) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function runPythonAnalysis({ pyBin, job, inputPath, jobDir, onProgress }) {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(ROOT_DIR, 'analytics_engine', 'run_analysis.py');
@@ -548,8 +586,10 @@ async function processClaimedJob(job) {
     if (activeJobCancelled) throw new Error('Cancelled by user.');
 
     let analysisInputPath = rawPath;
+    let probedDurationSec = 0;
     if (job.needsOptimize) {
       const info = await probeVideoFfmpeg(ffmpegBin, rawPath);
+      probedDurationSec = info.durationSec || 0;
       const maxDur = job.analysisMode === 'dupr_only' ? 1210 : 915;
       if (info.durationSec !== null && info.durationSec > maxDur) {
         throw new Error(
@@ -587,6 +627,46 @@ async function processClaimedJob(job) {
         log(`Completed remote ffmpeg optimize for DUPR job ${jobId} (${(finalSize / (1024 * 1024)).toFixed(1)} MB)`);
         return;
       }
+    }
+
+    if (job.analysisMode !== 'dupr_only' && job.deferStart) {
+      if (activeJobCancelled) throw new Error('Cancelled by user.');
+      await pushProgress({ stage: 'extracting_preview', percent: 95 }, true);
+      if (probedDurationSec <= 0) {
+        const info = await probeVideoFfmpeg(ffmpegBin, analysisInputPath);
+        probedDurationSec = info.durationSec || 0;
+      }
+      const refFramePath = path.join(jobDir, 'reference_frame.jpg');
+      const okRef = await extractReferenceFrameFfmpeg({
+        ffmpegBin,
+        inputPath: analysisInputPath,
+        outJpgPath: refFramePath,
+        durationSec: probedDurationSec,
+      });
+      if (!okRef) {
+        throw new Error('Could not extract court preview frame from uploaded video.');
+      }
+
+      const uploadedFiles = [];
+      if (job.needsOptimize) {
+        const putVideoUrl = job.uploadUrls && job.uploadUrls['input.mp4'];
+        if (!putVideoUrl) throw new Error('Missing R2 upload URL for input.mp4');
+        await uploadWithRetry(putVideoUrl, analysisInputPath, 'video/mp4');
+        uploadedFiles.push('input.mp4');
+      }
+      const putRefUrl = job.uploadUrls && job.uploadUrls['reference_frame.jpg'];
+      if (!putRefUrl) throw new Error('Missing R2 upload URL for reference_frame.jpg');
+      await uploadWithRetry(putRefUrl, refFramePath, 'image/jpeg');
+      uploadedFiles.push('reference_frame.jpg');
+
+      const finalSize = fs.statSync(analysisInputPath).size;
+      await apiJson(`/api/analytics/worker/jobs/${encodeURIComponent(jobId)}/complete`, {
+        status: 'awaiting_corners',
+        fileSizeBytes: finalSize,
+        uploadedFiles,
+      });
+      log(`Extracted court preview frame for job ${jobId} (awaiting court corners).`);
+      return;
     }
 
     if (activeJobCancelled) throw new Error('Cancelled by user.');
