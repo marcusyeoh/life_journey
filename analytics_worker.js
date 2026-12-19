@@ -59,6 +59,7 @@ const ANALYTICS_THREADS = String(process.env.ANALYTICS_THREADS || '6');
 const FFMPEG_THREADS = String(process.env.FFMPEG_THREADS || '4');
 const HEARTBEAT_INTERVAL_MS = 15 * 1000;
 const IDLE_POLL_MS = 5 * 1000;
+const WORKER_ENGINE_VERSION = 2;
 
 const ASSET_CONTENT_TYPES = {
   'Main_overlay.mp4': 'video/mp4',
@@ -83,6 +84,7 @@ let activeChildProc = null;
 let activeJobCancelled = false;
 let shuttingDown = false;
 let cachedFfmpegBin = null;
+let workerHasGpu = false;
 
 function log(msg) {
   const ts = new Date().toISOString();
@@ -142,6 +144,23 @@ function detectNvencAvailable(ffmpegBin) {
   return cachedNvencAvailable;
 }
 
+function detectWorkerGpu(pyBin, ffmpegBin) {
+  const ortPref = String(process.env.ANALYTICS_ORT_DEVICE || 'auto').trim().toLowerCase();
+  if (ortPref !== 'cpu') {
+    try {
+      const out = execFileSync(
+        pyBin,
+        ['-c', "import onnxruntime as ort; print('CUDA' if 'CUDAExecutionProvider' in ort.get_available_providers() else '')"],
+        { cwd: ROOT_DIR, timeout: 10000, encoding: 'utf8' }
+      ).trim();
+      if (out === 'CUDA') return true;
+    } catch {
+      // fall through to NVENC check
+    }
+  }
+  return detectNvencAvailable(ffmpegBin);
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -173,6 +192,8 @@ async function apiJson(apiPath, payload = {}, { timeoutMs = 20000 } = {}) {
         workerId: WORKER_ID,
         name: WORKER_NAME,
         hostname: os.hostname(),
+        engineVersion: WORKER_ENGINE_VERSION,
+        hasGpu: workerHasGpu,
         ...payload,
       }),
       signal: controller.signal,
@@ -796,8 +817,10 @@ async function main() {
   }
   fs.mkdirSync(WORKER_TEMP_ROOT, { recursive: true });
   const pyBin = resolvePythonBin();
+  const ffmpegBin = resolveFfmpegBin(pyBin);
+  workerHasGpu = detectWorkerGpu(pyBin, ffmpegBin);
   log(`Starting Windows Analytics Worker "${WORKER_NAME}" (${WORKER_ID})`);
-  log(`Server: ${SERVER_URL} | Python: ${pyBin} | Threads: ${ANALYTICS_THREADS} (FFmpeg: ${FFMPEG_THREADS})`);
+  log(`Server: ${SERVER_URL} | Python: ${pyBin} | Threads: ${ANALYTICS_THREADS} (FFmpeg: ${FFMPEG_THREADS}) | GPU: ${workerHasGpu ? 'CUDA/NVENC' : 'CPU'} | Engine v${WORKER_ENGINE_VERSION}`);
 
   await sendHeartbeat();
   const hbTimer = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
@@ -827,7 +850,8 @@ async function main() {
         log(`Claim poll error (${failStreak}): ${err.message}`);
       }
     }
-    const backoff = failStreak > 0 ? Math.min(30000, IDLE_POLL_MS * Math.min(failStreak, 6)) : IDLE_POLL_MS;
+    const idleMs = workerHasGpu ? 2500 : IDLE_POLL_MS;
+    const backoff = failStreak > 0 ? Math.min(30000, IDLE_POLL_MS * Math.min(failStreak, 6)) : idleMs;
     await sleep(backoff);
   }
 }
