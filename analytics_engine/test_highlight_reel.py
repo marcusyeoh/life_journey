@@ -584,6 +584,105 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertGreaterEqual(fused_live[0]["end_sec"], 6.8)
         self.assertIn("in_bounce", info_live["indicators_used"])
 
+    def test_adjacent_court_audio_pops_during_idle_dead_time_are_cut(self) -> None:
+        """Adjacent-court pops every 1.8s while players stand/stroll must not merge rallies."""
+        duration_sec = 45.0
+        rally_events = [
+            {"index": 1, "start_sec": 2.0, "end_sec": 10.0, "duration_sec": 8.0},
+            {"index": 2, "start_sec": 28.0, "end_sec": 36.0, "duration_sec": 8.0},
+        ]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(450)]
+        frame_assignments = {}
+        for i in range(100, 281):
+            frame_assignments[i] = [
+                {"id": "Far-1", "side": "far", "speed_ms": 0.35, "court_m": (2.5, 3.0)},
+                {"id": "Near-1", "side": "near", "speed_ms": 0.30, "court_m": (3.2, 10.5)},
+            ]
+        # Continuous adjacent-court audio pops every 1.8s throughout confirmed dead time
+        audio_hits = [round(10.0 + k * 1.8, 2) for k in range(1, 10)]
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            audio_hit_times=audio_hits,
+            ball_detected_pct=55.0,
+        )
+        self.assertEqual(len(fused), 2, f"Expected 2 separate rallies, got {fused}")
+        self.assertIn("point_over_gate", info["indicators_used"])
+
+        segs, _ = build_highlight_segments(
+            fused,
+            duration_sec=duration_sec,
+            pre_pad=1.0,
+            post_pad=1.8,
+            merge_gap=1.0,
+            source_rallies=rally_events,
+        )
+        self.assertEqual(len(segs), 2)
+        total_hl_dur = sum(float(s["duration_sec"]) for s in segs)
+        self.assertLessEqual(total_hl_dur, 30.0, f"Expected >=30% cut, got {total_hl_dur}s")
+
+    def test_confirmed_idle_between_points_splits_without_fence_walkoff(self) -> None:
+        """9.5s slow in-court standing/strolling must activate point_over_gate and split rallies."""
+        duration_sec = 30.0
+        rally_events = [
+            {"index": 1, "start_sec": 2.0, "end_sec": 8.0, "duration_sec": 6.0},
+            {"index": 2, "start_sec": 17.5, "end_sec": 24.0, "duration_sec": 6.5},
+        ]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(300)]
+        frame_assignments = {
+            i: [
+                {"id": "Far-1", "side": "far", "speed_ms": 0.35, "court_m": (2.5, 3.0)},
+                {"id": "Near-1", "side": "near", "speed_ms": 0.35, "court_m": (3.2, 10.5)},
+            ]
+            for i in range(80, 176)
+        }
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            ball_detected_pct=60.0,
+        )
+        self.assertEqual(len(fused), 2, f"Expected 2 separate rallies, got {fused}")
+        self.assertIn("point_over_gate", info["indicators_used"])
+
+        segs, _ = build_highlight_segments(
+            fused,
+            duration_sec=duration_sec,
+            pre_pad=1.0,
+            post_pad=1.8,
+            merge_gap=1.0,
+            source_rallies=rally_events,
+        )
+        self.assertEqual(len(segs), 2)
+
+    def test_player_trailing_extension_does_not_compound_across_iterations(self) -> None:
+        """Continuous player jogging after last evidence caps at ~3.2s instead of compounding 5x."""
+        duration_sec = 20.0
+        rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 5.0, "duration_sec": 3.0}]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(200)]
+        frame_assignments = {
+            i: [
+                {"id": "Near-1", "side": "near", "speed_ms": 1.9, "court_m": (3.0, 9.5)},
+                {"id": "Far-1", "side": "far", "speed_ms": 1.7, "court_m": (2.5, 3.0)},
+            ]
+            for i in range(50, 151)
+        }
+
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            ball_detected_pct=60.0,
+        )
+        self.assertEqual(len(fused), 1)
+        self.assertLessEqual(fused[0]["end_sec"], 8.4, f"Extension compounded past cap: {fused}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
