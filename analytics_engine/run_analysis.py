@@ -47,6 +47,7 @@ from onnx_detectors import (  # noqa: E402
     create_ball_tracker,
     prepare_blob,
 )
+from scoreboard import compute_rally_scoreboard  # noqa: E402
 from trajectory_analytics import (  # noqa: E402
     BallPoint,
     BallTrajectoryAnalyzer,
@@ -935,6 +936,16 @@ def run_pipeline(args: argparse.Namespace) -> int:
     else:
         movement_summary = movement_tracker.build_movement_summary()
 
+    scoreboard_summary = compute_rally_scoreboard(
+        rally_events=rally_events,
+        ball_points=ball_analyzer.points,
+        bounces=bounces_summary.get("events", []),
+        frame_assignments=movement_tracker.frame_assignments,
+        audio_hit_times=audio_hit_times,
+        target_points=15,
+        serve_to_win=True,
+    )
+
     emit(
         {
             "type": "progress",
@@ -1232,6 +1243,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         audio_preserved=audio_preserved,
         court_calibration=("manual" if manual_corners is not None else "auto"),
         highlights=highlights_meta,
+        scoreboard=scoreboard_summary,
     )
 
     telemetry_payload = build_telemetry_payload(

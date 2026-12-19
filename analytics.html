@@ -25,7 +25,7 @@
 
   <!-- Design System & Studio CSS -->
   <link rel="stylesheet" href="index.css?v=2.57">
-  <link rel="stylesheet" href="analytics.css?v=3.2">
+  <link rel="stylesheet" href="analytics.css?v=3.3">
 
   <script>
     // Initialize theme based on preference, defaulting to light mode (daylight)
@@ -522,6 +522,69 @@
         <div class="video-player-frame">
           <video id="result-video" controls playsinline preload="metadata"></video>
         </div>
+      </div>
+
+      <!-- Match Scoreboard Card (Rally 15 Serve-to-Win + Next-Server Logic) -->
+      <div class="card studio-card cv-results-only view-hidden scoreboard-card" id="scoreboard-card">
+        <div class="section-header compact">
+          <div>
+            <p class="label-caps section-kicker">RALLY SCORING · TEAM SCOREBOARD</p>
+            <h3 class="section-title">Match Scoreboard</h3>
+          </div>
+          <span class="limits-pill" id="scoreboard-meta-pill">Next-Server Logic</span>
+        </div>
+
+        <div class="scoreboard-hero">
+          <div class="scoreboard-team-box" id="scoreboard-near-box">
+            <div class="scoreboard-team-top">
+              <span class="side-dot side-near-dot" aria-hidden="true"></span>
+              <input type="text" id="scoreboard-near-name" class="scoreboard-name-input" value="Near Team" maxlength="24" aria-label="Near team name">
+            </div>
+            <div class="scoreboard-score-num" id="scoreboard-near-score">0</div>
+            <span class="scoreboard-win-badge view-hidden" id="scoreboard-near-badge">WINNER</span>
+          </div>
+
+          <div class="scoreboard-vs" aria-hidden="true">VS</div>
+
+          <div class="scoreboard-team-box" id="scoreboard-far-box">
+            <div class="scoreboard-team-top">
+              <span class="side-dot side-far-dot" aria-hidden="true"></span>
+              <input type="text" id="scoreboard-far-name" class="scoreboard-name-input" value="Far Team" maxlength="24" aria-label="Far team name">
+            </div>
+            <div class="scoreboard-score-num" id="scoreboard-far-score">0</div>
+            <span class="scoreboard-win-badge view-hidden" id="scoreboard-far-badge">WINNER</span>
+          </div>
+        </div>
+
+        <div class="scoreboard-controls-row">
+          <label class="scoreboard-ctrl">
+            <span>Mode</span>
+            <select id="scoreboard-mode-select" aria-label="Scoring mode">
+              <option value="rally_15_serve_to_win">Rally 15 (Serve-to-Win)</option>
+              <option value="rally_15_pure">Rally 15 (Pure)</option>
+              <option value="rally_21">Rally 21</option>
+            </select>
+          </label>
+          <label class="scoreboard-ctrl">
+            <span>Start Near</span>
+            <input type="number" id="scoreboard-start-near" min="0" max="30" value="0" aria-label="Starting score for near team">
+          </label>
+          <label class="scoreboard-ctrl">
+            <span>Start Far</span>
+            <input type="number" id="scoreboard-start-far" min="0" max="30" value="0" aria-label="Starting score for far team">
+          </label>
+          <label class="scoreboard-ctrl scoreboard-check">
+            <input type="checkbox" id="scoreboard-switch-8">
+            <span>Switch sides at 8</span>
+          </label>
+          <button type="button" id="scoreboard-reset-btn" class="action-pill-btn secondary-pill scoreboard-reset-btn">
+            <span class="material-symbols-outlined" aria-hidden="true">restart_alt</span>
+            <span>Reset</span>
+          </button>
+        </div>
+
+        <p class="scoreboard-tip">Tap a rally to jump there. Tap ⇄ to flip the rally winner — all scores recalculate automatically.</p>
+        <div class="scoreboard-rallies-row" id="scoreboard-rallies-row"></div>
       </div>
 
       <!-- Interactive Timeline Card (Jump to Moment) -->
@@ -1022,7 +1085,7 @@
 
   <script src="analytics-compress.js?v=1.1"></script>
   <script src="analytics-court-detect.js?v=1.0"></script>
-  <script src="analytics.js?v=3.2"></script>
+  <script src="analytics.js?v=3.3"></script>
 </body>
 
 </html>

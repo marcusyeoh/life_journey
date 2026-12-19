@@ -27,6 +27,7 @@ from onnx_detectors import (  # noqa: E402
     CourtDetectorONNX,
     PlayerTrackerONNX,
 )
+from scoreboard import compute_rally_scoreboard  # noqa: E402
 from trajectory_analytics import (  # noqa: E402
     BallTrajectoryAnalyzer,
     FrameRecord,
@@ -116,6 +117,16 @@ def recalibrate_job(job_dir: str, corners_raw: str) -> int:
     else:
         movement_summary = movement_tracker.build_movement_summary()
 
+    scoreboard_summary = compute_rally_scoreboard(
+        rally_events=rally_events,
+        ball_points=ball_analyzer.points,
+        bounces=bounces_summary.get("events", []),
+        frame_assignments=movement_tracker.frame_assignments,
+        audio_hit_times=None,
+        target_points=15,
+        serve_to_win=True,
+    )
+
     analytics = PickleballAnalytics(filters=filters)
     analytics.set_video_context(total_frames=processed_frames, fps=processed_fps)
 
@@ -180,6 +191,7 @@ def recalibrate_job(job_dir: str, corners_raw: str) -> int:
         court_calibration="manual",
         recalibrated_at=recal_at,
         recalibration_time_sec=recal_time_sec,
+        scoreboard=scoreboard_summary,
     )
 
     telemetry_payload = build_telemetry_payload(

@@ -58,7 +58,15 @@
     executionMode: 'local',
     workerOnline: false,
     workerName: null,
-    jobs: []
+    jobs: [],
+    scoreboardRaw: null,
+    scoreboardMode: 'rally_15_serve_to_win',
+    scoreboardStartNear: 0,
+    scoreboardStartFar: 0,
+    scoreboardSwitchAt8: false,
+    scoreboardOverrides: {},
+    scoreboardNearName: 'Near Team',
+    scoreboardFarName: 'Far Team'
   };
 
   // DOM References
@@ -153,6 +161,23 @@
     videoTabHighlights: document.getElementById('video-tab-highlights'),
     highlightsSavingsPill: document.getElementById('highlights-savings-pill'),
     resultVideo: document.getElementById('result-video'),
+
+    scoreboardCard: document.getElementById('scoreboard-card'),
+    scoreboardMetaPill: document.getElementById('scoreboard-meta-pill'),
+    scoreboardNearBox: document.getElementById('scoreboard-near-box'),
+    scoreboardNearName: document.getElementById('scoreboard-near-name'),
+    scoreboardNearScore: document.getElementById('scoreboard-near-score'),
+    scoreboardNearBadge: document.getElementById('scoreboard-near-badge'),
+    scoreboardFarBox: document.getElementById('scoreboard-far-box'),
+    scoreboardFarName: document.getElementById('scoreboard-far-name'),
+    scoreboardFarScore: document.getElementById('scoreboard-far-score'),
+    scoreboardFarBadge: document.getElementById('scoreboard-far-badge'),
+    scoreboardModeSelect: document.getElementById('scoreboard-mode-select'),
+    scoreboardStartNear: document.getElementById('scoreboard-start-near'),
+    scoreboardStartFar: document.getElementById('scoreboard-start-far'),
+    scoreboardSwitch8: document.getElementById('scoreboard-switch-8'),
+    scoreboardResetBtn: document.getElementById('scoreboard-reset-btn'),
+    scoreboardRalliesRow: document.getElementById('scoreboard-rallies-row'),
 
     timelineMomentsCard: document.getElementById('timeline-moments-card'),
     timelineSummaryPill: document.getElementById('timeline-summary-pill'),
@@ -2538,6 +2563,267 @@
     }
   }
 
+  function formatScoreReason(reason) {
+    switch (reason) {
+      case 'next_server': return 'Next serve';
+      case 'match_point_14_logic': return '14-pt logic';
+      case 'out_bounce': return 'Out';
+      case 'double_bounce': return '2x bounce';
+      case 'net_fault': return 'Net';
+      case 'winner_shot': return 'Winner';
+      case 'manual': return 'Edited';
+      default: return 'Est.';
+    }
+  }
+
+  function sideToTeamJs(side, swapped) {
+    if (side === 'near') return swapped ? 'far_team' : 'near_team';
+    if (side === 'far') return swapped ? 'near_team' : 'far_team';
+    return null;
+  }
+
+  function recomputeClientScoreboard() {
+    const raw = state.scoreboardRaw;
+    if (!raw || !Array.isArray(raw.rallies) || raw.rallies.length === 0) return null;
+
+    const mode = state.scoreboardMode || 'rally_15_serve_to_win';
+    const target = mode === 'rally_21' ? 21 : 15;
+    const serveToWin = mode === 'rally_15_serve_to_win';
+    const mp = target - 1;
+    const startNear = Math.max(0, Math.min(30, Number(state.scoreboardStartNear) || 0));
+    const startFar = Math.max(0, Math.min(30, Number(state.scoreboardStartFar) || 0));
+    const switchAt = state.scoreboardSwitchAt8 ? 8 : null;
+
+    const scores = { near_team: startNear, far_team: startFar };
+    let swapped = switchAt !== null && Math.max(scores.near_team, scores.far_team) >= switchAt;
+    const rallies = raw.rallies;
+    const rows = [];
+
+    for (let i = 0; i < rallies.length; i++) {
+      const r = rallies[i];
+      const rIdx = Number(r.index ?? (i + 1));
+      const srvTeam = sideToTeamJs(r.server_side, swapped);
+      const overrideTeam = state.scoreboardOverrides[String(rIdx)] || null;
+      const nextSrvSide = i + 1 < rallies.length ? rallies[i + 1].server_side : null;
+
+      let winnerTeam = null;
+      let reason = 'unknown';
+
+      if (overrideTeam === 'near_team' || overrideTeam === 'far_team') {
+        winnerTeam = overrideTeam;
+        reason = 'manual';
+      } else if (i + 1 < rallies.length && (nextSrvSide === 'near' || nextSrvSide === 'far')) {
+        winnerTeam = sideToTeamJs(nextSrvSide, swapped);
+        reason = 'next_server';
+      } else if (i === rallies.length - 1) {
+        const nearAtMp = scores.near_team === mp;
+        const farAtMp = scores.far_team === mp;
+        if (serveToWin && srvTeam && scores[srvTeam] === mp) {
+          winnerTeam = srvTeam;
+          reason = 'match_point_14_logic';
+        } else if (nearAtMp !== farAtMp) {
+          winnerTeam = nearAtMp ? 'near_team' : 'far_team';
+          reason = 'match_point_14_logic';
+        } else if (r.ending_winner_side === 'near' || r.ending_winner_side === 'far') {
+          winnerTeam = sideToTeamJs(r.ending_winner_side, swapped);
+          reason = r.ending_reason || 'unknown';
+        }
+      } else if (r.ending_winner_side === 'near' || r.ending_winner_side === 'far') {
+        winnerTeam = sideToTeamJs(r.ending_winner_side, swapped);
+        reason = r.ending_reason || 'unknown';
+      }
+
+      let pointAwarded = false;
+      if (winnerTeam === 'near_team' || winnerTeam === 'far_team') {
+        if (serveToWin && scores[winnerTeam] === mp && srvTeam && winnerTeam !== srvTeam) {
+          pointAwarded = false;
+        } else {
+          scores[winnerTeam] += 1;
+          pointAwarded = true;
+        }
+      }
+
+      if (switchAt !== null && !swapped && Math.max(scores.near_team, scores.far_team) >= switchAt) {
+        swapped = true;
+      }
+
+      rows.push({
+        index: rIdx,
+        start_sec: Number(r.start_sec) || 0,
+        winner_team: winnerTeam,
+        reason,
+        point_awarded: pointAwarded,
+        score_after: { near_team: scores.near_team, far_team: scores.far_team },
+        is_override: Boolean(overrideTeam),
+      });
+    }
+
+    let matchWinner = null;
+    if (scores.near_team >= target && scores.near_team > scores.far_team) {
+      matchWinner = 'near_team';
+    } else if (scores.far_team >= target && scores.far_team > scores.near_team) {
+      matchWinner = 'far_team';
+    }
+
+    return {
+      target_points: target,
+      serve_to_win: serveToWin,
+      final_score: scores,
+      match_winner: matchWinner,
+      rallies: rows,
+    };
+  }
+
+  function paintScoreboard() {
+    if (!el.scoreboardCard) return;
+    const computed = recomputeClientScoreboard();
+    if (!computed) {
+      el.scoreboardCard.classList.add('view-hidden');
+      return;
+    }
+
+    el.scoreboardCard.classList.remove('view-hidden');
+    const nearScore = computed.final_score.near_team;
+    const farScore = computed.final_score.far_team;
+    const nearName = state.scoreboardNearName || 'Near Team';
+    const farName = state.scoreboardFarName || 'Far Team';
+
+    if (el.scoreboardNearScore) el.scoreboardNearScore.textContent = String(nearScore);
+    if (el.scoreboardFarScore) el.scoreboardFarScore.textContent = String(farScore);
+
+    const nearWon = computed.match_winner === 'near_team';
+    const farWon = computed.match_winner === 'far_team';
+    if (el.scoreboardNearBox) el.scoreboardNearBox.classList.toggle('is-winner', nearWon);
+    if (el.scoreboardFarBox) el.scoreboardFarBox.classList.toggle('is-winner', farWon);
+    if (el.scoreboardNearBadge) el.scoreboardNearBadge.classList.toggle('view-hidden', !nearWon);
+    if (el.scoreboardFarBadge) el.scoreboardFarBadge.classList.toggle('view-hidden', !farWon);
+
+    if (el.scoreboardMetaPill) {
+      const nR = computed.rallies.length;
+      const ruleTxt = computed.serve_to_win
+        ? `Rally ${computed.target_points} · Serve-to-Win`
+        : `Rally ${computed.target_points}`;
+      el.scoreboardMetaPill.textContent = `${ruleTxt} · ${nR} ${nR === 1 ? 'rally' : 'rallies'}`;
+    }
+
+    if (!el.scoreboardRalliesRow) return;
+    el.scoreboardRalliesRow.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    computed.rallies.forEach((row) => {
+      const chip = document.createElement('div');
+      const isNear = row.winner_team === 'near_team';
+      const isFar = row.winner_team === 'far_team';
+      chip.className = 'scoreboard-rally-chip'
+        + (isNear ? ' is-near' : isFar ? ' is-far' : '')
+        + (row.is_override ? ' is-override' : '');
+
+      const seekBtn = document.createElement('button');
+      seekBtn.type = 'button';
+      seekBtn.className = 'scoreboard-rally-seek';
+      const teamLabel = isNear ? nearName : isFar ? farName : '?';
+      const ptsTag = !row.winner_team
+        ? '?'
+        : (row.point_awarded ? `${row.score_after.near_team}-${row.score_after.far_team}` : `${row.score_after.near_team}-${row.score_after.far_team}*`);
+
+      const mainTxt = document.createElement('span');
+      mainTxt.textContent = `R${row.index} · ${teamLabel} (${ptsTag})`;
+      const reasonTxt = document.createElement('span');
+      reasonTxt.className = 'scoreboard-rally-reason';
+      reasonTxt.textContent = formatScoreReason(row.reason);
+
+      seekBtn.appendChild(mainTxt);
+      seekBtn.appendChild(reasonTxt);
+      seekBtn.addEventListener('click', () => {
+        const useHighlights = state.activeVideoTab === 'highlights';
+        const rmap = state.selectedResultJob?.summary?.highlights?.rally_reel_map;
+        const mapped = useHighlights && rmap && rmap[String(row.index)];
+        const targetSec = mapped ? Number(mapped.reel_start_sec) : row.start_sec;
+        seekVideoTo(targetSec, null);
+      });
+
+      const flipBtn = document.createElement('button');
+      flipBtn.type = 'button';
+      flipBtn.className = 'scoreboard-flip-btn';
+      flipBtn.title = `Flip winner for Rally ${row.index}`;
+      flipBtn.setAttribute('aria-label', `Flip winner for Rally ${row.index}`);
+      flipBtn.textContent = '⇄';
+      flipBtn.addEventListener('click', () => {
+        const nextWinner = isNear ? 'far_team' : 'near_team';
+        state.scoreboardOverrides[String(row.index)] = nextWinner;
+        paintScoreboard();
+      });
+
+      chip.appendChild(seekBtn);
+      chip.appendChild(flipBtn);
+      frag.appendChild(chip);
+    });
+    el.scoreboardRalliesRow.appendChild(frag);
+  }
+
+  function renderScoreboard(scoreboard) {
+    state.scoreboardRaw = scoreboard && Array.isArray(scoreboard.rallies) && scoreboard.rallies.length > 0
+      ? scoreboard
+      : null;
+    state.scoreboardOverrides = {};
+    if (el.scoreboardStartNear) el.scoreboardStartNear.value = String(state.scoreboardStartNear || 0);
+    if (el.scoreboardStartFar) el.scoreboardStartFar.value = String(state.scoreboardStartFar || 0);
+    paintScoreboard();
+  }
+
+  function initScoreboardControls() {
+    if (!el.scoreboardCard) return;
+    if (el.scoreboardModeSelect) {
+      el.scoreboardModeSelect.addEventListener('change', () => {
+        state.scoreboardMode = el.scoreboardModeSelect.value;
+        paintScoreboard();
+      });
+    }
+    if (el.scoreboardStartNear) {
+      el.scoreboardStartNear.addEventListener('input', () => {
+        state.scoreboardStartNear = Math.max(0, Math.min(30, Number(el.scoreboardStartNear.value) || 0));
+        paintScoreboard();
+      });
+    }
+    if (el.scoreboardStartFar) {
+      el.scoreboardStartFar.addEventListener('input', () => {
+        state.scoreboardStartFar = Math.max(0, Math.min(30, Number(el.scoreboardStartFar.value) || 0));
+        paintScoreboard();
+      });
+    }
+    if (el.scoreboardSwitch8) {
+      el.scoreboardSwitch8.addEventListener('change', () => {
+        state.scoreboardSwitchAt8 = Boolean(el.scoreboardSwitch8.checked);
+        paintScoreboard();
+      });
+    }
+    if (el.scoreboardNearName) {
+      el.scoreboardNearName.addEventListener('input', () => {
+        state.scoreboardNearName = el.scoreboardNearName.value.trim() || 'Near Team';
+        paintScoreboard();
+      });
+    }
+    if (el.scoreboardFarName) {
+      el.scoreboardFarName.addEventListener('input', () => {
+        state.scoreboardFarName = el.scoreboardFarName.value.trim() || 'Far Team';
+        paintScoreboard();
+      });
+    }
+    if (el.scoreboardResetBtn) {
+      el.scoreboardResetBtn.addEventListener('click', () => {
+        state.scoreboardOverrides = {};
+        state.scoreboardStartNear = 0;
+        state.scoreboardStartFar = 0;
+        state.scoreboardSwitchAt8 = false;
+        state.scoreboardMode = 'rally_15_serve_to_win';
+        if (el.scoreboardStartNear) el.scoreboardStartNear.value = '0';
+        if (el.scoreboardStartFar) el.scoreboardStartFar.value = '0';
+        if (el.scoreboardSwitch8) el.scoreboardSwitch8.checked = false;
+        if (el.scoreboardModeSelect) el.scoreboardModeSelect.value = 'rally_15_serve_to_win';
+        paintScoreboard();
+      });
+    }
+  }
+
   function renderTimelineMoments(rallies, bounces) {
     const hasRallyEvents = Array.isArray(rallies && rallies.events);
     const hasBounceEvents = Array.isArray(bounces && bounces.events);
@@ -2906,6 +3192,9 @@
     }
 
     switchVideoViewTab('composite', job);
+
+    // Match Scoreboard (Rally 15 Serve-to-Win + Next-Server Logic)
+    renderScoreboard(s.scoreboard);
 
     // Interactive Timeline (Rallies + Bounces)
     renderTimelineMoments(rallies, s.bounces);
@@ -3335,6 +3624,7 @@
     initTheme();
     initConfigControls();
     initCalibrationControls();
+    initScoreboardControls();
 
     el.cancelJobBtn.addEventListener('click', cancelActiveJob);
     el.refreshJobsBtn.addEventListener('click', () => fetchRecentJobs(false));
