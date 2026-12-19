@@ -45,6 +45,8 @@
     calibDecodeGuardTimer: null,
     previewNeedsServerFrame: false,
     previewUploadActive: false,
+    previewSliceReady: false,
+    activePreviewSliceXhr: null,
     serverPreviewFrames: [],
     serverPreviewActiveIdx: 0,
     pendingDeferredJobId: null,
@@ -796,7 +798,7 @@
       state.previewNeedsServerFrame && !hasDeferredReady && state.courtCalibration === 'manual'
     );
     const needsCornerConfirm =
-      (hasDeferredReady || (
+      (hasDeferredReady || state.previewSliceReady || (
         state.selectedFile &&
         state.fileValid &&
         state.selectedMeta &&
@@ -1043,14 +1045,16 @@
     );
     if (!canPreviewVideo) {
       state.previewNeedsServerFrame = true;
+      state.previewSliceReady = false;
       state.courtDetecting = false;
       el.courtCalibCard.classList.remove('view-hidden');
       setCalibrationMode('manual');
-      autoUploadForCourtPreview(file);
+      requestInstantPreviewSlice(file);
       return;
     }
 
     state.previewNeedsServerFrame = false;
+    state.previewSliceReady = false;
     state.serverPreviewFrames = [];
     state.serverPreviewActiveIdx = 0;
     renderServerAnglePickers();
@@ -1101,9 +1105,10 @@
         state.calibDecodeGuardTimer = null;
       }
       state.previewNeedsServerFrame = true;
+      state.previewSliceReady = false;
       state.courtDetecting = false;
       setCalibrationMode('manual');
-      autoUploadForCourtPreview(file);
+      requestInstantPreviewSlice(file);
     };
 
     let isProbingBlackFrame = false;
@@ -1503,6 +1508,294 @@
     img.src = refUrl;
   }
 
+  async function extractMp4PreviewSlice(file) {
+    const MAX_TOTAL = 10 * 1024 * 1024;
+    const DEFAULT_HEAD = 6 * 1024 * 1024;
+    const MIN_HEAD = 2 * 1024 * 1024;
+    const fileSize = file.size;
+
+    if (fileSize <= MAX_TOTAL) {
+      return {
+        headBlob: file,
+        tailBlob: null,
+        headLen: fileSize,
+        tailOffset: 0,
+        tailLen: 0,
+        totalSize: fileSize,
+      };
+    }
+
+    let moovBox = null;
+    try {
+      let offset = 0;
+      for (let i = 0; i < 256 && offset + 8 <= fileSize; i++) {
+        const hdrBuf = await file.slice(offset, Math.min(fileSize, offset + 16)).arrayBuffer();
+        if (hdrBuf.byteLength < 8) break;
+        const dv = new DataView(hdrBuf);
+        const size32 = dv.getUint32(0, false);
+        const type = String.fromCharCode(
+          dv.getUint8(4), dv.getUint8(5), dv.getUint8(6), dv.getUint8(7)
+        );
+        if (!/^[a-zA-Z0-9 _-]{4}$/.test(type)) break;
+
+        let boxSize = size32;
+        let hdrSize = 8;
+        if (size32 === 1) {
+          if (hdrBuf.byteLength < 16) break;
+          const high = dv.getUint32(8, false);
+          const low = dv.getUint32(12, false);
+          boxSize = high * 0x100000000 + low;
+          hdrSize = 16;
+        } else if (size32 === 0) {
+          boxSize = fileSize - offset;
+        }
+        if (!Number.isFinite(boxSize) || boxSize < hdrSize || offset + boxSize > fileSize + 16) break;
+
+        if (type === 'moov') {
+          moovBox = { offset, size: Math.min(boxSize, fileSize - offset) };
+          break;
+        }
+        offset += boxSize;
+      }
+    } catch (_) {
+      moovBox = null;
+    }
+
+    let headLen;
+    let tailOffset = 0;
+    let tailLen = 0;
+
+    if (moovBox) {
+      if (moovBox.offset + moovBox.size <= 8 * 1024 * 1024) {
+        headLen = Math.min(fileSize, 8 * 1024 * 1024);
+        tailLen = 0;
+      } else if (moovBox.size <= MAX_TOTAL - MIN_HEAD) {
+        tailOffset = moovBox.offset;
+        tailLen = moovBox.size;
+        headLen = Math.min(moovBox.offset, Math.max(MIN_HEAD, MAX_TOTAL - tailLen));
+      } else {
+        return null;
+      }
+    } else {
+      headLen = DEFAULT_HEAD;
+      tailLen = Math.min(2 * 1024 * 1024, fileSize - headLen);
+      tailOffset = fileSize - tailLen;
+    }
+
+    return {
+      headBlob: file.slice(0, headLen),
+      tailBlob: tailLen > 0 ? file.slice(tailOffset, tailOffset + tailLen) : null,
+      headLen,
+      tailOffset,
+      tailLen,
+      totalSize: fileSize,
+    };
+  }
+
+  async function requestInstantPreviewSlice(file) {
+    if (!file || state.previewUploadActive || state.activeXhr || state.activeChunkUploadAbort || state.activePreviewSliceXhr) return;
+    const loadSeq = state.calibLoadSeq;
+    state.previewUploadActive = true;
+    state.previewSliceReady = false;
+    state.previewNeedsServerFrame = true;
+    state.pendingDeferredJobId = null;
+    state.serverPreviewFrames = [];
+    state.serverPreviewActiveIdx = 0;
+    renderServerAnglePickers();
+
+    el.courtCalibCard.classList.remove('view-hidden');
+    setCalibrationMode('manual');
+    setCalibBadge('detecting', 'Quick Preview...');
+    if (el.calibSubtitle) {
+      el.calibSubtitle.textContent =
+        'Reading only the first few MB for an instant court preview — the full video will upload only after you click Analyze.';
+    }
+    setCalibPreviewLoading(true, {
+      title: 'Getting Instant Court Preview...',
+      detail: 'Reading video header...',
+      pct: 5,
+    });
+    updateAnalyzeButtonState();
+    el.courtCalibCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+    const slice = await extractMp4PreviewSlice(file);
+    if (state.calibLoadSeq !== loadSeq) return;
+    if (!slice) {
+      state.previewUploadActive = false;
+      autoUploadForCourtPreview(file);
+      return;
+    }
+
+    const payloadBlob = slice.tailBlob ? new Blob([slice.headBlob, slice.tailBlob]) : slice.headBlob;
+    const params = new URLSearchParams({
+      filename: file.name || 'preview.mp4',
+      totalSize: String(slice.totalSize),
+      headLen: String(slice.headLen),
+      tailOffset: String(slice.tailOffset),
+      tailLen: String(slice.tailLen),
+    });
+
+    await new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      state.activePreviewSliceXhr = xhr;
+      let userCancelled = false;
+
+      xhr.open('POST', `/api/analytics/preview-slice?${params.toString()}`, true);
+      xhr.responseType = 'blob';
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+
+      xhr.upload.onprogress = (evt) => {
+        if (state.calibLoadSeq !== loadSeq || !evt.lengthComputable) return;
+        const rawPct = Math.round((evt.loaded / evt.total) * 100);
+        const uiPct = Math.min(88, Math.max(5, Math.round(5 + rawPct * 0.83)));
+        setCalibPreviewLoading(true, {
+          title: 'Getting Instant Court Preview...',
+          detail: `Quick preview ${formatBytes(evt.loaded)} / ${formatBytes(evt.total)} (full video waits until Analyze)`,
+          pct: uiPct,
+        });
+      };
+
+      xhr.upload.onload = () => {
+        if (state.calibLoadSeq !== loadSeq) return;
+        setCalibPreviewLoading(true, {
+          title: 'Decoding Court Frame...',
+          detail: 'Extracting clear court preview frame on server...',
+          pct: 92,
+        });
+      };
+
+      xhr.onload = () => {
+        if (state.activePreviewSliceXhr === xhr) state.activePreviewSliceXhr = null;
+        if (state.calibLoadSeq !== loadSeq) {
+          resolve();
+          return;
+        }
+        if (xhr.status === 200 && xhr.response && xhr.response.size > 500) {
+          const wHdr = Number(xhr.getResponseHeader('X-Video-Width')) || 0;
+          const hHdr = Number(xhr.getResponseHeader('X-Video-Height')) || 0;
+          const dHdr = Number(xhr.getResponseHeader('X-Video-Duration')) || 0;
+          if (wHdr > 0 && hHdr > 0) {
+            state.selectedMeta = {
+              ...(state.selectedMeta || {}),
+              readable: true,
+              width: wHdr,
+              height: hHdr,
+              duration: dHdr > 0 ? dHdr : (state.selectedMeta && state.selectedMeta.duration) || null,
+            };
+            if (el.previewResolution) el.previewResolution.textContent = `${wHdr} × ${hHdr}`;
+          }
+          if (dHdr > 0) {
+            state.selectedDurationSec = dHdr;
+            if (el.previewDuration) el.previewDuration.textContent = formatDuration(dHdr);
+          }
+          if (wHdr > 0 || dHdr > 0) revalidateSelectedFile();
+
+          const blobUrl = URL.createObjectURL(xhr.response);
+          const img = new Image();
+          img.onload = async () => {
+            try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+            if (state.calibLoadSeq !== loadSeq) {
+              resolve();
+              return;
+            }
+            const nw = img.naturalWidth || wHdr || 1280;
+            const nh = img.naturalHeight || hHdr || 720;
+            state.calibNaturalW = nw;
+            state.calibNaturalH = nh;
+            const maxDim = 1440;
+            const scale = Math.min(1, maxDim / Math.max(nw, nh));
+            const cw = Math.max(2, Math.round(nw * scale));
+            const ch = Math.max(2, Math.round(nh * scale));
+            const off = document.createElement('canvas');
+            off.width = cw;
+            off.height = ch;
+            const octx = off.getContext('2d');
+            if (octx) octx.drawImage(img, 0, 0, cw, ch);
+
+            state.calibFrameCanvas = off;
+            state.calibFrameCaptured = true;
+            state.previewUploadActive = false;
+            state.previewNeedsServerFrame = false;
+            state.previewSliceReady = true;
+            state.courtConfirmed = false;
+
+            el.courtCalibCanvas.width = cw;
+            el.courtCalibCanvas.height = ch;
+            if (el.calibStage) el.calibStage.style.aspectRatio = `${nw} / ${nh}`;
+            setCalibPreviewLoading(false);
+            if (el.calibInlineWrap) el.calibInlineWrap.classList.remove('view-hidden');
+            setInlineScrubberVisible(false);
+            el.courtCalibCard.classList.remove('view-hidden');
+            setCalibrationMode('manual');
+            fitCalibStageSize();
+            drawCalibrationOverlay();
+            requestAnimationFrame(() => {
+              fitCalibStageSize();
+              drawCalibrationOverlay();
+            });
+
+            if (window.AnalyticsCourtDetect) {
+              try {
+                const res = await window.AnalyticsCourtDetect.detectCourtFromSource(off);
+                if (state.calibLoadSeq === loadSeq && res && res.detected && Array.isArray(res.corners) && res.corners.length === 4) {
+                  state.courtCorners = res.corners.map((pt) => [...pt]);
+                  state.courtDetectSource = 'auto_preview';
+                  drawCalibrationOverlay();
+                }
+              } catch (_) {}
+            }
+            if (state.calibLoadSeq !== loadSeq) {
+              resolve();
+              return;
+            }
+            setCalibBadge('detected', 'Quick Preview Ready · Verify Pins');
+            if (el.calibSubtitle) {
+              el.calibSubtitle.textContent =
+                'Instant court preview ready (full video has not uploaded yet). Drag or lock the 4 pins, then click "Analyze Pickleball Video".';
+            }
+            updateAnalyzeButtonState();
+            resolve();
+          };
+          img.onerror = () => {
+            try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+            if (state.calibLoadSeq !== loadSeq) {
+              resolve();
+              return;
+            }
+            state.previewUploadActive = false;
+            autoUploadForCourtPreview(file);
+            resolve();
+          };
+          img.src = blobUrl;
+          return;
+        }
+
+        state.previewUploadActive = false;
+        autoUploadForCourtPreview(file);
+        resolve();
+      };
+
+      xhr.onerror = () => {
+        if (state.activePreviewSliceXhr === xhr) state.activePreviewSliceXhr = null;
+        if (state.calibLoadSeq !== loadSeq || userCancelled) {
+          resolve();
+          return;
+        }
+        state.previewUploadActive = false;
+        autoUploadForCourtPreview(file);
+        resolve();
+      };
+
+      xhr.onabort = () => {
+        userCancelled = true;
+        if (state.activePreviewSliceXhr === xhr) state.activePreviewSliceXhr = null;
+        resolve();
+      };
+
+      xhr.send(payloadBlob);
+    });
+  }
+
   async function autoUploadForCourtPreview(file) {
     if (!file || state.previewUploadActive || state.activeXhr || state.activeChunkUploadAbort) return;
     const loadSeq = state.calibLoadSeq;
@@ -1767,13 +2060,18 @@
     }
     if (el.calibPreviewCancelBtn) {
       el.calibPreviewCancelBtn.addEventListener('click', () => {
+        if (state.activePreviewSliceXhr) {
+          try { state.activePreviewSliceXhr.abort(); } catch (_) {}
+          state.activePreviewSliceXhr = null;
+        }
         if (state.activeChunkUploadAbort) {
           state.activeChunkUploadAbort();
           state.activeChunkUploadAbort = null;
         }
         state.previewUploadActive = false;
+        state.previewSliceReady = false;
         setCalibPreviewLoading(false);
-        setCalibBadge('manual', 'Preview Upload Cancelled');
+        setCalibBadge('manual', 'Preview Cancelled');
         if (el.calibSubtitle) {
           el.calibSubtitle.textContent = 'Click "Retry Court Preview Upload" below, or switch to Dynamic Auto to run without pinning.';
         }
@@ -1983,6 +2281,10 @@
 
   // --- File Selection & Client-Side Metadata Probe ---
   function clearSelectedFile() {
+    if (state.activePreviewSliceXhr) {
+      try { state.activePreviewSliceXhr.abort(); } catch (_) {}
+      state.activePreviewSliceXhr = null;
+    }
     if (state.previewUploadActive && state.activeChunkUploadAbort) {
       state.activeChunkUploadAbort();
       state.activeChunkUploadAbort = null;
@@ -1995,6 +2297,7 @@
     state.courtDetecting = false;
     state.previewNeedsServerFrame = false;
     state.previewUploadActive = false;
+    state.previewSliceReady = false;
     state.serverPreviewFrames = [];
     state.serverPreviewActiveIdx = 0;
     renderServerAnglePickers();
@@ -2108,11 +2411,16 @@
   async function handleFileSelected(file) {
     if (!file) return;
     hideAlert();
+    if (state.activePreviewSliceXhr) {
+      try { state.activePreviewSliceXhr.abort(); } catch (_) {}
+      state.activePreviewSliceXhr = null;
+    }
     if (state.previewUploadActive && state.activeChunkUploadAbort) {
       state.activeChunkUploadAbort();
       state.activeChunkUploadAbort = null;
     }
     state.previewUploadActive = false;
+    state.previewSliceReady = false;
     state.pendingDeferredJobId = null;
     state.serverPreviewFrames = [];
     state.serverPreviewActiveIdx = 0;
@@ -2966,9 +3274,9 @@
       url += `&courtCorners=${encodeURIComponent(JSON.stringify(manualCorners))}`;
     }
 
-    // Branch B: retry uploading for court preview if auto-upload was cancelled/failed
+    // Branch B: retry instant slice preview if cancelled/failed
     if (state.previewNeedsServerFrame && state.courtCalibration === 'manual') {
-      await autoUploadForCourtPreview(origFile);
+      await requestInstantPreviewSlice(origFile);
       return;
     }
 
