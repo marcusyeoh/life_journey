@@ -1678,6 +1678,7 @@
             state.selectedMeta = {
               ...(state.selectedMeta || {}),
               readable: true,
+              videoReadable: false,
               width: wHdr,
               height: hHdr,
               duration: dHdr > 0 ? dHdr : (state.selectedMeta && state.selectedMeta.duration) || null,
@@ -3303,9 +3304,15 @@
       return;
     }
 
-    // Hybrid Step 1: Browser WebCodecs downsize first
+    // Hybrid Step 1: Browser WebCodecs downsize first (only when browser can decode the video track locally)
+    const browserCanDecodeVideo = Boolean(
+      !state.previewSliceReady &&
+      state.selectedMeta &&
+      state.selectedMeta.readable &&
+      state.selectedMeta.videoReadable !== false
+    );
     const compressor = window.AnalyticsCompress;
-    if (compressor && compressor.isWebCodecsSupported()) {
+    if (browserCanDecodeVideo && compressor && compressor.isWebCodecsSupported()) {
       const targetResLabel = state.preset === 'full' ? '1080p' : '720p';
       el.progressStatusBadge.className = 'status-badge status-processing';
       el.progressStatusBadge.textContent = 'Optimizing';
@@ -3353,6 +3360,18 @@
         }
 
         const outFile = res.file;
+        const outMeta = outFile ? await readVideoMetadata(outFile) : null;
+        if (
+          !outFile ||
+          !outFile.size ||
+          !outMeta ||
+          !outMeta.readable ||
+          !outMeta.videoReadable ||
+          !outMeta.width ||
+          !outMeta.height
+        ) {
+          throw new Error('Browser compression produced no readable video track; falling back to GPU worker transcode.');
+        }
         if (el.progressSavingsPill && outFile && outFile.size > 0) {
           const ratio = (origFile.size / outFile.size).toFixed(1);
           el.progressSavingsPill.textContent = `${formatBytes(outFile.size)} · ${ratio}× smaller`;
