@@ -40,6 +40,7 @@
     calibActivePin: 0,
     calibNudgeLoupeUntil: 0,
     calibNudgeLoupeTimer: null,
+    calibDecodeGuardTimer: null,
     queueRefreshTimer: null,
     activeXhr: null,
     activeCompressionCancel: null,
@@ -377,8 +378,15 @@
 
   // --- Interactive 4-Corner Court Calibration ---
   function destroyCalibVideo() {
+    if (state.calibDecodeGuardTimer) {
+      clearTimeout(state.calibDecodeGuardTimer);
+      state.calibDecodeGuardTimer = null;
+    }
     if (el.calibExpandDialog && el.calibExpandDialog.open) {
       try { el.calibExpandDialog.close(); } catch (_) {}
+    }
+    if (el.calibStage) {
+      el.calibStage.style.aspectRatio = '';
     }
     state.calibLoadSeq += 1;
     state.calibOnFrameReady = null;
@@ -768,6 +776,9 @@
       state.fileValid &&
       state.selectedMeta &&
       state.selectedMeta.readable &&
+      state.selectedMeta.videoReadable !== false &&
+      state.selectedMeta.width > 0 &&
+      state.selectedMeta.height > 0 &&
       state.courtCalibration === 'manual' &&
       !state.courtConfirmed;
 
@@ -984,9 +995,17 @@
     state.courtDetectSource = 'none';
     state.courtCorners = DEFAULT_COURT_CORNERS.map((pt) => [...pt]);
 
-    if (!meta.readable) {
-      el.courtCalibCard.classList.add('view-hidden');
+    const canPreviewVideo = Boolean(
+      meta && meta.readable && meta.videoReadable !== false && meta.width > 0 && meta.height > 0
+    );
+    if (!canPreviewVideo) {
+      el.courtCalibCard.classList.remove('view-hidden');
       setCalibrationMode('auto');
+      setCalibBadge('detected', 'HEVC Preview Unavailable · Dynamic Auto');
+      if (el.calibSubtitle) {
+        el.calibSubtitle.textContent =
+          'This browser cannot preview this video codec (likely iPhone/Android HEVC H.265), but your GPU worker decodes it fully. Switched to Dynamic Auto — you can start analysis now and use Re-pin Court afterward if needed.';
+      }
       updateAnalyzeButtonState();
       return;
     }
@@ -999,6 +1018,9 @@
 
     const initW = meta.width || 640;
     const initH = meta.height || 360;
+    if (el.calibStage && initW > 0 && initH > 0) {
+      el.calibStage.style.aspectRatio = `${initW} / ${initH}`;
+    }
     const initScale = Math.min(1, 960 / Math.max(initW, initH));
     el.courtCalibCanvas.width = Math.max(2, Math.round(initW * initScale));
     el.courtCalibCanvas.height = Math.max(2, Math.round(initH * initScale));
@@ -1021,9 +1043,28 @@
     let metaHandled = false;
     let autoDetectTriggered = false;
 
+    const fallbackToDynamicAuto = (badgeText, messageText) => {
+      if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
+      if (state.calibDecodeGuardTimer) {
+        clearTimeout(state.calibDecodeGuardTimer);
+        state.calibDecodeGuardTimer = null;
+      }
+      state.courtDetecting = false;
+      setCalibrationMode('auto');
+      setCalibBadge('detected', badgeText);
+      if (el.calibSubtitle) {
+        el.calibSubtitle.textContent = messageText;
+      }
+      updateAnalyzeButtonState();
+    };
+
     const handleFrameReady = () => {
       if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
-      if (vid.readyState < 2) return;
+      if (vid.readyState < 2 || !vid.videoWidth) return;
+      if (state.calibDecodeGuardTimer) {
+        clearTimeout(state.calibDecodeGuardTimer);
+        state.calibDecodeGuardTimer = null;
+      }
       state.calibFrameCaptured = true;
       drawCalibrationOverlay();
       if (!autoDetectTriggered && state.courtCalibration === 'manual') {
@@ -1040,13 +1081,16 @@
       state.calibDuration = Number.isFinite(vid.duration) ? vid.duration : 0;
       const vw = vid.videoWidth || meta.width || 640;
       const vh = vid.videoHeight || meta.height || 360;
+      if (el.calibStage && vw > 0 && vh > 0) {
+        el.calibStage.style.aspectRatio = `${vw} / ${vh}`;
+      }
       const maxDim = 960;
       const scale = Math.min(1, maxDim / Math.max(vw, vh));
       el.courtCalibCanvas.width = Math.max(2, Math.round(vw * scale));
       el.courtCalibCanvas.height = Math.max(2, Math.round(vh * scale));
 
-      const defaultSec = state.calibDuration > 0.6
-        ? Math.min(1.0, Math.max(0.25, state.calibDuration * 0.03))
+      const defaultSec = state.calibDuration > 0.4
+        ? Math.min(0.25, state.calibDuration * 0.02)
         : 0;
       const defaultPct = state.calibDuration > 0
         ? Math.min(90, Math.max(0, Math.round(((defaultSec / state.calibDuration) * 100) * 2) / 2))
@@ -1091,14 +1135,21 @@
     vid.oncanplay = handleFrameReady;
     vid.onseeked = handleFrameReady;
     vid.onerror = () => {
-      if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
-      state.courtDetecting = false;
-      setCalibBadge('manual', 'Preview Unavailable');
-      if (el.calibSubtitle) {
-        el.calibSubtitle.textContent = 'Browser cannot preview this video codec — switch to Dynamic Auto or upload MP4 (H.264).';
-      }
-      updateAnalyzeButtonState();
+      fallbackToDynamicAuto(
+        'Preview Unavailable · Dynamic Auto',
+        'Browser cannot preview this video codec (likely iPhone/Android HEVC H.265), but your GPU worker decodes it fully. Switched to Dynamic Auto — you can start analysis now and use Re-pin Court afterward if needed.'
+      );
     };
+
+    state.calibDecodeGuardTimer = setTimeout(() => {
+      state.calibDecodeGuardTimer = null;
+      if (state.calibLoadSeq === loadSeq && state.calibVideoEl === vid && (!vid.videoWidth || vid.readyState < 2)) {
+        fallbackToDynamicAuto(
+          'Preview Unavailable · Dynamic Auto',
+          'Browser could not decode a video preview frame in time (common with HEVC/4K phone videos). Switched to Dynamic Auto — your GPU worker decodes it fully, and you can use Re-pin Court afterward if needed.'
+        );
+      }
+    }, 3500);
 
     vid.src = objUrl;
     vid.load();
@@ -1569,22 +1620,26 @@
       };
 
       const timeoutId = setTimeout(() => {
-        finish({ readable: false, duration: null, width: null, height: null });
+        finish({ readable: false, videoReadable: false, duration: null, width: null, height: null });
       }, 6000);
 
       video.onloadedmetadata = () => {
         clearTimeout(timeoutId);
+        const w = Number(video.videoWidth) || 0;
+        const h = Number(video.videoHeight) || 0;
+        const hasVideoFrame = w > 0 && h > 0;
         finish({
           readable: true,
+          videoReadable: hasVideoFrame,
           duration: Number.isFinite(video.duration) ? video.duration : null,
-          width: video.videoWidth || null,
-          height: video.videoHeight || null
+          width: hasVideoFrame ? w : null,
+          height: hasVideoFrame ? h : null
         });
       };
 
       video.onerror = () => {
         clearTimeout(timeoutId);
-        finish({ readable: false, duration: null, width: null, height: null });
+        finish({ readable: false, videoReadable: false, duration: null, width: null, height: null });
       };
 
       video.src = objectUrl;
@@ -1626,6 +1681,9 @@
     if (willAutoDownsize) {
       el.filePreviewCard.classList.add('is-warning');
       el.previewValidationMsg.textContent = `Large file (${formatBytes(file.size)}) — will auto-downsize to ${targetResLabel} before analysis.`;
+    } else if (meta && meta.readable && !meta.videoReadable) {
+      el.filePreviewCard.classList.add('is-warning');
+      el.previewValidationMsg.textContent = 'Codec preview unavailable in this browser (e.g. HEVC/H.265) — GPU worker will decode & auto-detect court.';
     } else if (meta && !meta.readable) {
       el.filePreviewCard.classList.add('is-warning');
       el.previewValidationMsg.textContent = 'Browser could not preview codec metadata; server will validate duration (≤ 15 min).';
@@ -1685,7 +1743,9 @@
     state.selectedDurationSec = meta.duration || 0;
 
     if (meta.readable) {
-      el.previewResolution.textContent = meta.width && meta.height ? `${meta.width} × ${meta.height}` : 'Unknown';
+      el.previewResolution.textContent = meta.videoReadable === false
+        ? 'HEVC / Auto'
+        : (meta.width && meta.height ? `${meta.width} × ${meta.height}` : 'Unknown');
       el.previewDuration.textContent = meta.duration !== null ? formatDuration(meta.duration) : 'Unknown';
     } else {
       el.previewResolution.textContent = 'Auto';
