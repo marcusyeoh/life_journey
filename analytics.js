@@ -1042,6 +1042,7 @@
 
     state.previewNeedsServerFrame = false;
     if (el.calibInlineWrap) el.calibInlineWrap.classList.remove('view-hidden');
+    setInlineScrubberVisible(true);
 
     el.courtCalibCard.classList.remove('view-hidden');
     const isPortraitOrAngled = meta.width && meta.height && (meta.height >= meta.width || (meta.width / meta.height) < 1.25);
@@ -1353,6 +1354,17 @@
       }
     }
     updateAnalyzeButtonState();
+  }
+
+  function setInlineScrubberVisible(visible) {
+    const label = el.calibFrameSlider && el.calibFrameSlider.closest('.calib-scrubber-label');
+    if (label) label.classList.toggle('view-hidden', !visible);
+    const hint = el.courtCalibCard && el.courtCalibCard.querySelector('.calib-hint');
+    if (hint) {
+      hint.textContent = visible
+        ? "Scrub to a clear frame or drag the 4 pins onto your court's outer corners."
+        : "Still court snapshot extracted on server — drag the 4 pins onto your court's outer corners, then click Looks Good · Lock Court.";
+    }
   }
 
   function fitCalibStageSize() {
@@ -2868,6 +2880,7 @@
         el.courtCalibCanvas.height = ch;
         if (el.calibStage) el.calibStage.style.aspectRatio = `${nw} / ${nh}`;
         if (el.calibInlineWrap) el.calibInlineWrap.classList.remove('view-hidden');
+        setInlineScrubberVisible(false);
         el.courtCalibCard.classList.remove('view-hidden');
         setCalibrationMode('manual');
         state.courtConfirmed = false;
