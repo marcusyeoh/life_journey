@@ -44,6 +44,9 @@
     calibNudgeLoupeTimer: null,
     calibDecodeGuardTimer: null,
     previewNeedsServerFrame: false,
+    previewUploadActive: false,
+    serverPreviewFrames: [],
+    serverPreviewActiveIdx: 0,
     pendingDeferredJobId: null,
     queueRefreshTimer: null,
     activeXhr: null,
@@ -122,6 +125,14 @@
     calibDeletePresetBtn: document.getElementById('calib-delete-preset-btn'),
     calibConfirmBtn: document.getElementById('calib-confirm-btn'),
     calibConfirmLabel: document.getElementById('calib-confirm-label'),
+    calibPreviewLoading: document.getElementById('calib-preview-loading'),
+    calibPreviewLoadingTitle: document.getElementById('calib-preview-loading-title'),
+    calibPreviewLoadingDetail: document.getElementById('calib-preview-loading-detail'),
+    calibPreviewLoadingBar: document.getElementById('calib-preview-loading-bar'),
+    calibPreviewLoadingPct: document.getElementById('calib-preview-loading-pct'),
+    calibPreviewCancelBtn: document.getElementById('calib-preview-cancel-btn'),
+    calibAnglePicker: document.getElementById('calib-angle-picker'),
+    calibModalAnglePicker: document.getElementById('calib-modal-angle-picker'),
     calibStage: document.getElementById('calib-stage'),
     calibInlineWrap: document.getElementById('calib-inline-wrap'),
     calibExpandBtn: document.getElementById('calib-expand-btn'),
@@ -780,6 +791,7 @@
     );
     const hasActiveJob = Boolean(state.activeJobId);
     const hasDeferredReady = Boolean(state.pendingDeferredJobId);
+    const previewBusy = Boolean(state.previewUploadActive);
     const needsServerExtract = Boolean(
       state.previewNeedsServerFrame && !hasDeferredReady && state.courtCalibration === 'manual'
     );
@@ -799,15 +811,17 @@
 
     const canSubmit = hasDeferredReady || (state.selectedFile && state.fileValid);
     if (el.analyzeBtn) {
-      el.analyzeBtn.disabled = Boolean(!canSubmit || uploadBusy || needsCornerConfirm);
+      el.analyzeBtn.disabled = Boolean(!canSubmit || uploadBusy || previewBusy || needsCornerConfirm);
     }
     if (el.analyzeBtnLabel) {
-      if (needsCornerConfirm) {
+      if (previewBusy) {
+        el.analyzeBtnLabel.textContent = 'Preparing Court Preview...';
+      } else if (needsCornerConfirm) {
         el.analyzeBtnLabel.textContent = 'Confirm Court Corners Above First';
       } else if (hasDeferredReady) {
         el.analyzeBtnLabel.textContent = 'Start Analysis (Video Uploaded ✓)';
       } else if (needsServerExtract) {
-        el.analyzeBtnLabel.textContent = 'Upload & Preview Court';
+        el.analyzeBtnLabel.textContent = 'Retry Court Preview Upload';
       } else if (hasActiveJob && state.selectedFile && state.fileValid) {
         el.analyzeBtnLabel.textContent = 'Add to Analysis Queue';
       } else {
@@ -816,16 +830,18 @@
     }
     const step3Hint = document.getElementById('analyze-step3-hint');
     if (step3Hint) {
-      if (!canSubmit) {
+      if (previewBusy) {
+        step3Hint.textContent = 'Uploading video & extracting court preview angle in Step 2...';
+      } else if (!canSubmit) {
         step3Hint.textContent = 'Select a video in Step 1 to begin.';
       } else if (needsCornerConfirm) {
         step3Hint.textContent = 'Confirm or adjust court corners in Step 2 above first.';
       } else if (uploadBusy) {
         step3Hint.textContent = 'Upload in progress...';
       } else if (hasDeferredReady) {
-        step3Hint.textContent = 'Video uploaded and preview frame ready — tap to start analysis.';
+        step3Hint.textContent = 'Video uploaded and preview angle ready — tap to start analysis.';
       } else if (needsServerExtract) {
-        step3Hint.textContent = 'Video will upload once and extract a clear court frame so you can pin corners before analysis.';
+        step3Hint.textContent = 'Preview upload was interrupted — click to retry extracting a court preview angle.';
       } else if (hasActiveJob) {
         step3Hint.textContent = 'Ready — will automatically join the analysis queue.';
       } else {
@@ -1030,17 +1046,15 @@
       state.courtDetecting = false;
       el.courtCalibCard.classList.remove('view-hidden');
       setCalibrationMode('manual');
-      if (el.calibInlineWrap) el.calibInlineWrap.classList.add('view-hidden');
-      setCalibBadge('detected', 'HEVC · Server Frame Extract Ready');
-      if (el.calibSubtitle) {
-        el.calibSubtitle.textContent =
-          'This browser cannot preview HEVC/HDR locally — click "Upload & Preview Court" below and Life Journey will extract a clear court frame on the server so you can pin the 4 corners before analysis (or switch to Dynamic Auto to run immediately).';
-      }
-      updateAnalyzeButtonState();
+      autoUploadForCourtPreview(file);
       return;
     }
 
     state.previewNeedsServerFrame = false;
+    state.serverPreviewFrames = [];
+    state.serverPreviewActiveIdx = 0;
+    renderServerAnglePickers();
+    setCalibPreviewLoading(false);
     if (el.calibInlineWrap) el.calibInlineWrap.classList.remove('view-hidden');
     setInlineScrubberVisible(true);
 
@@ -1089,13 +1103,7 @@
       state.previewNeedsServerFrame = true;
       state.courtDetecting = false;
       setCalibrationMode('manual');
-      if (el.calibInlineWrap) el.calibInlineWrap.classList.add('view-hidden');
-      setCalibBadge('detected', 'HEVC · Server Frame Extract Ready');
-      if (el.calibSubtitle) {
-        el.calibSubtitle.textContent =
-          'This browser cannot preview HEVC/HDR locally — click "Upload & Preview Court" below and Life Journey will extract a clear court frame on the server so you can pin the 4 corners before analysis (or switch to Dynamic Auto to run immediately).';
-      }
-      updateAnalyzeButtonState();
+      autoUploadForCourtPreview(file);
     };
 
     let isProbingBlackFrame = false;
@@ -1363,7 +1371,181 @@
     if (hint) {
       hint.textContent = visible
         ? "Scrub to a clear frame or drag the 4 pins onto your court's outer corners."
-        : "Still court snapshot extracted on server — drag the 4 pins onto your court's outer corners, then click Looks Good · Lock Court.";
+        : "Switch preview angle if needed, drag the 4 pins onto your court's outer corners, then click Looks Good · Lock Court.";
+    }
+  }
+
+  function setCalibPreviewLoading(visible, opts = {}) {
+    if (!el.calibPreviewLoading) return;
+    el.calibPreviewLoading.classList.toggle('view-hidden', !visible);
+    const toolbar = el.courtCalibCard && el.courtCalibCard.querySelector('.calib-toolbar');
+    const legend = el.courtCalibCard && el.courtCalibCard.querySelector('.calib-legend-row');
+    if (visible) {
+      if (el.calibInlineWrap) el.calibInlineWrap.classList.add('view-hidden');
+      if (toolbar) toolbar.classList.add('view-hidden');
+      if (legend) legend.classList.add('view-hidden');
+      if (typeof opts.title === 'string' && el.calibPreviewLoadingTitle) {
+        el.calibPreviewLoadingTitle.textContent = opts.title;
+      }
+      if (typeof opts.detail === 'string' && el.calibPreviewLoadingDetail) {
+        el.calibPreviewLoadingDetail.textContent = opts.detail;
+      }
+      if (Number.isFinite(opts.pct)) {
+        const p = Math.max(0, Math.min(100, Math.round(opts.pct)));
+        if (el.calibPreviewLoadingBar) el.calibPreviewLoadingBar.style.width = `${p}%`;
+        if (el.calibPreviewLoadingPct) el.calibPreviewLoadingPct.textContent = `${p}%`;
+      }
+    } else {
+      if (toolbar) toolbar.classList.remove('view-hidden');
+      if (legend) legend.classList.remove('view-hidden');
+    }
+  }
+
+  function renderServerAnglePickers() {
+    const frames = Array.isArray(state.serverPreviewFrames) ? state.serverPreviewFrames : [];
+    const show = frames.length > 1;
+    [el.calibAnglePicker, el.calibModalAnglePicker].forEach((container) => {
+      if (!container) return;
+      container.innerHTML = '';
+      container.classList.toggle('view-hidden', !show);
+      if (!show) return;
+      frames.forEach((_, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'calib-angle-btn' + (idx === state.serverPreviewActiveIdx ? ' active' : '');
+        btn.textContent = `Angle ${idx + 1}`;
+        btn.setAttribute('aria-pressed', idx === state.serverPreviewActiveIdx ? 'true' : 'false');
+        btn.addEventListener('click', () => {
+          selectServerPreviewAngle(idx, { initialLoad: false });
+        });
+        container.appendChild(btn);
+      });
+    });
+  }
+
+  function selectServerPreviewAngle(idx, { initialLoad = false } = {}) {
+    const frames = Array.isArray(state.serverPreviewFrames) ? state.serverPreviewFrames : [];
+    if (!frames.length || !el.courtCalibCard || !el.courtCalibCanvas) return;
+    const clamped = Math.max(0, Math.min(frames.length - 1, Number(idx) || 0));
+    state.serverPreviewActiveIdx = clamped;
+    renderServerAnglePickers();
+
+    const baseUrl = frames[clamped];
+    const refUrl = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
+    const loadSeq = state.calibLoadSeq;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = async () => {
+      if (state.calibLoadSeq !== loadSeq) return;
+      if (state.serverPreviewActiveIdx !== clamped) return;
+      const nw = img.naturalWidth || 1280;
+      const nh = img.naturalHeight || 720;
+      state.calibNaturalW = nw;
+      state.calibNaturalH = nh;
+      const maxDim = 1440;
+      const scale = Math.min(1, maxDim / Math.max(nw, nh));
+      const cw = Math.max(2, Math.round(nw * scale));
+      const ch = Math.max(2, Math.round(nh * scale));
+      const off = document.createElement('canvas');
+      off.width = cw;
+      off.height = ch;
+      const octx = off.getContext('2d');
+      if (octx) octx.drawImage(img, 0, 0, cw, ch);
+      state.calibFrameCanvas = off;
+      state.calibFrameCaptured = true;
+      el.courtCalibCanvas.width = cw;
+      el.courtCalibCanvas.height = ch;
+      if (el.calibStage) el.calibStage.style.aspectRatio = `${nw} / ${nh}`;
+      if (el.calibInlineWrap) el.calibInlineWrap.classList.remove('view-hidden');
+      setInlineScrubberVisible(false);
+      el.courtCalibCard.classList.remove('view-hidden');
+      setCalibrationMode('manual');
+      if (initialLoad) {
+        state.courtConfirmed = false;
+      }
+      fitCalibStageSize();
+      drawCalibrationOverlay();
+      requestAnimationFrame(() => {
+        fitCalibStageSize();
+        drawCalibrationOverlay();
+      });
+
+      const shouldAutoDetect = initialLoad || !state.courtConfirmed;
+      if (shouldAutoDetect && window.AnalyticsCourtDetect) {
+        try {
+          const res = await window.AnalyticsCourtDetect.detectCourtFromSource(off);
+          if (state.calibLoadSeq === loadSeq && state.serverPreviewActiveIdx === clamped && res && res.detected && Array.isArray(res.corners) && res.corners.length === 4) {
+            state.courtCorners = res.corners.map((pt) => [...pt]);
+            state.courtDetectSource = 'auto_preview';
+            drawCalibrationOverlay();
+          }
+        } catch (_) {}
+      }
+      if (state.calibLoadSeq !== loadSeq) return;
+      const angleLabel = frames.length > 1 ? `Angle ${clamped + 1}/${frames.length} · ` : '';
+      setCalibBadge('detected', `${angleLabel}Preview Ready · Verify Pins`);
+      if (el.calibSubtitle) {
+        el.calibSubtitle.textContent = frames.length > 1
+          ? 'Pick the cleanest preview angle, adjust or lock the 4 court corners, then click "Start Analysis (Video Uploaded ✓)".'
+          : 'Preview frame extracted right after upload. Adjust or lock the 4 pins, then click "Start Analysis (Video Uploaded ✓)".';
+      }
+      updateAnalyzeButtonState();
+      if (initialLoad) {
+        el.courtCalibCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    };
+    img.onerror = () => {
+      if (state.calibLoadSeq !== loadSeq) return;
+      setCalibBadge('manual', 'Frame Load Failed · Dynamic Auto');
+      setCalibrationMode('auto');
+      updateAnalyzeButtonState();
+    };
+    img.src = refUrl;
+  }
+
+  async function autoUploadForCourtPreview(file) {
+    if (!file || state.previewUploadActive || state.activeXhr || state.activeChunkUploadAbort) return;
+    const loadSeq = state.calibLoadSeq;
+    state.previewUploadActive = true;
+    state.previewNeedsServerFrame = true;
+    state.pendingDeferredJobId = null;
+    state.serverPreviewFrames = [];
+    state.serverPreviewActiveIdx = 0;
+    renderServerAnglePickers();
+    el.courtCalibCard.classList.remove('view-hidden');
+    setCalibrationMode('manual');
+    setCalibBadge('detecting', 'Uploading Preview...');
+    if (el.calibSubtitle) {
+      el.calibSubtitle.textContent =
+        'Uploading your video once so you can see the court angle and lock the 4 corners immediately before analysis.';
+    }
+    setCalibPreviewLoading(true, {
+      title: 'Preparing Court Preview...',
+      detail: `Uploading 0 MB / ${formatBytes(file.size)}...`,
+      pct: 0,
+    });
+    updateAnalyzeButtonState();
+    el.courtCalibCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+    const filters = getSelectedFilters();
+    const result = await uploadFileInChunks(file, {
+      filters,
+      courtCorners: null,
+      skipServerDownsize: file.size <= AUTO_DOWNSIZE_BYTES,
+      deferStart: true,
+      compressedNote: null,
+      inlinePreviewMode: true,
+    });
+    if (state.calibLoadSeq !== loadSeq) return;
+    if (result === false) {
+      state.previewUploadActive = false;
+      setCalibPreviewLoading(false);
+      if (el.calibInlineWrap) el.calibInlineWrap.classList.add('view-hidden');
+      setCalibBadge('manual', 'Preview Upload Cancelled');
+      if (el.calibSubtitle) {
+        el.calibSubtitle.textContent = 'Click "Retry Court Preview Upload" below, or switch to Dynamic Auto to proceed without pinning.';
+      }
+      updateAnalyzeButtonState();
     }
   }
 
@@ -1583,6 +1765,21 @@
     if (el.calibExpandBtn) {
       el.calibExpandBtn.addEventListener('click', openCalibrationExpandModal);
     }
+    if (el.calibPreviewCancelBtn) {
+      el.calibPreviewCancelBtn.addEventListener('click', () => {
+        if (state.activeChunkUploadAbort) {
+          state.activeChunkUploadAbort();
+          state.activeChunkUploadAbort = null;
+        }
+        state.previewUploadActive = false;
+        setCalibPreviewLoading(false);
+        setCalibBadge('manual', 'Preview Upload Cancelled');
+        if (el.calibSubtitle) {
+          el.calibSubtitle.textContent = 'Click "Retry Court Preview Upload" below, or switch to Dynamic Auto to run without pinning.';
+        }
+        updateAnalyzeButtonState();
+      });
+    }
     if (el.calibStageExpandBtn) {
       el.calibStageExpandBtn.addEventListener('click', openCalibrationExpandModal);
     }
@@ -1786,6 +1983,10 @@
 
   // --- File Selection & Client-Side Metadata Probe ---
   function clearSelectedFile() {
+    if (state.previewUploadActive && state.activeChunkUploadAbort) {
+      state.activeChunkUploadAbort();
+      state.activeChunkUploadAbort = null;
+    }
     state.selectedFile = null;
     state.selectedMeta = null;
     state.selectedDurationSec = 0;
@@ -1793,6 +1994,11 @@
     state.courtConfirmed = false;
     state.courtDetecting = false;
     state.previewNeedsServerFrame = false;
+    state.previewUploadActive = false;
+    state.serverPreviewFrames = [];
+    state.serverPreviewActiveIdx = 0;
+    renderServerAnglePickers();
+    setCalibPreviewLoading(false);
     state.pendingDeferredJobId = null;
     state.courtDetectRunId += 1;
     state.courtDetectSource = 'none';
@@ -1902,6 +2108,16 @@
   async function handleFileSelected(file) {
     if (!file) return;
     hideAlert();
+    if (state.previewUploadActive && state.activeChunkUploadAbort) {
+      state.activeChunkUploadAbort();
+      state.activeChunkUploadAbort = null;
+    }
+    state.previewUploadActive = false;
+    state.pendingDeferredJobId = null;
+    state.serverPreviewFrames = [];
+    state.serverPreviewActiveIdx = 0;
+    renderServerAnglePickers();
+    setCalibPreviewLoading(false);
 
     const ext = getFileExtension(file.name);
     state.selectedFile = file;
@@ -2469,7 +2685,8 @@
     courtCorners,
     skipServerDownsize = true,
     deferStart = false,
-    compressedNote = null
+    compressedNote = null,
+    inlinePreviewMode = false
   }) {
     let uploadId = null;
     let cancelled = false;
@@ -2486,14 +2703,22 @@
 
     const keepAudio = filters.includes('keep_audio');
     const estimatedChunks = Math.max(1, Math.ceil(file.size / CHUNK_UPLOAD_THRESHOLD_BYTES));
-    el.progressStatusBadge.className = 'status-badge status-uploading';
-    el.progressStatusBadge.textContent = 'Uploading';
-    updateStepper('uploading');
-    setProgressBar(0, { instant: true, phase: 'uploading', indeterminate: true });
-    el.progressStageDetail.textContent = compressedNote
-      ? `Uploading 0 MB / ${formatBytes(file.size)} (${compressedNote})...`
-      : `Uploading 0 MB / ${formatBytes(file.size)}...`;
-    el.progressEtaText.textContent = '0%';
+    if (inlinePreviewMode) {
+      setCalibPreviewLoading(true, {
+        title: 'Preparing Court Preview...',
+        detail: `Uploading 0 MB / ${formatBytes(file.size)}...`,
+        pct: 0,
+      });
+    } else {
+      el.progressStatusBadge.className = 'status-badge status-uploading';
+      el.progressStatusBadge.textContent = 'Uploading';
+      updateStepper('uploading');
+      setProgressBar(0, { instant: true, phase: 'uploading', indeterminate: true });
+      el.progressStageDetail.textContent = compressedNote
+        ? `Uploading 0 MB / ${formatBytes(file.size)} (${compressedNote})...`
+        : `Uploading 0 MB / ${formatBytes(file.size)}...`;
+      el.progressEtaText.textContent = '0%';
+    }
 
     try {
       const { data: initData } = await fetchJsonWithRetry('/api/analytics/uploads/init', {
@@ -2537,13 +2762,22 @@
         const mbps = bytesPerSec / (1024 * 1024);
         const etaSec = bytesPerSec > 1024 ? Math.max(0, (file.size - totalLoaded) / bytesPerSec) : 0;
         const etaTag = etaSec >= 1 ? ` · ~${formatDuration(etaSec)} left` : '';
+        const suffix = compressedNote ? ` (${compressedNote})` : '';
+        const detailMsg = `Uploading ${formatBytes(totalLoaded)} / ${formatBytes(file.size)} · ${mbps.toFixed(1)} MB/s${etaTag}${suffix}`;
+        if (inlinePreviewMode) {
+          setCalibPreviewLoading(true, {
+            title: 'Preparing Court Preview...',
+            detail: detailMsg,
+            pct,
+          });
+          return;
+        }
         if (pct > 0) {
           setProgressBar(pct, { phase: 'uploading' });
         } else {
           setProgressBar(0, { phase: 'uploading', indeterminate: true });
         }
-        const suffix = compressedNote ? ` (${compressedNote})` : '';
-        el.progressStageDetail.textContent = `Uploading ${formatBytes(totalLoaded)} / ${formatBytes(file.size)} · ${mbps.toFixed(1)} MB/s${etaTag}${suffix}`;
+        el.progressStageDetail.textContent = detailMsg;
         el.progressEtaText.textContent = `${pct}%`;
       };
 
@@ -2582,7 +2816,12 @@
                 return;
               }
               const backoffMs = 1000 * Math.pow(2, attempt - 1);
-              el.progressStageDetail.textContent = `Connection hiccup on part ${i + 1}/${totalChunks} — retrying (${attempt}/${maxRetries})...`;
+              const retryMsg = `Connection hiccup on part ${i + 1}/${totalChunks} — retrying (${attempt}/${maxRetries})...`;
+              if (inlinePreviewMode) {
+                setCalibPreviewLoading(true, { detail: retryMsg });
+              } else {
+                el.progressStageDetail.textContent = retryMsg;
+              }
               await sleepMs(backoffMs);
             }
           }
@@ -2592,15 +2831,20 @@
       await Promise.all(Array.from({ length: concurrency }, () => runChunkWorker()));
       if (firstError) throw firstError;
 
-      if (cancelled) return;
-      setProgressBar(100, { phase: 'uploading' });
-      el.progressEtaText.textContent = '100%';
-
-      if (cancelled) return;
-
-      el.progressStageDetail.textContent = skipServerDownsize
-        ? 'Finalizing uploaded video...'
-        : 'Starting EC2 ffmpeg auto-downsize...';
+      if (cancelled) return false;
+      if (inlinePreviewMode) {
+        setCalibPreviewLoading(true, {
+          title: 'Extracting Court Preview Angles...',
+          detail: 'Pulling up to 3 clear court frames so you can position corners immediately...',
+          pct: 96,
+        });
+      } else {
+        setProgressBar(100, { phase: 'uploading' });
+        el.progressEtaText.textContent = '100%';
+        el.progressStageDetail.textContent = skipServerDownsize
+          ? 'Finalizing uploaded video...'
+          : 'Starting EC2 ffmpeg auto-downsize...';
+      }
 
       const { data: compData } = await fetchJsonWithRetry(
         `/api/analytics/uploads/${encodeURIComponent(uploadId)}/complete`,
@@ -2614,6 +2858,26 @@
       state.activeChunkUploadAbort = null;
       const job = compData.job;
 
+      if (job.status === 'awaiting_corners') {
+        state.previewUploadActive = false;
+        setCalibPreviewLoading(false);
+        loadAwaitingCornersFrame(job);
+        fetchRecentJobs();
+        return true;
+      }
+
+      if (inlinePreviewMode) {
+        state.activeJobId = job.id;
+        setCalibPreviewLoading(true, {
+          title: 'Extracting Court Preview Angles...',
+          detail: 'Finalizing court preview on worker (~10s)...',
+          pct: 97,
+        });
+        startPolling(job.id);
+        fetchRecentJobs();
+        return true;
+      }
+
       if (skipServerDownsize && job.stage !== 'optimizing') {
         if (state.optimizingUsed) {
           state.optimizingJobId = job.id;
@@ -2622,7 +2886,7 @@
         renderJobProgress(job);
         startPolling(job.id);
         fetchRecentJobs();
-        return;
+        return true;
       }
 
       state.activeJobId = job.id;
@@ -2637,6 +2901,7 @@
 
       startPolling(job.id);
       fetchRecentJobs();
+      return true;
     } catch (err) {
       state.activeChunkUploadAbort = null;
       if (uploadId) {
@@ -2644,8 +2909,9 @@
       }
       if (!cancelled && !(err && err.cancelled)) {
         showAlert('Upload Rejected', err.message || 'Unable to upload video.');
-        hideProgressPanel();
+        if (!inlinePreviewMode) hideProgressPanel();
       }
+      return false;
     }
   }
 
@@ -2700,22 +2966,9 @@
       url += `&courtCorners=${encodeURIComponent(JSON.stringify(manualCorners))}`;
     }
 
-    // Branch B: browser cannot preview HEVC/HDR locally -> upload once and extract server frame first
+    // Branch B: retry uploading for court preview if auto-upload was cancelled/failed
     if (state.previewNeedsServerFrame && state.courtCalibration === 'manual') {
-      state.optimizingUsed = true;
-      state.optimizingJobId = null;
-      resetProgressSavingsPill();
-      setOptimizingStepVisible(true);
-      showProgressPanel(origFile.name, state.preset);
-      el.progressFilename.title = origFile.name;
-      resetStepperLabels();
-      await uploadFileInChunks(origFile, {
-        filters,
-        courtCorners: null,
-        skipServerDownsize: false,
-        deferStart: true,
-        compressedNote: 'extracting court preview frame',
-      });
+      await autoUploadForCourtPreview(origFile);
       return;
     }
 
@@ -2850,72 +3103,25 @@
   function loadAwaitingCornersFrame(job) {
     stopPolling();
     state.activeJobId = null;
+    state.previewUploadActive = false;
     state.pendingDeferredJobId = job.id;
     state.previewNeedsServerFrame = false;
-    renderJobProgress(job);
+    setCalibPreviewLoading(false);
+    hideProgressPanel();
 
-    const refUrl = (job.urls && job.urls.referenceFrame)
-      ? `${job.urls.referenceFrame}?t=${Date.now()}`
-      : null;
-    if (refUrl && el.courtCalibCard && el.courtCalibCanvas) {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = async () => {
-        const nw = img.naturalWidth || 1280;
-        const nh = img.naturalHeight || 720;
-        state.calibNaturalW = nw;
-        state.calibNaturalH = nh;
-        const maxDim = 1440;
-        const scale = Math.min(1, maxDim / Math.max(nw, nh));
-        const cw = Math.max(2, Math.round(nw * scale));
-        const ch = Math.max(2, Math.round(nh * scale));
-        const off = document.createElement('canvas');
-        off.width = cw;
-        off.height = ch;
-        const octx = off.getContext('2d');
-        if (octx) octx.drawImage(img, 0, 0, cw, ch);
-        state.calibFrameCanvas = off;
-        state.calibFrameCaptured = true;
-        el.courtCalibCanvas.width = cw;
-        el.courtCalibCanvas.height = ch;
-        if (el.calibStage) el.calibStage.style.aspectRatio = `${nw} / ${nh}`;
-        if (el.calibInlineWrap) el.calibInlineWrap.classList.remove('view-hidden');
-        setInlineScrubberVisible(false);
-        el.courtCalibCard.classList.remove('view-hidden');
-        setCalibrationMode('manual');
-        state.courtConfirmed = false;
-        fitCalibStageSize();
-        drawCalibrationOverlay();
-        requestAnimationFrame(() => {
-          fitCalibStageSize();
-          drawCalibrationOverlay();
-        });
+    const frameList = (job.urls && Array.isArray(job.urls.referenceFrames) && job.urls.referenceFrames.length > 0)
+      ? job.urls.referenceFrames
+      : (job.urls && job.urls.referenceFrame ? [job.urls.referenceFrame] : []);
 
-        if (window.AnalyticsCourtDetect) {
-          try {
-            const res = await window.AnalyticsCourtDetect.detectCourtFromSource(off);
-            if (res && res.detected && Array.isArray(res.corners) && res.corners.length === 4) {
-              state.courtCorners = res.corners.map((pt) => [...pt]);
-              state.courtDetectSource = 'auto_preview';
-              drawCalibrationOverlay();
-            }
-          } catch (_) {}
-        }
-        setCalibBadge('detected', 'Server Frame Ready · Verify Pins');
-        if (el.calibSubtitle) {
-          el.calibSubtitle.textContent =
-            'Extracted a clear court frame on the server. Adjust or lock the 4 pins, then click "Start Analysis (Video Uploaded ✓)".';
-        }
-        updateAnalyzeButtonState();
-        el.courtCalibCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      };
-      img.onerror = () => {
-        setCalibBadge('manual', 'Frame Load Failed · Dynamic Auto');
-        setCalibrationMode('auto');
-        updateAnalyzeButtonState();
-      };
-      img.src = refUrl;
+    if (frameList.length > 0 && el.courtCalibCard && el.courtCalibCanvas) {
+      state.serverPreviewFrames = frameList;
+      state.serverPreviewActiveIdx = 0;
+      renderServerAnglePickers();
+      selectServerPreviewAngle(0, { initialLoad: true });
     } else {
+      state.serverPreviewFrames = [];
+      state.serverPreviewActiveIdx = 0;
+      renderServerAnglePickers();
       setCalibrationMode('auto');
       updateAnalyzeButtonState();
     }
@@ -2961,13 +3167,26 @@
         if (job.status === 'failed') {
           stopPolling();
           state.activeJobId = null;
+          state.previewUploadActive = false;
+          setCalibPreviewLoading(false);
           hideProgressPanel();
           showAlert('Analysis Failed', formatJobErrorText(job.error || 'Video analysis failed during processing.'));
+          updateAnalyzeButtonState();
           fetchRecentJobs();
           return;
         }
 
-        renderJobProgress(job);
+        if (state.previewUploadActive) {
+          setCalibPreviewLoading(true, {
+            title: 'Extracting Court Preview Angles...',
+            detail: job.status === 'queued'
+              ? 'Waiting for worker to extract court preview angles (~5s)...'
+              : 'Worker is pulling clear court preview frames...',
+            pct: Math.max(92, Math.min(99, Math.round(job.percent || 95))),
+          });
+        } else {
+          renderJobProgress(job);
+        }
         state.pollTimer = setTimeout(pollOnce, POLL_INTERVAL_MS);
       } catch (err) {
         console.warn('Polling error:', err);

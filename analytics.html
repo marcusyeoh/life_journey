@@ -25,7 +25,7 @@
 
   <!-- Design System & Studio CSS -->
   <link rel="stylesheet" href="index.css?v=2.57">
-  <link rel="stylesheet" href="analytics.css?v=3.6">
+  <link rel="stylesheet" href="analytics.css?v=3.7">
 
   <script>
     // Initialize theme based on preference, defaulting to light mode (daylight)
@@ -355,6 +355,7 @@
                 <input type="range" id="calib-frame-slider" min="0" max="90" value="5" step="0.5">
                 <span id="calib-frame-time" class="calib-frame-time">0:00</span>
               </label>
+              <div id="calib-angle-picker" class="calib-angle-picker view-hidden" role="group" aria-label="Choose preview angle"></div>
               <button type="button" id="calib-expand-btn" class="action-pill-btn secondary-pill calib-reset-btn calib-expand-trigger">
                 <span class="material-symbols-outlined" aria-hidden="true">open_in_full</span>
                 <span>Expand &amp; Adjust</span>
@@ -383,6 +384,21 @@
                 <span class="material-symbols-outlined">check_circle</span>
                 <span id="calib-confirm-label">Looks Good · Lock Court</span>
               </button>
+            </div>
+          </div>
+
+          <div id="calib-preview-loading" class="calib-preview-loading view-hidden" role="status" aria-live="polite">
+            <div class="calib-preview-loading-head">
+              <span class="material-symbols-outlined calib-preview-spin" aria-hidden="true">progress_activity</span>
+              <div class="calib-preview-loading-copy">
+                <div id="calib-preview-loading-title" class="calib-preview-loading-title">Preparing Court Preview...</div>
+                <div id="calib-preview-loading-detail" class="calib-preview-loading-detail">Uploading video so you can position the 4 court corners...</div>
+              </div>
+              <span id="calib-preview-loading-pct" class="calib-preview-loading-pct">0%</span>
+              <button type="button" id="calib-preview-cancel-btn" class="action-pill-btn secondary-pill calib-reset-btn">Cancel</button>
+            </div>
+            <div class="calib-preview-progress-track">
+              <div id="calib-preview-loading-bar" class="calib-preview-progress-fill" style="width: 0%;"></div>
             </div>
           </div>
 
@@ -1079,6 +1095,8 @@
           <span id="calib-modal-frame-time" class="calib-frame-time">0:00</span>
         </label>
 
+        <div id="calib-modal-angle-picker" class="calib-angle-picker calib-modal-angle-picker view-hidden" role="group" aria-label="Choose preview angle"></div>
+
         <div class="calib-modal-util-btns">
           <button type="button" id="calib-modal-redetect-btn" class="action-pill-btn secondary-pill calib-reset-btn">
             <span class="material-symbols-outlined" aria-hidden="true">auto_fix_high</span>
@@ -1095,7 +1113,7 @@
 
   <script src="analytics-compress.js?v=1.1"></script>
   <script src="analytics-court-detect.js?v=1.0"></script>
-  <script src="analytics.js?v=3.9"></script>
+  <script src="analytics.js?v=4.0"></script>
 </body>
 
 </html>

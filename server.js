@@ -137,7 +137,9 @@ const ANALYTICS_ALLOWED_ASSETS = {
   'telemetry.json': 'application/json; charset=utf-8',
   'dupr_report.json': 'application/json; charset=utf-8',
   'thumbnail.jpg': 'image/jpeg',
-  'reference_frame.jpg': 'image/jpeg'
+  'reference_frame.jpg': 'image/jpeg',
+  'reference_frame_2.jpg': 'image/jpeg',
+  'reference_frame_3.jpg': 'image/jpeg'
 };
 
 const uploadRateLimits = new Map();
@@ -161,6 +163,8 @@ const REMOTE_PUT_ASSET_NAMES = [
   'detections_cache.json',
   'thumbnail.jpg',
   'reference_frame.jpg',
+  'reference_frame_2.jpg',
+  'reference_frame_3.jpg',
   'player_heatmap.png',
   'ball_heatmap.png',
   'kitchen_zones.png',
@@ -747,6 +751,41 @@ async function enqueueRemoteAnalyticsJob(job, localInputPath, { needsOptimize = 
   saveAnalyticsIndex();
 }
 
+async function stageRemoteAwaitingCornersJob(job, localInputPath, { needsOptimize = false, inputName = null, extractedFrameNames = [], jobDir = null } = {}) {
+  const remoteName = inputName || `input${job.ext || '.mp4'}`;
+  const ext = path.extname(remoteName).toLowerCase();
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  const key = r2.objectKey(job.id, remoteName);
+  await r2.putFile(key, localInputPath, contentType);
+
+  const uploadedNames = [remoteName];
+  if (jobDir) {
+    for (const frameName of extractedFrameNames) {
+      const framePath = path.join(jobDir, frameName);
+      if (fs.existsSync(framePath)) {
+        await r2.putFile(r2.objectKey(job.id, frameName), framePath, 'image/jpeg');
+        uploadedNames.push(frameName);
+      }
+    }
+  }
+
+  job.r2InputFile = remoteName;
+  job.needsOptimize = Boolean(needsOptimize);
+  job.r2Synced = true;
+  job.r2Files = Array.from(new Set([...(Array.isArray(job.r2Files) ? job.r2Files : []), ...uploadedNames])).sort();
+  job.remoteAttempts = Number(job.remoteAttempts) || 0;
+  job.workerId = null;
+  job.claimedAt = null;
+  job.lastHeartbeatAt = null;
+  job.status = 'awaiting_corners';
+  job.stage = 'awaiting_corners';
+  job.percent = 100;
+  job.etaSec = 0;
+
+  removeJobDir(job.id);
+  saveAnalyticsIndex();
+}
+
 function readDuprReportFile(jobDir) {
   const reportPath = path.join(jobDir, 'dupr_report.json');
   try {
@@ -787,6 +826,10 @@ function serializeAnalyticsJob(job, { includeDuprReport = false, preloadedDuprRe
   const duprReport = includeDuprReport && duprStatus === 'completed'
     ? (preloadedDuprReport || readDuprReportFile(jobDir))
     : null;
+  const referenceFrameCandidates = ['reference_frame.jpg', 'reference_frame_2.jpg', 'reference_frame_3.jpg'];
+  const referenceFrameUrls = referenceFrameCandidates
+    .filter((name) => fs.existsSync(path.join(jobDir, name)) || r2Files.includes(name))
+    .map((name) => `/api/analytics/jobs/${job.id}/asset/${name}`);
 
   return {
     id: job.id,
@@ -831,7 +874,8 @@ function serializeAnalyticsJob(job, { includeDuprReport = false, preloadedDuprRe
       telemetry: `/api/analytics/jobs/${job.id}/asset/telemetry.json`,
       duprReport: duprStatus === 'completed' ? `/api/analytics/jobs/${job.id}/asset/dupr_report.json` : null,
       thumbnail: `/api/analytics/jobs/${job.id}/asset/thumbnail.jpg`,
-      referenceFrame: `/api/analytics/jobs/${job.id}/asset/reference_frame.jpg`
+      referenceFrame: `/api/analytics/jobs/${job.id}/asset/reference_frame.jpg`,
+      referenceFrames: referenceFrameUrls
     }
   };
 }
@@ -1712,6 +1756,55 @@ function extractReferenceFrameLocal(ffmpegBin, inputPath, outJpgPath, durationSe
   });
 }
 
+async function extractPreviewFramesLocal(ffmpegBin, inputPath, outDir, durationSec) {
+  const safeDur = Number(durationSec) || 0;
+  let specs;
+  if (safeDur > 12) {
+    specs = [
+      { name: 'reference_frame.jpg', ss: Math.min(2.0, safeDur * 0.05) },
+      { name: 'reference_frame_2.jpg', ss: safeDur * 0.25 },
+      { name: 'reference_frame_3.jpg', ss: safeDur * 0.50 },
+    ];
+  } else if (safeDur > 4) {
+    specs = [
+      { name: 'reference_frame.jpg', ss: Math.min(1.5, safeDur * 0.10) },
+      { name: 'reference_frame_2.jpg', ss: safeDur * 0.50 },
+    ];
+  } else {
+    specs = [{ name: 'reference_frame.jpg', ss: 0 }];
+  }
+
+  const created = [];
+  for (const spec of specs) {
+    const outPath = path.join(outDir, spec.name);
+    const tries = spec.name === 'reference_frame.jpg' && spec.ss > 0
+      ? [spec.ss.toFixed(2), '0']
+      : [spec.ss.toFixed(2)];
+    for (const ss of tries) {
+      const ok = await new Promise((resOne) => {
+        const child = spawn(ffmpegBin, [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-ss', ss,
+          '-i', inputPath,
+          '-vframes', '1',
+          '-vf', "scale='min(1440,iw)':-2",
+          '-q:v', '2',
+          outPath,
+        ], { cwd: ROOT_DIR });
+        child.on('error', () => resOne(false));
+        child.on('close', (code) => {
+          resOne(code === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 1000);
+        });
+      });
+      if (ok) {
+        created.push(spec.name);
+        break;
+      }
+    }
+  }
+  return created;
+}
+
 async function handleStartDeferredJob(req, res, jobId) {
   await ensureAnalyticsHydrated();
   const job = analyticsJobs.get(jobId);
@@ -1750,7 +1843,6 @@ async function handleStartDeferredJob(req, res, jobId) {
   }
 
   job.deferStart = false;
-  job.needsOptimize = false;
   job.status = 'queued';
   job.stage = 'queued';
   job.percent = 0;
@@ -2739,19 +2831,49 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
       return sendJson(res, 201, { job: serializeAnalyticsJob(job) });
     }
 
-    if (!isDuprOnly && session.deferStart && !isRemoteWorkerMode()) {
-      const ffmpegBin = resolveFfmpegBinary();
-      const info = await probeVideoInfoFfmpeg(directInputPath, ffmpegBin);
-      const refPath = path.join(jobDir, 'reference_frame.jpg');
-      await extractReferenceFrameLocal(ffmpegBin, directInputPath, refPath, info.durationSec || 0);
-      job.status = 'awaiting_corners';
-      job.stage = 'awaiting_corners';
-      job.percent = 100;
-      saveAnalyticsIndex();
-      if (r2.isEnabled()) {
-        syncJobArtifactsToR2(job, { purgeLocal: false });
+    if (!isDuprOnly && session.deferStart) {
+      let extracted = [];
+      try {
+        const ffmpegBin = resolveFfmpegBinary();
+        const info = await probeVideoInfoFfmpeg(directInputPath, ffmpegBin);
+        extracted = await extractPreviewFramesLocal(ffmpegBin, directInputPath, jobDir, info.durationSec || 0);
+      } catch (err) {
+        console.warn('Instant EC2 preview extraction failed (small upload):', err && err.message);
       }
-      return sendJson(res, 201, { job: serializeAnalyticsJob(job) });
+      if (extracted.includes('reference_frame.jpg')) {
+        if (isRemoteWorkerMode()) {
+          try {
+            await stageRemoteAwaitingCornersJob(job, directInputPath, {
+              needsOptimize: false,
+              extractedFrameNames: extracted,
+              jobDir,
+            });
+            return sendJson(res, 201, { job: serializeAnalyticsJob(job) });
+          } catch (err) {
+            analyticsJobs.delete(jobId);
+            removeJobDir(jobId);
+            return sendJson(res, 502, { error: `Failed handing off preview to Cloud R2: ${err.message}` });
+          }
+        }
+        job.status = 'awaiting_corners';
+        job.stage = 'awaiting_corners';
+        job.percent = 100;
+        saveAnalyticsIndex();
+        if (r2.isEnabled()) {
+          syncJobArtifactsToR2(job, { purgeLocal: false });
+        }
+        return sendJson(res, 201, { job: serializeAnalyticsJob(job) });
+      }
+      if (!isRemoteWorkerMode()) {
+        job.status = 'awaiting_corners';
+        job.stage = 'awaiting_corners';
+        job.percent = 100;
+        saveAnalyticsIndex();
+        if (r2.isEnabled()) {
+          syncJobArtifactsToR2(job, { purgeLocal: false });
+        }
+        return sendJson(res, 201, { job: serializeAnalyticsJob(job) });
+      }
     }
 
     if (isRemoteWorkerMode()) {
@@ -2810,6 +2932,34 @@ async function handleCompleteChunkUpload(req, res, uploadId) {
       summary: null,
     };
     analyticsJobs.set(jobId, remoteOptJob);
+    if (!isDuprOnly && session.deferStart) {
+      let extracted = [];
+      try {
+        fs.mkdirSync(jobDir, { recursive: true });
+        const ffmpegBin = resolveFfmpegBinary();
+        const info = await probeVideoInfoFfmpeg(session.rawPath, ffmpegBin);
+        extracted = await extractPreviewFramesLocal(ffmpegBin, session.rawPath, jobDir, info.durationSec || 0);
+      } catch (err) {
+        console.warn('Instant EC2 preview extraction failed (large upload):', err && err.message);
+      }
+      if (extracted.includes('reference_frame.jpg')) {
+        try {
+          await stageRemoteAwaitingCornersJob(remoteOptJob, session.rawPath, {
+            needsOptimize: true,
+            inputName: `raw${session.ext || '.mp4'}`,
+            extractedFrameNames: extracted,
+            jobDir,
+          });
+          removeChunkUploadDir(uploadId);
+          return sendJson(res, 201, { job: serializeAnalyticsJob(remoteOptJob) });
+        } catch (err) {
+          analyticsJobs.delete(jobId);
+          removeChunkUploadDir(uploadId);
+          removeJobDir(jobId);
+          return sendJson(res, 502, { error: `Failed handing off preview video to Cloud R2: ${err.message}` });
+        }
+      }
+    }
     try {
       await enqueueRemoteAnalyticsJob(remoteOptJob, session.rawPath, {
         needsOptimize: true,
@@ -3150,7 +3300,9 @@ async function handleWorkerJobComplete(req, res, jobId) {
     job.stage = 'awaiting_corners';
     job.percent = 100;
     job.etaSec = 0;
-    job.needsOptimize = false;
+    if (uploadedFiles.includes('input.mp4') || body.keepNeedsOptimize === false) {
+      job.needsOptimize = false;
+    }
     job.workerId = null;
     job.lastHeartbeatAt = null;
     if (Number.isFinite(Number(body.fileSizeBytes)) && Number(body.fileSizeBytes) > 0) {
