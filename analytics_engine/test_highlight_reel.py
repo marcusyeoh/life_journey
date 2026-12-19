@@ -21,6 +21,7 @@ from analytics_core import PickleballAnalytics  # noqa: E402
 from highlight_reel import (  # noqa: E402
     build_highlight_segments,
     detect_audio_paddle_hits,
+    filter_serve_validated_rallies,
     fuse_rally_activity,
     probe_has_audio,
     render_highlight_reel,
@@ -913,6 +914,89 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertIn("net_retreat_gate", info["indicators_used"])
         self.assertEqual(len(fused), 1)
         self.assertLessEqual(fused[0]["end_sec"], 7.0, f"Net retreat should cut walking tail: {fused}")
+
+    def test_serve_validated_filter_drops_midcourt_knockback_and_dead_toss(self) -> None:
+        """Non-serve mid-court knock-backs & 1-shot dead bounces are dropped before scoring & cuts."""
+        from scoreboard import compute_rally_scoreboard
+
+        raw_rallies = [
+            # Real serve-started rally (baseline server present)
+            {"index": 1, "start_sec": 10.0, "end_sec": 16.0, "duration_sec": 6.0, "bounces": 2, "shots": 3, "net_crossings": 2},
+            # Mid-court dead-ball knock-back (players & ball only in mid-court)
+            {"index": 2, "start_sec": 22.0, "end_sec": 24.2, "duration_sec": 2.2, "bounces": 1, "shots": 2, "net_crossings": 1},
+            # 1-shot dead bounce/toss (0 net crossings)
+            {"index": 3, "start_sec": 29.0, "end_sec": 30.1, "duration_sec": 1.1, "bounces": 1, "shots": 1, "net_crossings": 0},
+            # Sustained real rally (kept even if baseline server feet cropped)
+            {"index": 4, "start_sec": 36.0, "end_sec": 43.0, "duration_sec": 7.0, "bounces": 2, "shots": 6, "net_crossings": 4},
+        ]
+        ball_points = []
+        for i in range(460):
+            t_val = round(i * 0.1, 2)
+            if 10.0 <= t_val <= 11.5:
+                cm = (2.5, 11.6)
+            elif 22.0 <= t_val <= 24.2:
+                cm = (3.0, 6.2)
+            elif 36.0 <= t_val <= 37.5:
+                cm = (3.0, 6.5)
+            else:
+                cm = None
+            ball_points.append(BallPoint(i, t_val, None, None, cm, None))
+        frame_assignments = {}
+        # Baseline server behind near baseline before R1 (8.0..10.5s)
+        for i in range(80, 106):
+            frame_assignments[i] = [
+                {"id": "Near-1", "side": "near", "speed_ms": 0.3, "court_m": (3.2, 12.1)},
+                {"id": "Far-1", "side": "far", "speed_ms": 0.3, "court_m": (2.5, 4.5)},
+            ]
+        # Mid-court only around R2, R3, and R4
+        for i in range(200, 400):
+            frame_assignments[i] = [
+                {"id": "Near-1", "side": "near", "speed_ms": 0.8, "court_m": (3.0, 7.8)},
+                {"id": "Far-1", "side": "far", "speed_ms": 0.8, "court_m": (2.5, 5.6)},
+            ]
+
+        kept, stats = filter_serve_validated_rallies(
+            rally_events=raw_rallies,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            duration_sec=46.0,
+        )
+        self.assertEqual(stats["dropped_non_serve"], 2)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual([r["index"] for r in kept], [1, 2])
+        self.assertAlmostEqual(kept[0]["start_sec"], 10.0)
+        self.assertAlmostEqual(kept[1]["start_sec"], 36.0)
+
+        sb = compute_rally_scoreboard(
+            rally_events=kept,
+            ball_points=ball_points,
+            bounces=[],
+            frame_assignments=frame_assignments,
+        )
+        self.assertEqual(len(sb.get("rallies", [])), 2)
+
+    def test_serve_validated_filter_keeps_clip_start_and_short_serve_ace(self) -> None:
+        """Keep a t=0 mid-point start and a quick 1.2s serve+return when baseline server exists."""
+        raw_rallies = [
+            {"index": 1, "start_sec": 0.4, "end_sec": 2.4, "duration_sec": 2.0, "bounces": 1, "shots": 2, "net_crossings": 1},
+            {"index": 2, "start_sec": 12.0, "end_sec": 13.2, "duration_sec": 1.2, "bounces": 1, "shots": 2, "net_crossings": 1},
+        ]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(180)]
+        frame_assignments = {
+            i: [
+                {"id": "Far-1", "side": "far", "speed_ms": 0.3, "court_m": (2.2, 1.2)},
+                {"id": "Near-1", "side": "near", "speed_ms": 0.3, "court_m": (3.2, 11.8)},
+            ]
+            for i in range(95, 130)
+        }
+        kept, stats = filter_serve_validated_rallies(
+            rally_events=raw_rallies,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            duration_sec=18.0,
+        )
+        self.assertEqual(stats["dropped_non_serve"], 0)
+        self.assertEqual(len(kept), 2)
 
 
 if __name__ == "__main__":

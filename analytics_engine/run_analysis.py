@@ -36,6 +36,7 @@ from highlight_reel import (  # noqa: E402
     build_highlight_segments,
     detect_audio_paddle_hits,
     detect_audio_speech_intervals,
+    filter_serve_validated_rallies,
     fuse_rally_activity,
     probe_has_audio,
     render_highlight_reel,
@@ -935,6 +936,14 @@ def run_pipeline(args: argparse.Namespace) -> int:
         movement_summary = movement_tracker.track(records)
     else:
         movement_summary = movement_tracker.build_movement_summary()
+
+    rally_events, serve_filter_info = filter_serve_validated_rallies(
+        rally_events=rally_events,
+        ball_points=ball_analyzer.points,
+        frame_assignments=movement_tracker.frame_assignments,
+        bounces=bounces_summary.get("events", []),
+        duration_sec=duration_sec,
+    )
 
     scoreboard_summary = compute_rally_scoreboard(
         rally_events=rally_events,
