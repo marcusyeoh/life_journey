@@ -151,6 +151,20 @@ class BallTrajectoryAnalyzer:
         audio_hit_times: Optional[Sequence[float]] = None,
     ) -> Dict[str, Any]:
         """Run full cleaning, interpolation, bounce detection, speed & rally telemetry."""
+        is_diagonal_court = False
+        for rec in records:
+            kps = getattr(rec, "keypoints", None)
+            if kps is None:
+                continue
+            kps_arr = np.asarray(kps, dtype=np.float32)
+            if kps_arr.ndim == 2 and kps_arr.shape[0] >= 12 and kps_arr.shape[1] >= 2:
+                corners = kps_arr[[0, 2, 9, 11], :2]
+                if np.all(np.isfinite(corners)):
+                    d_left = float(corners[0, 0] - corners[2, 0])
+                    d_right = float(corners[1, 0] - corners[3, 0])
+                    is_diagonal_court = (d_left * d_right) >= 0.0
+                    break
+
         raw_points: List[BallPoint] = []
         for rec in records:
             img_pt: Optional[Tuple[float, float]] = None
@@ -162,9 +176,17 @@ class BallTrajectoryAnalyzer:
             # Reject wildly impossible or adjacent-court homography projections while allowing high lobs
             if court_m is not None:
                 xm, ym = court_m
-                if not (-1.6 <= xm <= COURT_WIDTH_M + 1.6 and -4.5 <= ym <= COURT_LENGTH_M + 3.0):
-                    canon = None
-                    court_m = None
+                if is_diagonal_court:
+                    # Diagonal cameras shift airborne balls sideways in flat-ground projection; keep img_pt
+                    if not (-8.0 <= xm <= COURT_WIDTH_M + 8.0 and -10.0 <= ym <= COURT_LENGTH_M + 10.0):
+                        canon = None
+                        court_m = None
+                else:
+                    # Centered behind-baseline: drop img_pt too so off-court balls never leak into _segment_rallies
+                    if not (-1.6 <= xm <= COURT_WIDTH_M + 1.6 and -4.5 <= ym <= COURT_LENGTH_M + 3.0):
+                        canon = None
+                        court_m = None
+                        img_pt = None
             canvas = canonical_to_canvas_pt(canon) if canon is not None else None
             raw_points.append(
                 BallPoint(
