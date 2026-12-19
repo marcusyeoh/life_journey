@@ -797,6 +797,123 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertAlmostEqual(segs[0]["end_sec"], 13.2, delta=0.15)
         self.assertAlmostEqual(segs[1]["start_sec"], 17.5, delta=0.15)
 
+    def test_visual_matched_audio_rejects_adjacent_court_pops_and_keeps_real_hits(self) -> None:
+        """Noisy indoor pops without visual ball impact must be rejected; matched hits stay."""
+        duration_sec = 50.0
+        rally_events = [
+            {"index": 1, "start_sec": 6.0, "end_sec": 12.0, "duration_sec": 6.0, "bounces": 1, "shots": 3, "shot_times": [6.2, 9.0, 11.8]},
+            {"index": 2, "start_sec": 30.0, "end_sec": 36.0, "duration_sec": 6.0, "bounces": 1, "shots": 3, "shot_times": [30.2, 33.0, 35.8]},
+        ]
+        ball_points = []
+        for i in range(500):
+            t_val = round(i * 0.1, 2)
+            if 6.0 <= t_val <= 12.0:
+                # Reversing direction across net
+                phase = (t_val - 6.0) % 2.0
+                ym = 2.0 + (phase * 4.5 if phase < 1.0 else (2.0 - phase) * 4.5)
+                cm = (3.0, ym)
+            elif 30.0 <= t_val <= 36.0:
+                phase = (t_val - 30.0) % 2.0
+                ym = 2.0 + (phase * 4.5 if phase < 1.0 else (2.0 - phase) * 4.5)
+                cm = (3.0, ym)
+            else:
+                cm = None
+            ball_points.append(BallPoint(i, t_val, None, None, cm, None))
+        frame_assignments = {
+            i: [
+                {"id": "Near-1", "side": "near", "speed_ms": 1.3, "court_m": (3.0, 10.5)},
+                {"id": "Far-1", "side": "far", "speed_ms": 1.3, "court_m": (2.5, 2.5)},
+            ]
+            for i in range(500)
+        }
+        # Dense raw audio pops (0.70/s) + exact real shot pops
+        raw_hits = sorted(set([round(0.5 + k * 1.4, 2) for k in range(35)] + [6.2, 9.0, 11.8, 30.2, 33.0, 35.8]))
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            audio_hit_times=raw_hits,
+            ball_detected_pct=55.0,
+        )
+        self.assertIn("visual_audio_match", info["indicators_used"])
+        self.assertLess(info["matched_audio_hits"], info["audio_hits_detected"])
+        self.assertEqual(len(fused), 2, f"Expected 2 clean rallies, got {fused}")
+
+    def test_presserve_formation_snaps_clip_start_to_one_second_before_serve(self) -> None:
+        """Pre-serve doubles bouncing trims to serve launch so pre_pad=1.0 starts 1s before serve."""
+        duration_sec = 26.0
+        # Rally tracker opened slightly early during pre-serve bounce (10.2s), actual serve struck at 12.0s
+        rally_events = [
+            {"index": 1, "start_sec": 10.2, "end_sec": 17.5, "duration_sec": 7.3, "bounces": 2, "shots": 4, "shot_times": [12.0, 13.8, 15.6, 17.2]},
+        ]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(260)]
+        frame_assignments = {}
+        # 8.0s .. 11.9s: doubles pre-serve formation (far deep server + near receiver deep + partner at NVZ)
+        for i in range(80, 120):
+            frame_assignments[i] = [
+                {"id": "Far-1", "side": "far", "speed_ms": 0.25, "court_m": (1.8, 0.9)},
+                {"id": "Far-2", "side": "far", "speed_ms": 0.20, "court_m": (4.2, 1.1)},
+                {"id": "Near-1", "side": "near", "speed_ms": 0.30, "court_m": (4.4, 12.2)},
+                {"id": "Near-2", "side": "near", "speed_ms": 0.25, "court_m": (1.8, 8.2)},
+            ]
+        # 12.0s .. 17.5s: active rally movement
+        for i in range(120, 176):
+            frame_assignments[i] = [
+                {"id": "Far-1", "side": "far", "speed_ms": 1.6, "court_m": (2.2, 4.8)},
+                {"id": "Near-1", "side": "near", "speed_ms": 1.5, "court_m": (3.2, 8.6)},
+            ]
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            audio_hit_times=[12.0, 13.8, 15.6, 17.2],
+            ball_detected_pct=55.0,
+        )
+        self.assertIn("serve_anchor", info["indicators_used"])
+        self.assertEqual(len(fused), 1)
+        self.assertAlmostEqual(fused[0]["start_sec"], 12.0, delta=0.25)
+
+        segs, _ = build_highlight_segments(
+            fused,
+            duration_sec=duration_sec,
+            pre_pad=1.0,
+            post_pad=1.1,
+            merge_gap=0.5,
+        )
+        self.assertEqual(len(segs), 1)
+        self.assertAlmostEqual(segs[0]["start_sec"], 11.0, delta=0.25)
+
+    def test_player_net_retreat_ends_rally_when_ball_flies_off_camera(self) -> None:
+        """When >=2 players walk away from net with ball off-camera, net_retreat_gate halts tail."""
+        duration_sec = 16.0
+        rally_events = [
+            {"index": 1, "start_sec": 2.0, "end_sec": 6.0, "duration_sec": 4.0, "bounces": 1, "shots": 3},
+        ]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(160)]
+        frame_assignments = {}
+        # 6.0s .. 9.5s: both players turn away from net toward baselines at ~1.1 m/s
+        for i in range(60, 96):
+            dt = (i - 60) * 0.1
+            frame_assignments[i] = [
+                {"id": "Near-1", "side": "near", "speed_ms": 1.1, "court_m": (3.0, min(12.2, 8.2 + dt * 1.1))},
+                {"id": "Far-1", "side": "far", "speed_ms": 1.1, "court_m": (2.5, max(1.2, 5.1 - dt * 1.1))},
+            ]
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            ball_detected_pct=55.0,
+        )
+        self.assertIn("net_retreat_gate", info["indicators_used"])
+        self.assertEqual(len(fused), 1)
+        self.assertLessEqual(fused[0]["end_sec"], 7.0, f"Net retreat should cut walking tail: {fused}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

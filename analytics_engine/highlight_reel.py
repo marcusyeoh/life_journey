@@ -244,6 +244,67 @@ def _has_point_over_barrier(
     return False
 
 
+def match_visual_audio_hits(
+    hits: Sequence[float],
+    in_court_ball: Sequence[Tuple[float, float, float]],
+    rally_events: Optional[Sequence[Dict[str, Any]]] = None,
+    in_bounce_times: Optional[Sequence[float]] = None,
+    tol_sec: float = 0.22,
+) -> List[float]:
+    """Filter acoustic paddle pops to those corroborated within +-tol_sec by visual ball impacts."""
+    if not hits:
+        return []
+    visual_times: List[float] = []
+
+    pts = sorted(in_court_ball, key=lambda item: item[0])
+    for i in range(1, len(pts) - 1):
+        t0, x0, y0 = pts[i - 1]
+        t1, x1, y1 = pts[i]
+        t2, x2, y2 = pts[i + 1]
+        dt1 = t1 - t0
+        dt2 = t2 - t1
+        if not (0.03 <= dt1 <= 0.45 and 0.03 <= dt2 <= 0.45):
+            continue
+        vx1, vy1 = (x1 - x0) / dt1, (y1 - y0) / dt1
+        vx2, vy2 = (x2 - x1) / dt2, (y2 - y1) / dt2
+        s1 = math.hypot(vx1, vy1)
+        s2 = math.hypot(vx2, vy2)
+        dir_change = False
+        if s1 >= 1.5 and s2 >= 1.5:
+            cos_sim = (vx1 * vx2 + vy1 * vy2) / (s1 * s2)
+            if cos_sim < 0.55:
+                dir_change = True
+        if dir_change or abs(vy2 - vy1) >= 2.8 or (s2 - s1) >= 3.2:
+            visual_times.append(float(t1))
+
+    for ev in rally_events or []:
+        if not isinstance(ev, dict):
+            continue
+        for st in ev.get("shot_times") or []:
+            try:
+                visual_times.append(float(st))
+            except (TypeError, ValueError):
+                continue
+
+    for tb in in_bounce_times or []:
+        visual_times.append(float(tb))
+
+    if not visual_times:
+        return []
+
+    visual_times.sort()
+    matched: List[float] = []
+    v_ptr = 0
+    n_v = len(visual_times)
+    for h in hits:
+        hv = float(h)
+        while v_ptr < n_v and visual_times[v_ptr] < hv - tol_sec:
+            v_ptr += 1
+        if v_ptr < n_v and abs(visual_times[v_ptr] - hv) <= tol_sec:
+            matched.append(hv)
+    return matched
+
+
 def fuse_rally_activity(
     rally_events: Optional[Sequence[Dict[str, Any]]],
     duration_sec: float,
@@ -316,11 +377,11 @@ def fuse_rally_activity(
             last_in_t = tb
 
     # Precompute moving in-court ball & ball-exit masks (never standalone; ignores dead balls)
+    in_court_ball: List[Tuple[float, float, float]] = []
     ball_in_play_times: List[float] = []
     ball_in_play_mask = np.zeros(n_bins, dtype=bool)
     ball_exit_mask = np.zeros(n_bins, dtype=bool)
     if ball_points:
-        in_court_ball: List[Tuple[float, float, float]] = []
         for pt in ball_points:
             cm = getattr(pt, "court_m", None)
             if cm is None:
@@ -355,12 +416,15 @@ def fuse_rally_activity(
                 ball_in_play_times.append(t_b)
                 _mark_interval(ball_in_play_mask, max(0.0, t_b - 0.15), min(dur_limit, t_b + 0.15), step)
 
-    # Precompute active player footwork/NVZ stance, idle-between-points, & formation-break masks
+    # Precompute active player footwork/NVZ stance, pre-serve formation, net-retreat, & formation-break masks
     player_mask = np.zeros(n_bins, dtype=bool)
     kitchen_mask = np.zeros(n_bins, dtype=bool)
     formation_break_mask = np.zeros(n_bins, dtype=bool)
+    pre_serve_mask = np.zeros(n_bins, dtype=bool)
+    retreat_dead_mask = np.zeros(n_bins, dtype=bool)
     frame_observed_mask = np.zeros(n_bins, dtype=bool)
     low_activity_mask = np.zeros(n_bins, dtype=bool)
+    player_net_dist_tracks: Dict[str, List[Tuple[float, float]]] = {}
     if frame_assignments:
         frame_to_time: Dict[int, float] = {}
         if ball_points:
@@ -402,7 +466,7 @@ def fuse_rally_activity(
             has_nvz_player = False
             has_behind_baseline = False
 
-            for p in plist:
+            for p_idx, p in enumerate(plist):
                 if not isinstance(p, dict):
                     continue
                 cm = p.get("court_m")
@@ -418,6 +482,8 @@ def fuse_rally_activity(
                 if side_key not in ("far", "near"):
                     side_key = "far" if py < 6.7056 else "near"
                 by_side[side_key].append((px, py, spd))
+                p_key = str(p.get("id") or f"{side_key}_{p_idx}")
+                player_net_dist_tracks.setdefault(p_key, []).append((t_sec, abs(py - 6.7056)))
                 if -0.3 <= px <= 6.4 and 1.8 <= py <= 11.6:
                     active_court_players += 1
                     if side_key == "far":
@@ -426,6 +492,27 @@ def fuse_rally_activity(
                         has_near = True
                     if 4.2 <= py <= 9.2:
                         has_nvz_player = True
+
+            # Pre-serve doubles / singles formation detector (stationary server + diagonal receiver)
+            if not is_formation_break and not recent_pop_or_bounce:
+                far_list = by_side["far"]
+                near_list = by_side["near"]
+                far_deep_ready = any(py <= 2.3 and spd < 0.70 for _, py, spd in far_list)
+                near_deep_ready = any(py >= 11.1 and spd < 0.70 for _, py, spd in near_list)
+                far_nvz_ready = any(4.2 <= py <= 6.7 and spd < 0.85 for _, py, spd in far_list)
+                near_nvz_ready = any(6.7 <= py <= 9.2 and spd < 0.85 for _, py, spd in near_list)
+                far_all_back = len(far_list) >= 1 and all(py <= 3.0 for _, py, _ in far_list)
+                near_all_back = len(near_list) >= 1 and all(py >= 10.4 for _, py, _ in near_list)
+                is_doubles_preserve = (
+                    (far_deep_ready and far_all_back and near_nvz_ready)
+                    or (near_deep_ready and near_all_back and far_nvz_ready)
+                )
+                is_singles_preserve = (
+                    far_deep_ready and near_deep_ready and not has_nvz_player
+                )
+                if is_doubles_preserve or is_singles_preserve:
+                    b_c_ps = max(0, min(n_bins - 1, int(round(t_sec / step))))
+                    pre_serve_mask[max(0, b_c_ps - 2) : min(n_bins - 1, b_c_ps + 2) + 1] = True
 
             if not is_formation_break and not recent_pop_or_bounce:
                 for side_pts in by_side.values():
@@ -467,14 +554,56 @@ def fuse_rally_activity(
             elif max(speeds) < 0.65:
                 low_activity_mask[b_lo : b_hi + 1] = True
 
-    # Build auxiliary Point-Alive / Point-Over indicator timeline masks & weighted score (0..100)
-    audio_pop_mask = np.zeros(n_bins, dtype=bool)
-    for h in hits:
-        _mark_interval(audio_pop_mask, max(0.0, h - 0.6), min(dur_limit, h + 0.6), step)
-
     in_bounce_mask = np.zeros(n_bins, dtype=bool)
     for tb in in_bounce_times:
         _mark_interval(in_bounce_mask, max(0.0, tb - 0.05), min(dur_limit, tb + 1.8), step)
+
+    # Post-point net-retreat kinematics (>=2 players actively walking away from net w/o live ball)
+    if player_net_dist_tracks:
+        retreat_counts = np.zeros(n_bins, dtype=np.int16)
+        for track in player_net_dist_tracks.values():
+            if len(track) < 3:
+                continue
+            track.sort(key=lambda item: item[0])
+            retreating_bins: set[int] = set()
+            lo_ptr = 0
+            for t_now, d_now in track:
+                while lo_ptr < len(track) and (t_now - track[lo_ptr][0]) > 0.9:
+                    lo_ptr += 1
+                best_retreat_v = 0.0
+                for j in range(lo_ptr, len(track)):
+                    t_prev, d_prev = track[j]
+                    dt_r = t_now - t_prev
+                    if dt_r < 0.4:
+                        break
+                    rv = (d_now - d_prev) / dt_r
+                    if rv > best_retreat_v:
+                        best_retreat_v = rv
+                if best_retreat_v >= 0.55:
+                    bc = max(0, min(n_bins - 1, int(round(t_now / step))))
+                    for bb in range(max(0, bc - 1), min(n_bins - 1, bc + 1) + 1):
+                        retreating_bins.add(bb)
+            for bb in retreating_bins:
+                retreat_counts[bb] += 1
+
+        retreat_cand = (retreat_counts >= 2) & (~ball_in_play_mask) & (~in_bounce_mask) & (~kitchen_mask)
+        if np.any(retreat_cand):
+            for rs, re in _mask_to_intervals(retreat_cand, step, dur_limit):
+                if (re - rs) >= 0.5:
+                    _mark_interval(retreat_dead_mask, rs + 0.2, re, step)
+
+    has_frame_obs = bool(np.any(frame_observed_mask))
+    audio_hit_rate = float(len(hits)) / max(dur_limit, 1.0)
+    ball_reliable_prelim = bool(rally_events) and (ball_detected_pct is None or float(ball_detected_pct) >= 20.0)
+    noisy_audio_venue = (audio_hit_rate > 0.35 and dur_limit >= 25.0) or (has_frame_obs and audio_hit_rate > 0.45)
+    matched_hits = match_visual_audio_hits(hits, in_court_ball, rally_events, in_bounce_times)
+    visual_audio_match_active = bool(noisy_audio_venue and ball_reliable_prelim and len(in_court_ball) >= 6)
+    active_hits = matched_hits if visual_audio_match_active else hits
+
+    # Build auxiliary Point-Alive / Point-Over indicator timeline masks & weighted score (0..100)
+    audio_pop_mask = np.zeros(n_bins, dtype=bool)
+    for h in active_hits:
+        _mark_interval(audio_pop_mask, max(0.0, h - 0.6), min(dur_limit, h + 0.6), step)
 
     point_over_bounce_mask = np.zeros(n_bins, dtype=bool)
     for t_ov in over_bounce_times:
@@ -501,6 +630,7 @@ def fuse_rally_activity(
         + 25.0 * player_mask.astype(np.float32)
         - 40.0 * point_over_bounce_mask.astype(np.float32)
         - 35.0 * formation_break_mask.astype(np.float32)
+        - 35.0 * retreat_dead_mask.astype(np.float32)
         - 35.0 * ball_exit_mask.astype(np.float32)
         - 30.0 * speech_mask.astype(np.float32)
         - 30.0 * idle_dead_mask.astype(np.float32)
@@ -508,6 +638,7 @@ def fuse_rally_activity(
     has_neg_indicator = (
         point_over_bounce_mask
         | formation_break_mask
+        | retreat_dead_mask
         | ball_exit_mask
         | speech_mask
         | idle_dead_mask
@@ -517,7 +648,6 @@ def fuse_rally_activity(
         has_point_over_signal = True
 
     has_player_mask = bool(np.any(player_mask))
-    has_frame_obs = bool(np.any(frame_observed_mask))
 
     # 1a) Ball trajectory rally anchors (drops dead-time tosses & trims confirmed dead tails)
     for ev in rally_events or []:
@@ -562,9 +692,10 @@ def fuse_rally_activity(
 
     ball_anchor_mask = anchor_mask.copy()
     visual_evidence_mask = ball_anchor_mask | ball_in_play_mask | in_bounce_mask
-    audio_hit_rate = float(len(hits)) / max(dur_limit, 1.0)
     ball_reliable = has_ball_signal and (ball_detected_pct is None or float(ball_detected_pct) >= 20.0)
-    noisy_audio_venue = (audio_hit_rate > 0.35 and dur_limit >= 25.0) or (has_frame_obs and audio_hit_rate > 0.45)
+    if visual_audio_match_active and not ball_reliable:
+        visual_audio_match_active = False
+        active_hits = hits
 
     # 1b) Acoustic paddle-hit bursts gated against adjacent-court bleed
     def _mark_audio_cluster(cluster_hits: List[float]) -> None:
@@ -617,9 +748,9 @@ def fuse_rally_activity(
         _mark_interval(anchor_mask, c_start, c_end, step)
         has_audio_signal = True
 
-    if len(hits) >= 2:
-        cluster: List[float] = [hits[0]]
-        for h in hits[1:]:
+    if len(active_hits) >= 2:
+        cluster: List[float] = [active_hits[0]]
+        for h in active_hits[1:]:
             if (h - cluster[-1]) <= 3.2:
                 cluster.append(h)
             else:
@@ -635,7 +766,7 @@ def fuse_rally_activity(
         loop_changed = False
 
         # 2a-i) Trailing audio continuation (tightly bounded on noisy indoor multi-court venues)
-        if hits and np.any(active_mask):
+        if active_hits and np.any(active_mask):
             max_pop_step = 1.6 if (noisy_audio_venue and has_frame_obs) else 3.4
             max_audio_tail = 1.5 if (noisy_audio_venue and has_frame_obs) else 4.5
             intervals = _mask_to_intervals(active_mask, step, dur_limit)
@@ -651,7 +782,7 @@ def fuse_rally_activity(
                 while changed:
                     changed = False
                     tail_cap = min(cur_end + max_pop_step, vis_end + max_audio_tail)
-                    for h in hits:
+                    for h in active_hits:
                         if cur_end < h <= tail_cap and h >= (s - 0.5):
                             if _has_point_over_barrier(point_over_mask, cur_end, h, step):
                                 continue
@@ -804,8 +935,68 @@ def fuse_rally_activity(
         else:
             merged_intervals.append((s, e))
 
+    # Serve-launch anchor snapping (trims pre-serve bouncing so pre_pad=1.0 lands right before serve)
+    serve_anchors_found = 0
     fused_rallies: List[Dict[str, Any]] = []
     for s, e in merged_intervals:
+        dur = max(0.0, e - s)
+        if dur < 0.25:
+            continue
+        b_pre_lo = max(0, min(n_bins - 1, int(math.floor(max(0.0, s - 3.0) / step))))
+        b_pre_hi = max(b_pre_lo, min(n_bins - 1, int(math.ceil(min(e, s + 2.0) / step)) - 1))
+        has_preserve_near_start = bool(np.any(pre_serve_mask[b_pre_lo : b_pre_hi + 1]))
+
+        if has_preserve_near_start:
+            # Find candidate serve strike times from shot_times, matched_hits, or fast ball launch
+            cand_strikes: List[float] = []
+            for ev in rally_events or []:
+                if not isinstance(ev, dict):
+                    continue
+                ev_s = float(ev.get("start_sec", -1.0))
+                ev_e = float(ev.get("end_sec", ev_s))
+                if ev_e < s - 0.5 or ev_s > e + 0.5:
+                    continue
+                for st in ev.get("shot_times") or []:
+                    try:
+                        tv = float(st)
+                        if s <= tv <= min(e - 0.3, s + 2.8):
+                            cand_strikes.append(tv)
+                    except (TypeError, ValueError):
+                        continue
+            for mh in matched_hits:
+                if max(0.0, s - 0.6) <= mh <= min(e - 0.3, s + 2.8):
+                    cand_strikes.append(mh)
+            for idx_b in range(1, len(in_court_ball)):
+                t_p, x_p, y_p = in_court_ball[idx_b - 1]
+                t_c, x_c, y_c = in_court_ball[idx_b]
+                if t_c < s or t_c > min(e - 0.3, s + 2.8):
+                    continue
+                dt_l = t_c - t_p
+                if 0.03 <= dt_l <= 0.45 and math.hypot(x_c - x_p, y_c - y_p) / dt_l >= 3.0:
+                    cand_strikes.append(t_p)
+
+            if cand_strikes:
+                bs_s = max(0, min(n_bins - 1, int(math.floor(s / step))))
+                bs_e = max(bs_s, min(n_bins - 1, int(math.ceil(min(e, s + 2.8) / step)) - 1))
+                starts_in_preserve = bool(pre_serve_mask[bs_s]) or (
+                    float(np.mean(pre_serve_mask[bs_s : min(bs_e, bs_s + 5) + 1])) >= 0.4
+                )
+                in_window = sorted(tv for tv in cand_strikes if s <= tv <= min(e - 0.3, s + 2.8))
+                pre_window = sorted(tv for tv in cand_strikes if max(0.0, s - 0.6) <= tv < s)
+                if starts_in_preserve and in_window:
+                    # Prefer first strike after pre_serve_mask clears, else earliest strike
+                    snapped = in_window[0]
+                    for tv in in_window:
+                        b_tv = max(0, min(n_bins - 1, int(round(tv / step))))
+                        if not pre_serve_mask[b_tv]:
+                            snapped = tv
+                            break
+                    s = snapped
+                    serve_anchors_found += 1
+                elif pre_window:
+                    s = pre_window[-1]
+                    serve_anchors_found += 1
+
         dur = max(0.0, e - s)
         if dur < 0.25:
             continue
@@ -832,10 +1023,18 @@ def fuse_rally_activity(
         indicators_used.append("court_stance")
     if has_point_over_signal:
         indicators_used.append("point_over_gate")
+    if visual_audio_match_active:
+        indicators_used.append("visual_audio_match")
+    if serve_anchors_found > 0:
+        indicators_used.append("serve_anchor")
+    if np.any(retreat_dead_mask):
+        indicators_used.append("net_retreat_gate")
 
     fusion_info = {
         "signals_used": signals_used,
         "audio_hits_detected": int(len(hits)),
+        "matched_audio_hits": int(len(matched_hits)),
+        "serve_anchors_found": int(serve_anchors_found),
         "indicators_used": indicators_used,
         "bounces_used": int(len(in_bounce_times) + len(over_bounce_times)),
     }
