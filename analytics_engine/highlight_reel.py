@@ -244,6 +244,121 @@ def _has_point_over_barrier(
     return False
 
 
+def filter_serve_validated_rallies(
+    rally_events: Optional[Sequence[Dict[str, Any]]],
+    ball_points: Optional[Sequence[Any]] = None,
+    frame_assignments: Optional[Dict[int, List[Dict[str, Any]]]] = None,
+    bounces: Optional[Sequence[Dict[str, Any]]] = None,
+    duration_sec: float = 0.0,
+) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """Drop mid-court knock-backs and dead-ball tosses lacking serve evidence before scoring & cuts."""
+    events = [dict(ev) for ev in (rally_events or []) if isinstance(ev, dict)]
+    if not events:
+        return [], {"input_count": 0, "kept_count": 0, "dropped_non_serve": 0}
+
+    dur_limit = max(0.0, float(duration_sec or 0.0))
+    frame_to_time: Dict[int, float] = {}
+    ball_obs: List[Tuple[float, float]] = []
+    if ball_points:
+        for pt in ball_points:
+            f_idx = getattr(pt, "frame_idx", None)
+            t_sec = getattr(pt, "time_sec", None)
+            if f_idx is not None and t_sec is not None:
+                frame_to_time[int(f_idx)] = float(t_sec)
+            cm = getattr(pt, "court_m", None)
+            if cm is not None and t_sec is not None and len(cm) >= 2:
+                ym = float(cm[1])
+                if math.isfinite(ym):
+                    ball_obs.append((float(t_sec), ym))
+    ball_obs.sort(key=lambda item: item[0])
+
+    player_obs: List[Tuple[float, float]] = []
+    if frame_assignments:
+        max_fidx = max((int(k) for k in frame_assignments.keys()), default=0)
+        est_fps = 15.0
+        if not frame_to_time and dur_limit > 0.0 and max_fidx > 0 and (max_fidx / 15.0) > dur_limit + 0.5:
+            est_fps = max(1.0, max_fidx / dur_limit)
+        for f_idx, plist in frame_assignments.items():
+            if not plist:
+                continue
+            if int(f_idx) in frame_to_time:
+                t_sec = frame_to_time[int(f_idx)]
+            elif isinstance(plist[0], dict) and "time_sec" in plist[0]:
+                t_sec = float(plist[0]["time_sec"])
+            else:
+                t_sec = float(f_idx) / est_fps
+            for p in plist:
+                if not isinstance(p, dict):
+                    continue
+                cm = p.get("court_m")
+                if cm is None or len(cm) < 2:
+                    continue
+                py = float(cm[1])
+                if math.isfinite(py):
+                    player_obs.append((t_sec, py))
+    player_obs.sort(key=lambda item: item[0])
+    has_player_obs = len(player_obs) > 0
+
+    kept: List[Dict[str, Any]] = []
+    for ev in events:
+        s = max(0.0, float(ev.get("start_sec", 0.0)))
+        e = max(s, float(ev.get("end_sec", s)))
+        dur = max(0.0, e - s)
+        shots = int(ev.get("shots") or 0)
+        net_x = int(ev.get("net_crossings") or 0)
+        bnc = int(ev.get("bounces") or 0)
+
+        # Rule 1: sustained real rally guardrail
+        if net_x >= 3 or shots >= 4 or (dur >= 4.2 and net_x >= 1):
+            kept.append(ev)
+            continue
+
+        # Rule 2: clip started mid-point at t=0
+        if s <= 1.5 and (net_x >= 1 or shots >= 2 or dur >= 1.5):
+            kept.append(ev)
+            continue
+
+        # Rule 3: blatant dead-ball bounce / single toss
+        if net_x == 0 and shots <= 1 and dur < 1.6 and bnc <= 1:
+            continue
+
+        # Rule 4: serve-required gate when player tracking is available
+        if has_player_obs:
+            p_lo = max(0.0, s - 2.5)
+            p_hi = s + 0.6
+            has_baseline_server = any(
+                p_lo <= t_p <= p_hi and (py <= 2.6 or py >= 10.8)
+                for t_p, py in player_obs
+            )
+            b_lo = max(0.0, s - 0.5)
+            b_hi = min(e, s + 2.0)
+            has_backcourt_launch = any(
+                b_lo <= t_b <= b_hi and (ym <= 3.6 or ym >= 9.8)
+                for t_b, ym in ball_obs
+            )
+            if net_x == 0 and not has_baseline_server and dur < 3.0:
+                continue
+            if not has_baseline_server and not has_backcourt_launch:
+                continue
+
+        kept.append(ev)
+
+    # Empty-result safety floor: never wipe out every event on a cropped short clip
+    if not kept:
+        final_events = [dict(ev) for ev in events]
+    else:
+        final_events = kept
+
+    for idx_1, ev in enumerate(final_events, start=1):
+        ev["index"] = idx_1
+
+    return final_events, {
+        "input_count": len(events),
+        "kept_count": len(final_events),
+        "dropped_non_serve": len(events) - len(final_events),
+    }
+
+
 def match_visual_audio_hits(
     hits: Sequence[float],
     in_court_ball: Sequence[Tuple[float, float, float]],

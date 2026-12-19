@@ -22,6 +22,7 @@ from analytics_core import (  # noqa: E402
     canonical_to_canvas_pt,
     canonical_to_canvas_pts,
 )
+from highlight_reel import filter_serve_validated_rallies  # noqa: E402
 from onnx_detectors import (  # noqa: E402
     BallTrackerONNX,
     CourtDetectorONNX,
@@ -116,6 +117,14 @@ def recalibrate_job(job_dir: str, corners_raw: str) -> int:
         movement_summary = movement_tracker.track(records)
     else:
         movement_summary = movement_tracker.build_movement_summary()
+
+    rally_events, _ = filter_serve_validated_rallies(
+        rally_events=rally_events,
+        ball_points=ball_analyzer.points,
+        frame_assignments=movement_tracker.frame_assignments,
+        bounces=bounces_summary.get("events", []),
+        duration_sec=duration_sec,
+    )
 
     scoreboard_summary = compute_rally_scoreboard(
         rally_events=rally_events,
