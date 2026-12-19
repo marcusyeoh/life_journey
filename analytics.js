@@ -938,16 +938,17 @@
     const vidReady = Boolean(state.calibVideoEl && state.calibFrameCaptured && state.calibVideoEl.readyState >= 2);
     const modalOpen = Boolean(el.calibExpandDialog && el.calibExpandDialog.open);
     const nudgeLoupeIdx = (modalOpen && Date.now() < state.calibNudgeLoupeUntil) ? state.calibActivePin : -1;
+    const snap = state.calibFrameCanvas || null;
     drawCourtCalibrationCanvas(
       el.courtCalibCanvas,
-      null,
+      snap,
       state.courtCorners,
       state.calibDragIdx,
       'Loading video frame...',
       {
-        transparentBg: true,
-        videoReady: vidReady,
-        loupeVideoEl: state.calibVideoEl,
+        transparentBg: !snap,
+        videoReady: Boolean(snap) || vidReady,
+        loupeVideoEl: snap || state.calibVideoEl,
         activePinIdx: modalOpen ? state.calibActivePin : -1,
         loupePinIdx: nudgeLoupeIdx,
       }
@@ -1058,19 +1059,95 @@
       updateAnalyzeButtonState();
     };
 
+    let isProbingBlackFrame = false;
+
+    const waitForSeek = (targetSec, timeoutMs = 1500) => new Promise((resolve) => {
+      if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) {
+        resolve();
+        return;
+      }
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(tId);
+        vid.removeEventListener('seeked', finish);
+        resolve();
+      };
+      const tId = setTimeout(finish, timeoutMs);
+      vid.addEventListener('seeked', finish, { once: true });
+      try {
+        vid.currentTime = targetSec;
+      } catch (_) {
+        finish();
+      }
+    });
+
+    const verifyPreviewPixelsAndAutoDetect = async () => {
+      if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
+      isProbingBlackFrame = true;
+      try {
+        let snap = await waitAndCaptureSnapshot(vid, loadSeq, 4);
+        if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
+
+        const dur = state.calibDuration || (Number.isFinite(vid.duration) ? vid.duration : 0);
+        if (!snap && dur > 1.5) {
+          const candidates = [Math.min(3.0, dur * 0.15), Math.min(10.0, dur * 0.35)];
+          for (const tProbe of candidates) {
+            if (Math.abs((vid.currentTime || 0) - tProbe) < 0.3) continue;
+            await waitForSeek(tProbe, 1500);
+            if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
+            snap = await waitAndCaptureSnapshot(vid, loadSeq, 3);
+            if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
+            if (snap) {
+              const pct = Math.min(90, Math.max(0, Math.round(((tProbe / dur) * 100) * 2) / 2));
+              if (el.calibFrameSlider) el.calibFrameSlider.value = String(pct);
+              if (el.calibModalFrameSlider) el.calibModalFrameSlider.value = String(pct);
+              const fmt = formatDuration(tProbe);
+              if (el.calibFrameTime) el.calibFrameTime.textContent = fmt;
+              if (el.calibModalFrameTime) el.calibModalFrameTime.textContent = fmt;
+              break;
+            }
+          }
+        }
+
+        if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
+        if (!snap) {
+          fallbackToDynamicAuto(
+            'Black Preview · Dynamic Auto',
+            'Your browser decoded a black preview frame (common with iPhone/Android 10-bit HDR or HEVC videos on Windows). Switched to Dynamic Auto — your GPU worker decodes it fully, and you can use Re-pin Court after analysis if needed.'
+          );
+          return;
+        }
+
+        state.calibFrameCanvas = snap;
+        state.calibFrameCaptured = true;
+        drawCalibrationOverlay();
+        if (state.courtCalibration === 'manual') {
+          runBrowserCourtAutoDetect();
+        }
+      } finally {
+        isProbingBlackFrame = false;
+      }
+    };
+
     const handleFrameReady = () => {
       if (state.calibLoadSeq !== loadSeq || state.calibVideoEl !== vid) return;
       if (vid.readyState < 2 || !vid.videoWidth) return;
+      if (isProbingBlackFrame) return;
       if (state.calibDecodeGuardTimer) {
         clearTimeout(state.calibDecodeGuardTimer);
         state.calibDecodeGuardTimer = null;
       }
       state.calibFrameCaptured = true;
-      drawCalibrationOverlay();
       if (!autoDetectTriggered && state.courtCalibration === 'manual') {
         autoDetectTriggered = true;
-        runBrowserCourtAutoDetect();
+        verifyPreviewPixelsAndAutoDetect();
+        return;
       }
+      const freshSnap = captureVideoSnapshot(vid);
+      if (freshSnap) state.calibFrameCanvas = freshSnap;
+      drawCalibrationOverlay();
     };
     state.calibOnFrameReady = handleFrameReady;
 
