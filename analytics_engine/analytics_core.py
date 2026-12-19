@@ -772,6 +772,7 @@ class PickleballAnalytics:
         recalibrated_at: Optional[str] = None,
         recalibration_time_sec: Optional[float] = None,
         highlights: Optional[Dict[str, Any]] = None,
+        scoreboard: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Assemble the exact JSON summary schema required by backend and frontend."""
         fps = max(float(processed_fps or self._fps or 15.0), 1e-6)
@@ -931,6 +932,7 @@ class PickleballAnalytics:
                 else None
             ),
             "highlights": highlights,
+            "scoreboard": scoreboard,
             "assets": assets,
         }
 

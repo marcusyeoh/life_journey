@@ -3694,3 +3694,251 @@ dialog.calib-expand-dialog::backdrop {
     width: 72px;
   }
 }
+
+/* Match Scoreboard Card (Rally 15 Serve-to-Win) */
+.scoreboard-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.scoreboard-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.scoreboard-team-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 12px;
+  border-radius: 14px;
+  background: var(--input-bg);
+  border: 1px solid var(--border-gloss);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.scoreboard-team-box.is-winner {
+  border-color: #22c55e;
+  background: rgba(34, 197, 94, 0.10);
+  box-shadow: 0 0 18px rgba(34, 197, 94, 0.20);
+}
+
+.scoreboard-team-top {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.scoreboard-name-input {
+  width: 132px;
+  max-width: 100%;
+  text-align: center;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.scoreboard-name-input:hover,
+.scoreboard-name-input:focus {
+  border-color: var(--border-gloss);
+  background: rgba(255, 255, 255, 0.06);
+  outline: none;
+}
+
+.scoreboard-score-num {
+  font-size: clamp(36px, 6vw, 52px);
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.scoreboard-win-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  background: #16a34a;
+  color: #ffffff;
+}
+
+.scoreboard-vs {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+}
+
+.scoreboard-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.scoreboard-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--input-bg);
+  border: 1px solid var(--border-gloss);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.scoreboard-ctrl select,
+.scoreboard-ctrl input[type="number"] {
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  outline: none;
+}
+
+.scoreboard-ctrl input[type="number"] {
+  width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.scoreboard-check {
+  cursor: pointer;
+}
+
+.scoreboard-check input[type="checkbox"] {
+  accent-color: var(--neon);
+}
+
+.scoreboard-reset-btn {
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+.scoreboard-tip {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.scoreboard-rallies-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.scoreboard-rally-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 999px;
+  border: 1px solid var(--border-gloss);
+  background: var(--input-bg);
+  overflow: hidden;
+  font-size: 12px;
+}
+
+.scoreboard-rally-chip.is-near {
+  border-color: rgba(255, 149, 0, 0.42);
+}
+
+.scoreboard-rally-chip.is-far {
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+.scoreboard-rally-chip.is-override {
+  border-style: dashed;
+}
+
+.scoreboard-rally-seek {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.scoreboard-rally-reason {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.scoreboard-flip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 9px;
+  border: none;
+  border-left: 1px solid var(--border-gloss);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.scoreboard-flip-btn:hover {
+  background: var(--neon);
+  color: #0b0f14;
+}
+
+[data-theme="light"] .scoreboard-team-box,
+[data-theme="light"] .scoreboard-ctrl,
+[data-theme="light"] .scoreboard-rally-chip {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+[data-theme="light"] .scoreboard-team-box.is-winner {
+  background: rgba(34, 197, 94, 0.10);
+  border-color: #16a34a;
+}
+
+[data-theme="light"] .scoreboard-name-input:hover,
+[data-theme="light"] .scoreboard-name-input:focus {
+  background: #ffffff;
+}
+
+[data-theme="light"] .scoreboard-flip-btn {
+  background: rgba(15, 23, 42, 0.05);
+}
+
+@media (max-width: 600px) {
+  .scoreboard-hero {
+    grid-template-columns: 1fr;
+  }
+
+  .scoreboard-vs {
+    text-align: center;
+  }
+}
+
+@media (pointer: coarse) {
+  .scoreboard-rally-seek,
+  .scoreboard-flip-btn,
+  .scoreboard-reset-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
