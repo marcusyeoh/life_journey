@@ -734,6 +734,69 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertEqual(len(fused), 1)
         self.assertLessEqual(fused[0]["end_sec"], 7.2, f"Non-NVZ jog extended past 2.0s cap: {fused}")
 
+    def test_indoor_multicourt_audio_bleed_during_between_point_walking_is_cut(self) -> None:
+        """Dense adjacent-court pops (0.75/s) + baseline walking must not glue rallies or bleed starts."""
+        duration_sec = 60.0
+        rally_events = [
+            {"index": 1, "start_sec": 10.0, "end_sec": 15.0, "duration_sec": 5.0, "bounces": 2, "shots": 5, "net_crossings": 3},
+            {"index": 2, "start_sec": 25.0, "end_sec": 30.0, "duration_sec": 5.0, "bounces": 2, "shots": 5, "net_crossings": 3},
+            {"index": 3, "start_sec": 42.0, "end_sec": 47.0, "duration_sec": 5.0, "bounces": 2, "shots": 5, "net_crossings": 3},
+        ]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(600)]
+        # Players walk/jog at 1.4 m/s near baselines throughout the entire 60s
+        frame_assignments = {
+            i: [
+                {"id": "Near-1", "side": "near", "speed_ms": 1.4, "court_m": (3.0, 11.2)},
+                {"id": "Far-1", "side": "far", "speed_ms": 1.4, "court_m": (2.5, 2.2)},
+            ]
+            for i in range(0, 600)
+        }
+        # Dense indoor multi-court adjacent pops every 1.3s (~45 hits -> 0.75 hits/s)
+        audio_hits = [round(1.0 + k * 1.3, 2) for k in range(45)]
+
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            audio_hit_times=audio_hits,
+            ball_detected_pct=55.0,
+        )
+        self.assertEqual(len(fused), 3, f"Expected 3 separate rallies without bleed, got {fused}")
+        for ev, orig in zip(fused, rally_events):
+            self.assertGreaterEqual(ev["start_sec"], orig["start_sec"] - 0.6, f"Pre-serve bleed: {ev}")
+            self.assertLessEqual(ev["end_sec"], orig["end_sec"] + 1.6, f"Post-point tail bleed: {ev}")
+
+        segs, _ = build_highlight_segments(
+            fused,
+            duration_sec=duration_sec,
+            pre_pad=1.0,
+            post_pad=1.2,
+            merge_gap=0.6,
+            source_rallies=rally_events,
+        )
+        self.assertEqual(len(segs), 3)
+        total_hl = sum(float(s["duration_sec"]) for s in segs)
+        self.assertLessEqual(total_hl, 30.0, f"Expected >=50% dead time removed, got {total_hl}s")
+
+    def test_point_finish_to_one_second_before_serve_cut(self) -> None:
+        """Each clip ends ~1.2s after point finish and resumes ~1.0s before next serve."""
+        duration_sec = 32.0
+        rally_events = [
+            {"index": 1, "start_sec": 5.0, "end_sec": 12.0, "duration_sec": 7.0, "bounces": 2, "shots": 6},
+            {"index": 2, "start_sec": 18.5, "end_sec": 25.0, "duration_sec": 6.5, "bounces": 2, "shots": 5},
+        ]
+        segs, _ = build_highlight_segments(
+            rally_events,
+            duration_sec=duration_sec,
+            pre_pad=1.0,
+            post_pad=1.2,
+            merge_gap=0.6,
+        )
+        self.assertEqual(len(segs), 2)
+        self.assertAlmostEqual(segs[0]["end_sec"], 13.2, delta=0.15)
+        self.assertAlmostEqual(segs[1]["start_sec"], 17.5, delta=0.15)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
