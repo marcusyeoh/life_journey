@@ -1168,9 +1168,9 @@ def run_pipeline(args: argparse.Namespace) -> int:
         hl_segments, rally_reel_map = build_highlight_segments(
             fused_rallies,
             actual_duration_sec,
-            pre_pad=0.8,
-            post_pad=1.5,
-            merge_gap=0.8,
+            pre_pad=1.0,
+            post_pad=1.2,
+            merge_gap=0.6,
             source_rallies=rally_events,
         )
         highlights_meta = render_highlight_reel(
