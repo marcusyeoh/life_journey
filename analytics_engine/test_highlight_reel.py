@@ -998,6 +998,74 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertEqual(stats["dropped_non_serve"], 0)
         self.assertEqual(len(kept), 2)
 
+    def test_segment_rallies_ignores_teleport_out_bounce_and_splits_2_2s_gap(self) -> None:
+        """Teleport spikes (>48 m/s) & OUT bounces don't revive rallies; 2.2s gap splits them."""
+        analyzer = BallTrajectoryAnalyzer(processed_fps=10.0)
+        pts = []
+        # Rally 1: 1.0s .. 3.0s moving cleanly across court (~5 m/s)
+        for i in range(0, 100):
+            t_val = round(i * 0.1, 2)
+            cm = None
+            if 10 <= i <= 30:
+                cm = (3.0, 2.0 + ((i - 10) % 10) * 0.8)
+            elif i == 40:
+                # Single teleport jump (>48 m/s neighbor check)
+                cm = (0.5, 1.0)
+            elif i == 41:
+                cm = (5.8, 12.0)
+            elif 53 <= i <= 75:
+                # Rally 2 starts at 5.3s (2.3s gap after 3.0s)
+                cm = (3.0, 11.0 - ((i - 53) % 10) * 0.8)
+            pts.append(BallPoint(i, t_val, None, None, cm, None))
+        # OUT bounce inside the dead gap (4.2s) must NOT extend/bridge rallies
+        bounces = [{"time_sec": 4.2, "in_bounds": False, "side": "far"}]
+        events = analyzer._segment_rallies(pts, bounces)
+        self.assertEqual(len(events), 2, f"Expected 2 split rallies, got {events}")
+        self.assertLessEqual(events[0]["end_sec"], 3.1)
+        self.assertGreaterEqual(events[1]["start_sec"], 5.2)
+
+    def test_low_ball_pct_18_with_multiple_rallies_keeps_visual_audio_match_active(self) -> None:
+        """With 18% ball recall & >=2 rallies, noisy indoor audio pops must stay visual-gated."""
+        duration_sec = 60.0
+        rally_events = [
+            {"index": 1, "start_sec": 8.0, "end_sec": 13.0, "duration_sec": 5.0, "bounces": 2, "shots": 4, "shot_times": [8.2, 10.0, 11.5, 12.8]},
+            {"index": 2, "start_sec": 26.0, "end_sec": 31.0, "duration_sec": 5.0, "bounces": 2, "shots": 4, "shot_times": [26.2, 28.0, 29.5, 30.8]},
+            {"index": 3, "start_sec": 44.0, "end_sec": 49.0, "duration_sec": 5.0, "bounces": 2, "shots": 4, "shot_times": [44.2, 46.0, 47.5, 48.8]},
+        ]
+        ball_points = []
+        for i in range(600):
+            t_val = round(i * 0.1, 2)
+            cm = None
+            for s_t, e_t in ((8.0, 13.0), (26.0, 31.0), (44.0, 49.0)):
+                if s_t <= t_val <= e_t:
+                    phase = (t_val - s_t) % 2.0
+                    cm = (3.0, 2.0 + (phase * 4.5 if phase < 1.0 else (2.0 - phase) * 4.5))
+                    break
+            ball_points.append(BallPoint(i, t_val, None, None, cm, None))
+        frame_assignments = {
+            i: [
+                {"id": "Near-1", "side": "near", "speed_ms": 1.3, "court_m": (3.0, 10.5)},
+                {"id": "Far-1", "side": "far", "speed_ms": 1.3, "court_m": (2.5, 2.5)},
+            ]
+            for i in range(600)
+        }
+        # ~0.75 hits/s adjacent-court pops across entire 60s
+        audio_hits = sorted(set([round(0.8 + k * 1.35, 2) for k in range(43)] + [8.2, 10.0, 12.8, 26.2, 28.0, 30.8, 44.2, 46.0, 48.8]))
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            audio_hit_times=audio_hits,
+            ball_detected_pct=18.0,
+        )
+        self.assertIn("visual_audio_match", info["indicators_used"])
+        self.assertEqual(len(fused), 3, f"Expected 3 separated rallies, got {fused}")
+        segs, _ = build_highlight_segments(fused, duration_sec=duration_sec, pre_pad=1.0, post_pad=1.1, merge_gap=0.5)
+        self.assertEqual(len(segs), 3)
+        self.assertLessEqual(sum(float(s["duration_sec"]) for s in segs), 30.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

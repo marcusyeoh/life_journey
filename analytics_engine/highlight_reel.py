@@ -319,7 +319,7 @@ def filter_serve_validated_rallies(
             continue
 
         # Rule 3: blatant dead-ball bounce / single toss
-        if net_x == 0 and shots <= 1 and dur < 1.6 and bnc <= 1:
+        if net_x == 0 and shots <= 1 and dur < 2.0 and bnc <= 1:
             continue
 
         # Rule 4: serve-required gate when player tracking is available
@@ -336,6 +336,8 @@ def filter_serve_validated_rallies(
                 b_lo <= t_b <= b_hi and (ym <= 3.6 or ym >= 9.8)
                 for t_b, ym in ball_obs
             )
+            if shots <= 1 and net_x <= 1 and dur < 2.2 and not (bnc >= 1 and has_baseline_server):
+                continue
             if net_x == 0 and not has_baseline_server and dur < 3.0:
                 continue
             if not has_baseline_server and not has_backcourt_launch:
@@ -521,7 +523,8 @@ def fuse_rally_activity(
                     if dt_b > 0.8:
                         break
                     if dt_b >= 0.05:
-                        if math.hypot(x_nb - xm, y_nb - ym) / dt_b >= 0.60:
+                        v_b = math.hypot(x_nb - xm, y_nb - ym) / dt_b
+                        if 0.60 <= v_b <= 48.0:
                             is_moving = True
                             break
                     j += nb_dir
@@ -709,7 +712,9 @@ def fuse_rally_activity(
 
     has_frame_obs = bool(np.any(frame_observed_mask))
     audio_hit_rate = float(len(hits)) / max(dur_limit, 1.0)
-    ball_reliable_prelim = bool(rally_events) and (ball_detected_pct is None or float(ball_detected_pct) >= 20.0)
+    ball_reliable_prelim = bool(rally_events) and (
+        len(rally_events) >= 2 or ball_detected_pct is None or float(ball_detected_pct) >= 12.0
+    )
     noisy_audio_venue = (audio_hit_rate > 0.35 and dur_limit >= 25.0) or (has_frame_obs and audio_hit_rate > 0.45)
     matched_hits = match_visual_audio_hits(hits, in_court_ball, rally_events, in_bounce_times)
     visual_audio_match_active = bool(noisy_audio_venue and ball_reliable_prelim and len(in_court_ball) >= 6)
@@ -807,7 +812,9 @@ def fuse_rally_activity(
 
     ball_anchor_mask = anchor_mask.copy()
     visual_evidence_mask = ball_anchor_mask | ball_in_play_mask | in_bounce_mask
-    ball_reliable = has_ball_signal and (ball_detected_pct is None or float(ball_detected_pct) >= 20.0)
+    ball_reliable = has_ball_signal and (
+        len(rally_events or []) >= 2 or ball_detected_pct is None or float(ball_detected_pct) >= 12.0
+    )
     if visual_audio_match_active and not ball_reliable:
         visual_audio_match_active = False
         active_hits = hits
