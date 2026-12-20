@@ -272,6 +272,11 @@ def filter_serve_validated_rallies(
                     ball_obs.append((float(t_sec), ym))
     ball_obs.sort(key=lambda item: item[0])
 
+    # Build per-0.2s dead-player and engaged-player indicators for physics validation
+    p_step = 0.2
+    dead_player_bins: Dict[int, bool] = {}
+    engaged_player_bins: Dict[int, bool] = {}
+
     player_obs: List[Tuple[float, float]] = []
     player_obs_frames = 0
     if frame_assignments:
@@ -289,46 +294,131 @@ def filter_serve_validated_rallies(
             else:
                 t_sec = float(f_idx) / est_fps
             frame_has_valid = False
+            speeds: List[float] = []
+            off_sideline = False
+            by_side: Dict[str, List[Tuple[float, float, float]]] = {"far": [], "near": []}
             for p in plist:
                 if not isinstance(p, dict):
                     continue
                 cm = p.get("court_m")
                 if cm is None or len(cm) < 2:
                     continue
-                py = float(cm[1])
-                if math.isfinite(py):
+                px, py = float(cm[0]), float(cm[1])
+                spd = float(p.get("speed_ms", 0.0))
+                if math.isfinite(px) and math.isfinite(py):
                     player_obs.append((t_sec, py))
                     frame_has_valid = True
+                    speeds.append(spd)
+                    if px < -0.35 or px > 6.45:
+                        off_sideline = True
+                    side_k = "far" if py < 6.7056 else "near"
+                    by_side[side_k].append((px, py, spd))
             if frame_has_valid:
                 player_obs_frames += 1
+                converged = False
+                for side_pts in by_side.values():
+                    if len(side_pts) >= 2:
+                        for a_i in range(len(side_pts)):
+                            for b_i in range(a_i + 1, len(side_pts)):
+                                x1, y1, s1 = side_pts[a_i]
+                                x2, y2, s2 = side_pts[b_i]
+                                if s1 < 1.1 and s2 < 1.1 and math.hypot(x1 - x2, y1 - y2) < 1.05:
+                                    converged = True
+                                    break
+                            if converged:
+                                break
+                p_bin = int(max(0.0, t_sec) / p_step)
+                if off_sideline or converged or (speeds and max(speeds) < 0.60):
+                    dead_player_bins[p_bin] = True
+                elif speeds and max(speeds) >= 1.15:
+                    engaged_player_bins[p_bin] = True
     player_obs.sort(key=lambda item: item[0])
     avg_players_per_obs = len(player_obs) / max(player_obs_frames, 1)
     has_reliable_player_obs = len(player_obs) > 0 and avg_players_per_obs >= 1.5
+
+    def _compute_deep_nx_from_ball(s_t: float, e_t: float) -> Tuple[int, List[float]]:
+        d_side: Optional[str] = None
+        last_dt = -1e9
+        d_times: List[float] = []
+        t_side: Optional[str] = None
+        last_tt = -1e9
+        t_times: List[float] = []
+        for t_b, ym in ball_obs:
+            if t_b < s_t - 0.15 or t_b > e_t + 0.15:
+                continue
+            ds = "far" if ym <= 5.90 else ("near" if ym >= 7.50 else None)
+            if ds is not None:
+                if d_side is not None and ds != d_side and (t_b - last_dt) >= 0.30:
+                    d_times.append(t_b)
+                    last_dt = t_b
+                d_side = ds
+            ts = "far" if ym <= 6.35 else ("near" if ym >= 7.05 else None)
+            if ts is not None:
+                if t_side is not None and ts != t_side and (t_b - last_tt) >= 0.25:
+                    t_times.append(t_b)
+                    last_tt = t_b
+                t_side = ts
+        return len(d_times), (d_times if d_times else t_times)
 
     kept: List[Dict[str, Any]] = []
     for ev in events:
         s = max(0.0, float(ev.get("start_sec", 0.0)))
         e = max(s, float(ev.get("end_sec", s)))
-        dur = max(0.0, e - s)
         shots = int(ev.get("shots") or 0)
         net_x = int(ev.get("net_crossings") or 0)
         bnc = int(ev.get("bounces") or 0)
 
-        # Rule 1: sustained real rally guardrail
-        if net_x >= 3 or shots >= 4 or (dur >= 4.2 and net_x >= 1):
+        nx_times_raw = ev.get("net_crossing_times")
+        if "deep_net_crossings" in ev and ev.get("deep_net_crossings") is not None:
+            deep_nx = int(ev.get("deep_net_crossings") or 0)
+            nx_times = sorted(float(t) for t in (nx_times_raw or []))
+        else:
+            deep_nx, nx_times = _compute_deep_nx_from_ball(s, e)
+            if isinstance(nx_times_raw, list) and nx_times_raw:
+                nx_times = sorted(float(t) for t in nx_times_raw)
+
+        # Leading/trailing dead-ball trim around verified net crossings
+        if nx_times:
+            if (nx_times[0] - s) > 1.8:
+                s = max(s, nx_times[0] - 1.2)
+            if (e - nx_times[-1]) > 2.2:
+                e = min(e, nx_times[-1] + 1.5)
+        dur = max(0.0, e - s)
+        ev["start_sec"] = round(s, 2)
+        ev["end_sec"] = round(e, 2)
+        ev["duration_sec"] = round(dur, 2)
+
+        in_ball_y = [ym for t_b, ym in ball_obs if (s - 0.15) <= t_b <= (e + 0.15)]
+        y_span = (max(in_ball_y) - min(in_ball_y)) if len(in_ball_y) >= 2 else 0.0
+
+        b0 = int(max(0.0, s) / p_step)
+        b1 = max(b0 + 1, int(math.ceil(e / p_step)))
+        obs_bins = [b for b in range(b0, b1) if b in dead_player_bins or b in engaged_player_bins]
+        dead_frac = (
+            sum(1 for b in obs_bins if dead_player_bins.get(b)) / len(obs_bins)
+            if obs_bins
+            else 0.0
+        )
+
+        # Rule 1: verified real exchange guardrail
+        if (
+            (deep_nx >= 2 and dur >= 1.1)
+            or (net_x >= 3 and dur >= 1.2)
+            or (shots >= 4 and (deep_nx >= 1 or net_x >= 2 or not ball_obs))
+        ):
             kept.append(ev)
             continue
 
         # Rule 2: clip started mid-point at t=0
-        if s <= 1.5 and (net_x >= 1 or shots >= 2 or dur >= 1.5):
+        if s <= 1.5 and (net_x >= 1 or shots >= 2 or dur >= 1.2):
             kept.append(ev)
             continue
 
-        # Rule 3: blatant dead-ball bounce / single toss
-        if net_x == 0 and shots <= 1 and dur < 2.0 and bnc <= 1:
+        # Rule 3: blatant dead-ball bounce / single pickup
+        if net_x == 0 and deep_nx == 0 and shots <= 1 and dur < 2.2 and bnc <= 1:
             continue
 
-        # Rule 4: serve-required gate when player tracking is reliable (>=1.5 players/obs frame)
+        # Rule 4: serve-validated / 1-crossing physics gate when player tracking is reliable
         if has_reliable_player_obs:
             p_lo = max(0.0, s - 2.5)
             p_hi = s + 0.6
@@ -342,10 +432,15 @@ def filter_serve_validated_rallies(
                 b_lo <= t_b <= b_hi and (ym <= 3.6 or ym >= 9.8)
                 for t_b, ym in ball_obs
             )
-            if shots <= 1 and net_x <= 1 and dur < 2.2 and not (bnc >= 1 and has_baseline_server):
+            if deep_nx == 0 and net_x == 0 and ball_obs and dur < 3.5:
                 continue
-            if net_x == 0 and not has_baseline_server and dur < 3.0:
-                continue
+            if net_x <= 1 and shots <= 2:
+                if dur < 1.19:
+                    continue
+                if not has_baseline_server and not has_backcourt_launch:
+                    continue
+                if in_ball_y and (y_span < 5.5 or dead_frac >= 0.60):
+                    continue
             if not has_baseline_server and not has_backcourt_launch:
                 continue
 
@@ -825,243 +920,128 @@ def fuse_rally_activity(
         visual_audio_match_active = False
         active_hits = hits
 
-    # 1b) Acoustic paddle-hit bursts gated against adjacent-court bleed
-    def _mark_audio_cluster(cluster_hits: List[float]) -> None:
-        nonlocal has_audio_signal
-        if len(cluster_hits) < 2:
-            return
-        c_start, c_end = cluster_hits[0], cluster_hits[-1]
-        b0 = max(0, min(n_bins - 1, int(math.floor(c_start / step))))
-        b1 = max(b0, min(n_bins - 1, int(math.ceil(c_end / step)) - 1))
+    # 1b) Choose V3 precision path (high-recall ball) vs low-recall audio-fallback path
+    if ball_reliable:
+        # Path 1 — High-Recall Direct Mode: NO audio tail bloat, NO trailing player-walking bloat.
+        # Keep only clean short IN-bounce finishes (+0.4s) and formation-aware mid-rally dropout bridges.
+        base_intervals = _mask_to_intervals(ball_anchor_mask, step, dur_limit)
+        direct_intervals: List[Tuple[float, float]] = []
+        for s_iv, e_iv in base_intervals:
+            ext_e = e_iv
+            if in_bounce_times:
+                for tb in in_bounce_times:
+                    if e_iv < tb <= min(dur_limit, e_iv + 1.4):
+                        if not _has_point_over_barrier(point_over_mask, e_iv, tb, step):
+                            cand_e = min(dur_limit, tb + 0.4)
+                            if cand_e > ext_e:
+                                ext_e = cand_e
+                                has_bounce_signal = True
+            direct_intervals.append((s_iv, ext_e))
 
-        if ball_reliable:
-            if not bool(np.any(ball_anchor_mask[b0 : b1 + 1])):
+        dead_state_mask = formation_break_mask | idle_dead_mask | retreat_dead_mask
+        merged_intervals: List[Tuple[float, float]] = []
+        for s_iv, e_iv in direct_intervals:
+            if merged_intervals:
+                prev_s, prev_e = merged_intervals[-1]
+                gap = s_iv - prev_e
+                if 0.0 < gap <= 2.3 and not _has_point_over_barrier(point_over_mask, prev_e, s_iv, step):
+                    b0 = max(0, min(n_bins - 1, int(math.floor(prev_e / step))))
+                    b1 = max(b0, min(n_bins - 1, int(math.ceil(s_iv / step)) - 1))
+                    if bool(np.any(kitchen_mask[b0 : b1 + 1])) or (
+                        has_frame_obs
+                        and float(np.mean(dead_state_mask[b0 : b1 + 1])) < 0.45
+                        and float(np.mean(player_mask[b0 : b1 + 1])) >= 0.40
+                    ):
+                        merged_intervals[-1] = (prev_s, max(prev_e, e_iv))
+                        has_player_signal = True
+                        continue
+            merged_intervals.append((s_iv, e_iv))
+    else:
+        # Path 2 — Low-Recall / Audio-Fallback Mode (sparse 640px outdoor/diagonal < 12% recall)
+        def _mark_audio_cluster_fallback(cluster_hits: List[float]) -> None:
+            nonlocal has_audio_signal
+            if len(cluster_hits) < 2:
                 return
-            vis_tail_pad = 1.2 if noisy_audio_venue else 2.2
-            marked_any = False
-            for vs, ve in _mask_to_intervals(ball_anchor_mask, step, dur_limit):
-                if ve < c_start or vs > c_end:
-                    continue
-                clamped_s = max(c_start, max(0.0, vs - 0.5))
-                clamped_e = min(c_end, min(dur_limit, ve + vis_tail_pad))
-                if clamped_s < vs and _has_point_over_barrier(point_over_mask, clamped_s, vs, step):
-                    clamped_s = vs
-                if clamped_e > ve and _has_point_over_barrier(point_over_mask, ve, clamped_e, step):
-                    clamped_e = ve
-                if clamped_e > clamped_s:
-                    _mark_interval(anchor_mask, clamped_s, clamped_e, step)
-                    marked_any = True
-            if marked_any:
+            c_start, c_end = cluster_hits[0], cluster_hits[-1]
+            b0 = max(0, min(n_bins - 1, int(math.floor(c_start / step))))
+            b1 = max(b0, min(n_bins - 1, int(math.ceil(c_end / step)) - 1))
+            if bool(np.any(ball_anchor_mask[b0 : b1 + 1])):
+                _mark_interval(anchor_mask, c_start, c_end, step)
                 has_audio_signal = True
-            return
-
-        if bool(np.any(ball_anchor_mask[b0 : b1 + 1])):
+                return
+            if has_frame_obs:
+                min_hits = 2 if (ball_detected_pct is not None and float(ball_detected_pct) < 20.0) else 3
+                if len(cluster_hits) < min_hits:
+                    return
+                if float(np.mean(point_over_mask[b0 : b1 + 1])) >= 0.25:
+                    return
+                if has_player_mask:
+                    if float(np.mean(player_mask[b0 : b1 + 1])) < 0.40:
+                        return
+                elif float(np.mean(frame_observed_mask[b0 : b1 + 1])) >= 0.50:
+                    return
+            else:
+                if float(np.mean(point_over_mask[b0 : b1 + 1])) >= 0.40:
+                    return
             _mark_interval(anchor_mask, c_start, c_end, step)
             has_audio_signal = True
-            return
-        if has_frame_obs:
-            min_hits = 2 if (ball_detected_pct is not None and float(ball_detected_pct) < 20.0) else 3
-            if len(cluster_hits) < min_hits:
-                return
-            if float(np.mean(point_over_mask[b0 : b1 + 1])) >= 0.25:
-                return
-            if has_player_mask:
-                if float(np.mean(player_mask[b0 : b1 + 1])) < 0.40:
-                    return
-            elif float(np.mean(frame_observed_mask[b0 : b1 + 1])) >= 0.50:
-                return
-        else:
-            if float(np.mean(point_over_mask[b0 : b1 + 1])) >= 0.40:
-                return
-        _mark_interval(anchor_mask, c_start, c_end, step)
-        has_audio_signal = True
 
-    if len(active_hits) >= 2:
-        cluster: List[float] = [active_hits[0]]
-        for h in active_hits[1:]:
-            if (h - cluster[-1]) <= 3.2:
-                cluster.append(h)
-            else:
-                _mark_audio_cluster(cluster)
-                cluster = [h]
-        _mark_audio_cluster(cluster)
+        if len(active_hits) >= 2:
+            cluster: List[float] = [active_hits[0]]
+            for h in active_hits[1:]:
+                if (h - cluster[-1]) <= 3.2:
+                    cluster.append(h)
+                else:
+                    _mark_audio_cluster_fallback(cluster)
+                    cluster = [h]
+            _mark_audio_cluster_fallback(cluster)
 
-    active_mask = anchor_mask.copy()
-    evidence_mask = anchor_mask.copy()
-
-    # 2) Iterative multi-signal continuation loop (audio pops + moving ball + IN-bounces + footwork/NVZ)
-    for _ in range(5):
-        loop_changed = False
-
-        # 2a-i) Trailing audio continuation (tightly bounded on noisy indoor multi-court venues)
-        if active_hits and np.any(active_mask):
-            max_pop_step = 1.6 if (noisy_audio_venue and has_frame_obs) else 3.4
-            max_audio_tail = 1.5 if (noisy_audio_venue and has_frame_obs) else 4.5
-            intervals = _mask_to_intervals(active_mask, step, dur_limit)
-            for s, e in intervals:
-                bs_iv = max(0, min(n_bins - 1, int(math.floor(s / step))))
-                be_iv = max(bs_iv, min(n_bins - 1, int(math.ceil(e / step)) - 1))
-                vis_hits = np.flatnonzero(visual_evidence_mask[bs_iv : be_iv + 1])
-                vis_end = ((bs_iv + int(vis_hits[-1]) + 1) * step) if len(vis_hits) > 0 else e
-                vis_end = min(dur_limit, vis_end)
-
-                cur_end = e
-                changed = True
-                while changed:
-                    changed = False
-                    tail_cap = min(cur_end + max_pop_step, vis_end + max_audio_tail)
+        active_mask = anchor_mask.copy()
+        for _ in range(3):
+            loop_changed = False
+            if active_hits and np.any(active_mask):
+                for s_iv, e_iv in _mask_to_intervals(active_mask, step, dur_limit):
+                    cur_end = e_iv
                     for h in active_hits:
-                        if cur_end < h <= tail_cap and h >= (s - 0.5):
-                            if _has_point_over_barrier(point_over_mask, cur_end, h, step):
-                                continue
-                            if noisy_audio_venue and has_frame_obs and h > vis_end + 1.0:
-                                bh0 = max(0, min(n_bins - 1, int(math.floor(cur_end / step))))
-                                bh1 = max(bh0, min(n_bins - 1, int(math.ceil(h / step)) - 1))
-                                if not bool(np.any(kitchen_mask[bh0 : bh1 + 1])):
-                                    continue
-                            elif has_frame_obs and (h - cur_end) > 1.8:
-                                b0 = max(0, min(n_bins - 1, int(math.floor(cur_end / step))))
-                                b1 = max(b0, min(n_bins - 1, int(math.ceil(h / step)) - 1))
-                                if float(np.mean(player_mask[b0 : b1 + 1])) < 0.35:
-                                    continue
+                        if cur_end < h <= cur_end + 3.4 and not _has_point_over_barrier(point_over_mask, cur_end, h, step):
                             _mark_interval(active_mask, cur_end, h, step)
-                            _mark_interval(evidence_mask, cur_end, h, step)
                             cur_end = min(dur_limit, h)
                             has_audio_signal = True
-                            changed = True
                             loop_changed = True
-
-        # 2a-ii) Moving in-court ball continuation (keeps soft dinks & lobs alive up to 2.4s)
-        if ball_in_play_times and np.any(active_mask):
-            intervals = _mask_to_intervals(active_mask, step, dur_limit)
-            for s, e in intervals:
-                cur_end = e
-                changed = True
-                while changed:
-                    changed = False
+            if ball_in_play_times and np.any(active_mask):
+                for s_iv, e_iv in _mask_to_intervals(active_mask, step, dur_limit):
+                    cur_end = e_iv
                     for bt in ball_in_play_times:
-                        if (s - 0.3) <= bt <= (cur_end + 2.4) and bt > cur_end:
-                            if _has_point_over_barrier(point_over_mask, cur_end, bt, step):
-                                continue
+                        if cur_end < bt <= cur_end + 2.2 and not _has_point_over_barrier(point_over_mask, cur_end, bt, step):
                             _mark_interval(active_mask, cur_end, bt, step)
-                            _mark_interval(evidence_mask, cur_end, bt, step)
-                            _mark_interval(visual_evidence_mask, cur_end, bt, step)
                             cur_end = min(dur_limit, bt)
                             has_ball_signal = True
-                            changed = True
                             loop_changed = True
-
-        # 2a-iii) IN-bounds bounce continuation (never cut while ball is bouncing in play; +1.8s tail)
-        if in_bounce_times and np.any(active_mask):
-            intervals = _mask_to_intervals(active_mask, step, dur_limit)
-            for s, e in intervals:
-                cur_end = e
-                changed = True
-                while changed:
-                    changed = False
-                    for tb in in_bounce_times:
-                        if (s - 0.5) <= tb <= (cur_end + 3.4):
-                            if tb > cur_end and _has_point_over_barrier(point_over_mask, cur_end, tb, step):
-                                continue
-                            ext_to = min(dur_limit, tb + 1.8)
-                            if ext_to > cur_end + 0.05:
-                                _mark_interval(active_mask, cur_end, ext_to, step)
-                                _mark_interval(evidence_mask, cur_end, ext_to, step)
-                                _mark_interval(visual_evidence_mask, cur_end, ext_to, step)
-                                cur_end = ext_to
-                                has_bounce_signal = True
-                                changed = True
-                                loop_changed = True
-
-        # 2b) Active player footwork & kitchen stance (tightened gap bridge & non-NVZ tail)
-        if has_player_mask and np.any(active_mask):
-            max_bridge_gap = 2.4 if ball_reliable else 3.8
-            intervals = _mask_to_intervals(active_mask, step, dur_limit)
-
-            # Bridge mid-rally gaps where players remain actively engaged and no Point-Over barrier fires
-            for (_, e1), (s2, _) in zip(intervals[:-1], intervals[1:]):
-                gap = s2 - e1
-                if 0.0 < gap <= max_bridge_gap and not _has_point_over_barrier(point_over_mask, e1, s2, step):
-                    b0 = max(0, min(n_bins - 1, int(math.floor(e1 / step))))
-                    b1 = max(b0, min(n_bins - 1, int(math.ceil(s2 / step)) - 1))
-                    if noisy_audio_venue and gap > 1.6 and not bool(np.any(kitchen_mask[b0 : b1 + 1])):
-                        continue
-                    seg_pm = player_mask[b0 : b1 + 1]
-                    if len(seg_pm) > 0:
-                        coverage = float(np.mean(seg_pm))
-                        max_dead_run = 0
-                        cur_run = 0
-                        for flag in seg_pm:
-                            if not flag:
-                                cur_run += 1
-                                if cur_run > max_dead_run:
-                                    max_dead_run = cur_run
-                            else:
-                                cur_run = 0
-                        if coverage >= 0.65 and max_dead_run <= 8:
+            if has_player_mask and np.any(active_mask):
+                intervals = _mask_to_intervals(active_mask, step, dur_limit)
+                for (_, e1), (s2, _) in zip(intervals[:-1], intervals[1:]):
+                    gap = s2 - e1
+                    if 0.0 < gap <= 3.6 and not _has_point_over_barrier(point_over_mask, e1, s2, step):
+                        b0 = max(0, min(n_bins - 1, int(math.floor(e1 / step))))
+                        b1 = max(b0, min(n_bins - 1, int(math.ceil(s2 / step)) - 1))
+                        if float(np.mean(player_mask[b0 : b1 + 1])) >= 0.65:
                             _mark_interval(active_mask, e1, s2, step)
                             has_player_signal = True
                             loop_changed = True
+            if not loop_changed:
+                break
 
-            # Extend up to 3.2s for NVZ kitchen dinks, 0.8s (reliable ball) / 2.0s for non-NVZ jogging
-            non_nvz_ext_cap = 0.8 if ball_reliable else 2.0
-            intervals = _mask_to_intervals(active_mask, step, dur_limit)
-            for s, e in intervals:
-                bs_iv = max(0, min(n_bins - 1, int(math.floor(s / step))))
-                be_iv = max(bs_iv, min(n_bins - 1, int(math.ceil(e / step)) - 1))
-                ev_hits = np.flatnonzero(visual_evidence_mask[bs_iv : be_iv + 1])
-                if len(ev_hits) == 0:
-                    ev_hits = np.flatnonzero(evidence_mask[bs_iv : be_iv + 1])
-                ev_end = ((bs_iv + int(ev_hits[-1]) + 1) * step) if len(ev_hits) > 0 else e
-                ev_end = min(dur_limit, ev_end)
-                b_start = max(0, min(n_bins - 1, int(math.floor(ev_end / step))))
-                b_kitchen_end = max(b_start, min(n_bins - 1, int(math.floor(min(dur_limit, ev_end + 3.2) / step))))
-                max_ext = 3.2 if bool(np.any(kitchen_mask[b_start : b_kitchen_end + 1])) else non_nvz_ext_cap
-                if e >= ev_end + max_ext:
-                    continue
-
-                b_limit = max(b_start, min(n_bins - 1, int(math.floor(min(dur_limit, ev_end + max_ext) / step))))
-                last_true = -1
-                dead_streak = 0
-                over_streak = 0
-                for b in range(b_start, b_limit + 1):
-                    if point_over_mask[b]:
-                        over_streak += 1
-                        if over_streak >= 5 or b == b_start:
-                            break
-                        continue
-                    over_streak = 0
-
-                    if player_mask[b]:
-                        last_true = b
-                        dead_streak = 0
-                    else:
-                        dead_streak += 1
-                        if dead_streak > 8:  # > 0.8s stop ends trailing extension
-                            break
-                if last_true > b_start:
-                    ext_end = min(dur_limit, (last_true + 1) * step)
-                    if ext_end > e:
-                        _mark_interval(active_mask, e, ext_end, step)
-                        has_player_signal = True
-                        loop_changed = True
-
-        if not loop_changed:
-            break
-
-    # 2c) Adaptive gap bridge: 1.2s when ball_detected_pct >= 25%, else 2.0s (respects Point-Over)
-    adaptive_gap = 1.2 if (ball_detected_pct is not None and float(ball_detected_pct) >= 25.0) else 2.0
-    raw_intervals = _mask_to_intervals(active_mask, step, dur_limit)
-    merged_intervals: List[Tuple[float, float]] = []
-    for s, e in raw_intervals:
-        if (
-            merged_intervals
-            and (s - merged_intervals[-1][1]) <= adaptive_gap
-            and not _has_point_over_barrier(point_over_mask, merged_intervals[-1][1], s, step)
-        ):
-            merged_intervals[-1] = (merged_intervals[-1][0], max(merged_intervals[-1][1], e))
-        else:
-            merged_intervals.append((s, e))
+        raw_intervals = _mask_to_intervals(active_mask, step, dur_limit)
+        merged_intervals = []
+        for s_iv, e_iv in raw_intervals:
+            if (
+                merged_intervals
+                and (s_iv - merged_intervals[-1][1]) <= 2.0
+                and not _has_point_over_barrier(point_over_mask, merged_intervals[-1][1], s_iv, step)
+            ):
+                merged_intervals[-1] = (merged_intervals[-1][0], max(merged_intervals[-1][1], e_iv))
+            else:
+                merged_intervals.append((s_iv, e_iv))
 
     # Serve-launch anchor snapping (trims pre-serve bouncing so pre_pad=1.0 lands right before serve)
     serve_anchors_found = 0

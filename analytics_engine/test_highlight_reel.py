@@ -309,15 +309,15 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertIn("1", rmap)
 
     def test_player_motion_bridge_and_no_standalone_walking(self) -> None:
-        """3.0s mid-rally dropout with 2.0 m/s players merges; walking alone creates no fake clip."""
+        """2.0s mid-rally dropout with 2.0 m/s players merges; walking alone creates no fake clip."""
         duration_sec = 24.0
         rally_events = [
             {"index": 1, "start_sec": 2.0, "end_sec": 5.0, "duration_sec": 3.0},
-            {"index": 2, "start_sec": 8.0, "end_sec": 11.0, "duration_sec": 3.0},
+            {"index": 2, "start_sec": 7.0, "end_sec": 10.0, "duration_sec": 3.0},
         ]
         ball_points = [BallPoint(i, i * 0.1, None, None, None, None) for i in range(240)]
         frame_assignments = {}
-        for i in range(50, 81):  # 5.0s .. 8.0s mid-rally dropout
+        for i in range(50, 71):  # 5.0s .. 7.0s mid-rally dropout
             frame_assignments[i] = [{"id": "Near-1", "side": "near", "speed_ms": 2.0}]
         for i in range(160, 201):  # 16.0s .. 20.0s dead time walking
             frame_assignments[i] = [{"id": "Near-1", "side": "near", "speed_ms": 2.0}]
@@ -331,8 +331,8 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         )
         self.assertEqual(len(fused), 1, f"Expected merged rally without standalone walking clip, got {fused}")
         self.assertLessEqual(fused[0]["start_sec"], 2.1)
-        self.assertGreaterEqual(fused[0]["end_sec"], 10.9)
-        self.assertLess(fused[0]["end_sec"], 13.5)
+        self.assertGreaterEqual(fused[0]["end_sec"], 9.9)
+        self.assertLessEqual(fused[0]["end_sec"], 10.1)
         self.assertIn("player_motion", info["signals_used"])
 
         segs, rmap = build_highlight_segments(
@@ -429,7 +429,7 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def test_lob_audio_gap_extends_through_smash(self) -> None:
-        """A 3.1s high-lob hangtime gap between audio hits must not split or cut off an ongoing point."""
+        """On low-recall video (<12%), a 3.1s high-lob hangtime gap bridges via audio fallback."""
         duration_sec = 18.0
         rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 5.0, "duration_sec": 3.0}]
         # 3.1s silent hangtime gap between 4.2s lob and 7.3s smash + follow-up at 8.9s
@@ -439,42 +439,42 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
             rally_events=rally_events,
             duration_sec=duration_sec,
             audio_hit_times=audio_hits,
-            ball_detected_pct=55.0,
+            ball_detected_pct=8.0,
         )
         self.assertEqual(len(fused), 1, f"Expected 1 continuous rally through lob, got {fused}")
         self.assertGreaterEqual(fused[0]["end_sec"], 8.9)
         self.assertIn("audio", info["signals_used"])
 
     def test_kitchen_dink_battle_chains_iteratively(self) -> None:
-        """Soft NVZ dinkers (0.5 m/s) during >3.4s ball/audio dropout chain iteratively into final hit."""
+        """On high-recall video, active NVZ kitchen stance bridges two rallies without trailing bloat."""
         duration_sec = 16.0
-        rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 4.5, "duration_sec": 2.5}]
+        rally_events = [
+            {"index": 1, "start_sec": 2.0, "end_sec": 4.5, "duration_sec": 2.5},
+            {"index": 2, "start_sec": 6.6, "end_sec": 8.5, "duration_sec": 1.9},
+        ]
         ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(160)]
         frame_assignments = {}
-        # Both teams at kitchen shuffling softly (0.5 m/s) from 4.5s to 7.6s while ball & audio drop out
-        for i in range(45, 77):
+        # Both teams at kitchen shuffling softly (0.5 m/s) during the 2.1s mid-rally dropout
+        for i in range(45, 67):
             frame_assignments[i] = [
                 {"id": "Far-1", "side": "far", "speed_ms": 0.5, "court_m": (2.5, 5.1)},
                 {"id": "Near-1", "side": "near", "speed_ms": 0.45, "court_m": (3.2, 8.4)},
             ]
-        # Single resumed volley pop at 8.3s (3.8s after 4.5s -> unreachable by audio/adaptive gap alone)
-        audio_hits = [8.3]
 
         fused, info = fuse_rally_activity(
             rally_events=rally_events,
             duration_sec=duration_sec,
             ball_points=ball_points,
             frame_assignments=frame_assignments,
-            audio_hit_times=audio_hits,
             ball_detected_pct=55.0,
         )
-        self.assertEqual(len(fused), 1, f"Expected 1 chained kitchen dink rally, got {fused}")
-        self.assertGreaterEqual(fused[0]["end_sec"], 8.3)
+        self.assertEqual(len(fused), 1, f"Expected 1 bridged kitchen dink rally, got {fused}")
+        self.assertGreaterEqual(fused[0]["end_sec"], 8.5)
+        self.assertLessEqual(fused[0]["end_sec"], 8.6)
         self.assertIn("player_motion", info["signals_used"])
-        self.assertIn("audio", info["signals_used"])
 
     def test_moving_ball_extends_rally_while_dead_ball_ignored(self) -> None:
-        """Slow 0.7 m/s in-court ball flight extends an ongoing rally; stationary dead ball does not."""
+        """On low-recall video (<12%), slow 0.7 m/s ball flight extends rally; dead ball ignored."""
         duration_sec = 16.0
         rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 4.5, "duration_sec": 2.5}]
         ball_points = []
@@ -494,17 +494,17 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
             rally_events=rally_events,
             duration_sec=duration_sec,
             ball_points=ball_points,
-            ball_detected_pct=60.0,
+            ball_detected_pct=8.0,
         )
         self.assertEqual(len(fused), 1, f"Expected 1 rally extended by slow ball flight, got {fused}")
         self.assertGreaterEqual(fused[0]["end_sec"], 7.3)
         self.assertLess(fused[0]["end_sec"], 9.5)
 
     def test_in_bounds_bounce_keeps_rally_alive(self) -> None:
-        """An IN-bounds bounce shortly after rally close extends the clip through bounce + 1.8s."""
+        """An IN-bounds bounce within 1.4s after rally close extends cleanly to bounce + 0.4s."""
         duration_sec = 14.0
         rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 4.0, "duration_sec": 2.0}]
-        bounces = [{"time_sec": 6.2, "in_bounds": True, "side": "near"}]
+        bounces = [{"time_sec": 5.1, "in_bounds": True, "side": "near"}]
 
         fused, info = fuse_rally_activity(
             rally_events=rally_events,
@@ -513,7 +513,7 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
             ball_detected_pct=60.0,
         )
         self.assertEqual(len(fused), 1, f"Expected 1 extended rally on IN bounce, got {fused}")
-        self.assertGreaterEqual(fused[0]["end_sec"], 7.9)
+        self.assertAlmostEqual(fused[0]["end_sec"], 5.5, delta=0.15)
         self.assertIn("in_bounce", info["indicators_used"])
 
     def test_out_bounce_and_formation_break_stops_trailing_extension(self) -> None:
@@ -573,7 +573,7 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertLess(fused_double[0]["end_sec"], 6.6)
         self.assertIn("point_over_gate", info_double["indicators_used"])
 
-        # Same 2 bounces WITH a paddle pop in between -> second bounce IS a valid live shot
+        # Same 2 bounces WITH a paddle pop in between -> second bounce IS a valid live shot (clean +0.4s finish)
         fused_live, info_live = fuse_rally_activity(
             rally_events=rally_events,
             duration_sec=duration_sec,
@@ -582,7 +582,7 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
             ball_detected_pct=60.0,
         )
         self.assertEqual(len(fused_live), 1)
-        self.assertGreaterEqual(fused_live[0]["end_sec"], 6.8)
+        self.assertAlmostEqual(fused_live[0]["end_sec"], 5.5, delta=0.15)
         self.assertIn("in_bounce", info_live["indicators_used"])
 
     def test_adjacent_court_audio_pops_during_idle_dead_time_are_cut(self) -> None:
@@ -1119,6 +1119,60 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         )
         self.assertEqual(stats["dropped_non_serve"], 0)
         self.assertEqual(len(kept), 2)
+
+    def test_v3_net_tape_jitter_has_zero_deep_crossings(self) -> None:
+        """80ms net-tape jitter around y=6.7m must report zero deep_net_crossings."""
+        analyzer = BallTrajectoryAnalyzer(processed_fps=25.0)
+        pts = [
+            BallPoint(i, round(i * 0.04, 2), None, None, (3.0, 6.2 if (i % 2 == 0) else 7.2), None)
+            for i in range(10)
+        ]
+        ev = [{"index": 1, "start_sec": 0.0, "end_sec": 0.36, "duration_sec": 0.36, "bounces": 0}]
+        analyzer._count_rally_shots(pts, ev, [])
+        self.assertEqual(ev[0]["deep_net_crossings"], 0)
+
+    def test_v3_no_trailing_player_walking_bloat_on_high_recall(self) -> None:
+        """On high-recall video, trailing player jogging after rally end adds zero tail bloat."""
+        duration_sec = 20.0
+        rally_events = [
+            {"index": 1, "start_sec": 4.0, "end_sec": 8.0, "duration_sec": 4.0},
+            {"index": 2, "start_sec": 14.0, "end_sec": 18.0, "duration_sec": 4.0},
+        ]
+        frame_assignments = {
+            i: [
+                {"id": "Near-1", "side": "near", "speed_ms": 2.0, "court_m": (3.0, 10.0)},
+                {"id": "Far-1", "side": "far", "speed_ms": 2.0, "court_m": (2.5, 3.0)},
+            ]
+            for i in range(40, 140)
+        }
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            frame_assignments=frame_assignments,
+            ball_detected_pct=55.0,
+        )
+        self.assertEqual(len(fused), 2)
+        self.assertLessEqual(fused[0]["end_sec"], 8.1)
+
+    def test_v3_trims_leading_dead_ball_pickup_before_first_net_crossing(self) -> None:
+        """Leading dead-ball pickup >1.8s before first net crossing trims to ~1.2s before crossing."""
+        raw_rallies = [
+            {
+                "index": 1,
+                "start_sec": 10.0,
+                "end_sec": 19.0,
+                "duration_sec": 9.0,
+                "bounces": 2,
+                "shots": 6,
+                "net_crossings": 4,
+                "deep_net_crossings": 4,
+                "net_crossing_times": [14.0, 15.2, 16.5, 18.0],
+            }
+        ]
+        kept, _ = filter_serve_validated_rallies(raw_rallies, duration_sec=25.0)
+        self.assertEqual(len(kept), 1)
+        self.assertAlmostEqual(kept[0]["start_sec"], 12.8, delta=0.15)
+        self.assertAlmostEqual(kept[0]["end_sec"], 19.0, delta=0.15)
 
 
 if __name__ == "__main__":

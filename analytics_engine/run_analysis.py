@@ -1178,7 +1178,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             fused_rallies,
             actual_duration_sec,
             pre_pad=1.0,
-            post_pad=1.1,
+            post_pad=1.2,
             merge_gap=0.5,
             source_rallies=rally_events,
         )
