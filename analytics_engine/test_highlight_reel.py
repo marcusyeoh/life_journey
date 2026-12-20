@@ -1174,6 +1174,67 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertAlmostEqual(kept[0]["start_sec"], 12.8, delta=0.15)
         self.assertAlmostEqual(kept[0]["end_sec"], 19.0, delta=0.15)
 
+    def test_v3_does_not_chop_live_kitchen_ending_after_last_net_crossing(self) -> None:
+        """Trailing live rally action after last net crossing must never be trimmed away."""
+        raw_rallies = [
+            {
+                "index": 1,
+                "start_sec": 72.08,
+                "end_sec": 79.33,
+                "duration_sec": 7.25,
+                "bounces": 4,
+                "shots": 8,
+                "net_crossings": 5,
+                "deep_net_crossings": 4,
+                "net_crossing_times": [72.4, 73.1, 73.8, 74.3],
+            }
+        ]
+        kept, _ = filter_serve_validated_rallies(raw_rallies, duration_sec=90.0)
+        self.assertEqual(len(kept), 1)
+        self.assertAlmostEqual(kept[0]["end_sec"], 79.33, delta=0.05)
+
+    def test_v3_kitchen_mask_protects_nvz_dink_ending_without_baseline_walking_bloat(self) -> None:
+        """Active NVZ kitchen stance protects <=1.8s tail; baseline jogging adds 0.0s bloat."""
+        duration_sec = 20.0
+        rally_events = [{"index": 1, "start_sec": 2.0, "end_sec": 4.5, "duration_sec": 2.5}]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(200)]
+        # Active NVZ kitchen players from 4.5s to 6.0s
+        nvz_fa = {
+            i: [
+                {"id": "Far-1", "side": "far", "speed_ms": 0.55, "court_m": (2.5, 5.1)},
+                {"id": "Near-1", "side": "near", "speed_ms": 0.50, "court_m": (3.2, 8.4)},
+            ]
+            for i in range(45, 61)
+        }
+        fused_nvz, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=nvz_fa,
+            ball_detected_pct=55.0,
+        )
+        self.assertEqual(len(fused_nvz), 1)
+        self.assertGreaterEqual(fused_nvz[0]["end_sec"], 5.9)
+        self.assertLessEqual(fused_nvz[0]["end_sec"], 6.4)
+
+        # Baseline jogging from 4.5s to 8.0s must NOT extend the rally
+        base_fa = {
+            i: [
+                {"id": "Far-1", "side": "far", "speed_ms": 1.8, "court_m": (2.5, 2.2)},
+                {"id": "Near-1", "side": "near", "speed_ms": 1.8, "court_m": (3.2, 11.2)},
+            ]
+            for i in range(45, 81)
+        }
+        fused_base, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=base_fa,
+            ball_detected_pct=55.0,
+        )
+        self.assertEqual(len(fused_base), 1)
+        self.assertLessEqual(fused_base[0]["end_sec"], 4.6)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

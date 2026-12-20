@@ -672,12 +672,12 @@ class BallTrajectoryAnalyzer:
 
         # Per-frame active classification & adaptive time-based rally hysteresis
         if valid_ratio >= 0.25:
-            close_gap_sec = 1.5
+            close_gap_sec = 2.1
         elif valid_ratio <= 0.10:
             close_gap_sec = 2.6
         else:
             frac = (0.25 - valid_ratio) / (0.25 - 0.10)
-            close_gap_sec = 1.5 + frac * (2.6 - 1.5)
+            close_gap_sec = 2.1 + frac * (2.6 - 2.1)
 
         rallies: List[Tuple[float, float]] = []
         active = False
