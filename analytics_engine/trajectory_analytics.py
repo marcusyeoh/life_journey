@@ -659,7 +659,7 @@ class BallTrajectoryAnalyzer:
                     xs = [c[1][0] for c in c_pts]
                     ys = [c[1][1] for c in c_pts]
                     spread_m = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
-                    if spread_m < 0.85:
+                    if spread_m < 0.95:
                         loitering_arr[i] = True
             elif pt.image is not None:
                 i_pts = [(p.time_sec, p.image) for p in win_slice if p.image is not None]
@@ -671,13 +671,13 @@ class BallTrajectoryAnalyzer:
                         loitering_arr[i] = True
 
         # Per-frame active classification & adaptive time-based rally hysteresis
-        if valid_ratio >= 0.30:
-            close_gap_sec = 1.6
-        elif valid_ratio <= 0.12:
-            close_gap_sec = 2.2
+        if valid_ratio >= 0.25:
+            close_gap_sec = 1.5
+        elif valid_ratio <= 0.10:
+            close_gap_sec = 2.6
         else:
-            frac = (0.30 - valid_ratio) / (0.30 - 0.12)
-            close_gap_sec = 1.6 + frac * (2.2 - 1.6)
+            frac = (0.25 - valid_ratio) / (0.25 - 0.10)
+            close_gap_sec = 1.5 + frac * (2.6 - 1.5)
 
         rallies: List[Tuple[float, float]] = []
         active = False
@@ -698,7 +698,7 @@ class BallTrajectoryAnalyzer:
             s_ms = speed_ms_arr[i]
             s_norm = norm_speed_arr[i]
             fast_motion = (not loitering_arr[i]) and (
-                (s_ms is not None and 1.8 <= s_ms <= 48.0)
+                (s_ms is not None and 2.2 <= s_ms <= 65.0)
                 or (s_ms is None and s_norm is not None and 0.055 <= s_norm <= 4.0)
             )
             near_bounce = any(abs(pt.time_sec - bt) <= 0.35 for bt in bounce_times)
@@ -777,7 +777,10 @@ class BallTrajectoryAnalyzer:
         img_diag = max(img_diag, 1e-6)
 
         net_deadband_m = 0.35
-        min_shot_gap_sec = 0.22
+        min_shot_gap_sec = 0.25
+        deep_far_y_m = 5.90
+        deep_near_y_m = 7.50
+        min_deep_gap_sec = 0.30
 
         for ev in rally_events:
             start_sec = float(ev.get("start_sec", 0.0))
@@ -789,11 +792,15 @@ class BallTrajectoryAnalyzer:
             win_bounces = [bt for bt in bounce_times_all if w_start <= bt <= w_end]
             win_audio = [ta for ta in audio_all if w_start <= ta <= w_end]
 
-            # Step A: Net crossings in calibrated court meters (immune to floor bounces)
+            # Step A: Hysteresis net crossings (tight + deep full-court) in calibrated meters
             crossing_times: List[float] = []
             last_side: Optional[str] = None
             last_side_t: Optional[float] = None
             last_cross_t = -1e9
+            deep_crossing_times: List[float] = []
+            last_deep_side: Optional[str] = None
+            last_deep_side_t: Optional[float] = None
+            last_deep_cross_t = -1e9
 
             for pt in win_pts:
                 if pt.court_m is None:
@@ -804,20 +811,40 @@ class BallTrajectoryAnalyzer:
                 elif ym > NET_Y_M + net_deadband_m:
                     side = "near"
                 else:
-                    continue
+                    side = None
 
-                if last_side is not None and side != last_side:
-                    t_cross = (
-                        0.5 * (last_side_t + pt.time_sec)
-                        if last_side_t is not None
-                        else pt.time_sec
-                    )
-                    if (t_cross - last_cross_t) >= min_shot_gap_sec:
-                        crossing_times.append(round(t_cross, 2))
-                        last_cross_t = t_cross
+                if side is not None:
+                    if last_side is not None and side != last_side:
+                        t_cross = (
+                            0.5 * (last_side_t + pt.time_sec)
+                            if last_side_t is not None
+                            else pt.time_sec
+                        )
+                        if (t_cross - last_cross_t) >= min_shot_gap_sec:
+                            crossing_times.append(round(t_cross, 2))
+                            last_cross_t = t_cross
+                    last_side = side
+                    last_side_t = pt.time_sec
 
-                last_side = side
-                last_side_t = pt.time_sec
+                if ym <= deep_far_y_m:
+                    d_side = "far"
+                elif ym >= deep_near_y_m:
+                    d_side = "near"
+                else:
+                    d_side = None
+
+                if d_side is not None:
+                    if last_deep_side is not None and d_side != last_deep_side:
+                        t_dcross = (
+                            0.5 * (last_deep_side_t + pt.time_sec)
+                            if last_deep_side_t is not None
+                            else pt.time_sec
+                        )
+                        if (t_dcross - last_deep_cross_t) >= min_deep_gap_sec:
+                            deep_crossing_times.append(round(t_dcross, 2))
+                            last_deep_cross_t = t_dcross
+                    last_deep_side = d_side
+                    last_deep_side_t = pt.time_sec
 
             shot_times: List[float] = list(crossing_times)
             last_crossing = crossing_times[-1] if crossing_times else -1e9
@@ -909,6 +936,8 @@ class BallTrajectoryAnalyzer:
                 deduped = [round(start_sec, 2)]
 
             ev["net_crossings"] = int(len(crossing_times))
+            ev["deep_net_crossings"] = int(len(deep_crossing_times))
+            ev["net_crossing_times"] = list(crossing_times)
             ev["shots"] = int(len(deduped))
             ev["shot_times"] = deduped
 
