@@ -328,7 +328,7 @@ def filter_serve_validated_rallies(
                             if converged:
                                 break
                 p_bin = int(max(0.0, t_sec) / p_step)
-                if off_sideline or converged or (speeds and max(speeds) < 0.60):
+                if off_sideline or converged:
                     dead_player_bins[p_bin] = True
                 elif speeds and max(speeds) >= 1.15:
                     engaged_player_bins[p_bin] = True
@@ -377,12 +377,9 @@ def filter_serve_validated_rallies(
             if isinstance(nx_times_raw, list) and nx_times_raw:
                 nx_times = sorted(float(t) for t in nx_times_raw)
 
-        # Leading/trailing dead-ball trim around verified net crossings
-        if nx_times:
-            if (nx_times[0] - s) > 1.8:
-                s = max(s, nx_times[0] - 1.2)
-            if (e - nx_times[-1]) > 2.2:
-                e = min(e, nx_times[-1] + 1.5)
+        # Leading dead-ball pickup trim ONLY (never trim trailing live rally action)
+        if nx_times and (nx_times[0] - s) > 1.8:
+            s = max(s, nx_times[0] - 1.2)
         dur = max(0.0, e - s)
         ev["start_sec"] = round(s, 2)
         ev["end_sec"] = round(e, 2)
@@ -597,6 +594,7 @@ def fuse_rally_activity(
     # Precompute moving in-court ball & ball-exit masks (never standalone; ignores dead balls)
     in_court_ball: List[Tuple[float, float, float]] = []
     ball_in_play_times: List[float] = []
+    fast_ball_times: List[float] = []
     ball_in_play_mask = np.zeros(n_bins, dtype=bool)
     ball_exit_mask = np.zeros(n_bins, dtype=bool)
     if ball_points:
@@ -616,6 +614,7 @@ def fuse_rally_activity(
         in_court_ball.sort(key=lambda item: item[0])
         for idx, (t_b, xm, ym) in enumerate(in_court_ball):
             is_moving = False
+            is_fast = False
             for nb_dir in (-1, 1):
                 j = idx + nb_dir
                 while 0 <= j < len(in_court_ball):
@@ -627,13 +626,17 @@ def fuse_rally_activity(
                         v_b = math.hypot(x_nb - xm, y_nb - ym) / dt_b
                         if 0.60 <= v_b <= 48.0:
                             is_moving = True
-                            break
+                            if v_b >= 1.8:
+                                is_fast = True
+                                break
                     j += nb_dir
-                if is_moving:
+                if is_fast:
                     break
             if is_moving:
                 ball_in_play_times.append(t_b)
                 _mark_interval(ball_in_play_mask, max(0.0, t_b - 0.15), min(dur_limit, t_b + 0.15), step)
+            if is_fast:
+                fast_ball_times.append(t_b)
 
     # Precompute active player footwork/NVZ stance, pre-serve formation, net-retreat, & formation-break masks
     player_mask = np.zeros(n_bins, dtype=bool)
@@ -922,8 +925,9 @@ def fuse_rally_activity(
 
     # 1b) Choose V3 precision path (high-recall ball) vs low-recall audio-fallback path
     if ball_reliable:
-        # Path 1 — High-Recall Direct Mode: NO audio tail bloat, NO trailing player-walking bloat.
-        # Keep only clean short IN-bounce finishes (+0.4s) and formation-aware mid-rally dropout bridges.
+        # Path 1 — High-Recall Direct Mode: NO audio tail bloat, NO baseline walking bloat.
+        # Keep clean IN-bounce finishes (+0.4s), capped fast-ball continuation (<=2.2s),
+        # active NVZ kitchen dink tail protection (<=1.8s), and formation-aware mid-rally bridges.
         base_intervals = _mask_to_intervals(ball_anchor_mask, step, dur_limit)
         direct_intervals: List[Tuple[float, float]] = []
         for s_iv, e_iv in base_intervals:
@@ -936,6 +940,39 @@ def fuse_rally_activity(
                             if cand_e > ext_e:
                                 ext_e = cand_e
                                 has_bounce_signal = True
+            if fast_ball_times:
+                fast_cap = min(dur_limit, e_iv + 2.2)
+                for bt in fast_ball_times:
+                    if bt <= ext_e:
+                        continue
+                    if bt > ext_e + 1.6 or bt > fast_cap:
+                        break
+                    if not _has_point_over_barrier(point_over_mask, ext_e, bt, step):
+                        ext_e = min(fast_cap, bt)
+                        has_ball_signal = True
+            if np.any(kitchen_mask):
+                b_start = max(0, min(n_bins - 1, int(math.floor(ext_e / step))))
+                b_limit = max(
+                    b_start,
+                    min(n_bins - 1, int(math.floor(min(dur_limit, ext_e + 1.8) / step))),
+                )
+                last_k = -1
+                gap_k = 0
+                for b in range(b_start, b_limit + 1):
+                    if point_over_mask[b]:
+                        break
+                    if kitchen_mask[b]:
+                        last_k = b
+                        gap_k = 0
+                    else:
+                        gap_k += 1
+                        if gap_k > 3:
+                            break
+                if last_k >= b_start:
+                    cand_k = min(dur_limit, (last_k + 1) * step)
+                    if cand_k > ext_e:
+                        ext_e = cand_k
+                        has_player_signal = True
             direct_intervals.append((s_iv, ext_e))
 
         dead_state_mask = formation_break_mask | idle_dead_mask | retreat_dead_mask
@@ -944,13 +981,13 @@ def fuse_rally_activity(
             if merged_intervals:
                 prev_s, prev_e = merged_intervals[-1]
                 gap = s_iv - prev_e
-                if 0.0 < gap <= 2.3 and not _has_point_over_barrier(point_over_mask, prev_e, s_iv, step):
+                if 0.0 < gap <= 2.5 and not _has_point_over_barrier(point_over_mask, prev_e, s_iv, step):
                     b0 = max(0, min(n_bins - 1, int(math.floor(prev_e / step))))
                     b1 = max(b0, min(n_bins - 1, int(math.ceil(s_iv / step)) - 1))
                     if bool(np.any(kitchen_mask[b0 : b1 + 1])) or (
                         has_frame_obs
                         and float(np.mean(dead_state_mask[b0 : b1 + 1])) < 0.45
-                        and float(np.mean(player_mask[b0 : b1 + 1])) >= 0.40
+                        and float(np.mean(player_mask[b0 : b1 + 1])) >= 0.35
                     ):
                         merged_intervals[-1] = (prev_s, max(prev_e, e_iv))
                         has_player_signal = True
