@@ -376,6 +376,24 @@ class Wave1GpuAndCourtTests(unittest.TestCase):
         summary_a, _ = PlayerPoseTrackerONNX.summarize_poses_on_court([adj_det], real_H, 3.0)
         self.assertEqual(summary_a["n_players"], 0)
 
+    def test_pose_tracker_missing_knees_never_fabricates_pose_dead(self) -> None:
+        norm_corners = [[0.25, 0.25], [0.75, 0.25], [0.90, 0.90], [0.10, 0.90]]
+        _kps, real_H = CourtDetectorONNX.from_manual_corners(norm_corners, 1280, 720)
+        kps = np.zeros((17, 3), dtype=np.float32)
+        cx, fy = 640.0, 520.0
+        kps[5] = [cx - 18, fy - 120, 0.95]
+        kps[6] = [cx + 18, fy - 120, 0.95]
+        kps[11] = [cx - 14, fy - 70, 0.95]
+        kps[12] = [cx + 14, fy - 70, 0.95]
+        # Knees (13, 14) occluded/missing (conf = 0.0)
+        kps[15] = [cx - 10, fy, 0.95]
+        kps[16] = [cx + 10, fy, 0.95]
+        det = {"conf": 0.9, "box": [cx - 30, fy - 140, cx + 30, fy], "kps": kps}
+        summary, _ = PlayerPoseTrackerONNX.summarize_poses_on_court([det], real_H, 1.0)
+        self.assertEqual(summary["n_players"], 1)
+        self.assertEqual(summary["n_upright"], 0)
+        self.assertFalse(summary["pose_dead"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

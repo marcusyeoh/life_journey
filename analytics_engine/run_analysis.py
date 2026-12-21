@@ -787,7 +787,11 @@ def run_pipeline(args: argparse.Namespace) -> int:
     ref_frame_path = os.path.join(output_dir, "reference_frame.jpg")
     raw_idx = 0
     processed_frames = 0
-    next_sample_at = 0.0
+    sample_dt = 1.0 / max(processed_fps, 1.0)
+    next_sample_sec = 0.0
+    pts_valid = False
+    prev_raw_pts_sec = -1.0
+    last_frame_time_sec = 0.0
     last_emit_t = t_start
 
     # ---------- Pass 1 (0% -> 72%): ONNX Detection + Lightweight Records ----------
@@ -797,12 +801,27 @@ def run_pipeline(args: argparse.Namespace) -> int:
             if not ret:
                 break
 
-            if raw_idx + 1e-6 < next_sample_at:
+            raw_pts_sec = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0) / 1000.0
+            if raw_idx == 0:
+                frame_pts_sec = raw_pts_sec if (0.0 <= raw_pts_sec < 1.0) else 0.0
+                prev_raw_pts_sec = frame_pts_sec
+            elif raw_pts_sec > prev_raw_pts_sec + 1e-4 and (raw_pts_sec - prev_raw_pts_sec) <= 5.0:
+                pts_valid = True
+                frame_pts_sec = raw_pts_sec
+                prev_raw_pts_sec = raw_pts_sec
+            elif pts_valid:
+                frame_pts_sec = prev_raw_pts_sec + (1.0 / max(src_fps, 1.0))
+                prev_raw_pts_sec = frame_pts_sec
+            else:
+                frame_pts_sec = raw_idx / max(src_fps, 1.0)
+
+            if frame_pts_sec + 1e-4 < next_sample_sec:
                 raw_idx += 1
                 continue
-            next_sample_at += frame_step
+            while next_sample_sec <= frame_pts_sec + 1e-4:
+                next_sample_sec += sample_dt
 
-            if (raw_idx / src_fps) > MAX_DURATION_SEC:
+            if frame_pts_sec > MAX_DURATION_SEC:
                 cap.release()
                 emit({"type": "error", "message": "Video exceeds 5 minute maximum duration."})
                 return 1
@@ -852,7 +871,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 processed_frames == 0 or (processed_frames % pose_interval == 0)
             ):
                 pose_feat, pose_prev_wrists = pose_tracker.extract_court_pose_features(
-                    frame, H, processed_frames / processed_fps, prev_wrists=pose_prev_wrists
+                    frame, H, frame_pts_sec, prev_wrists=pose_prev_wrists
                 )
                 pose_timeline.append(pose_feat)
 
@@ -869,7 +888,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 FrameRecord(
                     raw_idx=raw_idx,
                     processed_idx=processed_frames,
-                    time_sec=processed_frames / processed_fps,
+                    time_sec=frame_pts_sec,
                     keypoints=(kps.copy() if kps is not None else None),
                     canvas_kpts=(canvas_kpts.copy() if canvas_kpts is not None else None),
                     players=players,
@@ -879,6 +898,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 )
             )
 
+            last_frame_time_sec = frame_pts_sec
             processed_frames += 1
             raw_idx += 1
 
@@ -990,8 +1010,18 @@ def run_pipeline(args: argparse.Namespace) -> int:
     summary_path = os.path.join(output_dir, "summary.json")
     telemetry_path = os.path.join(output_dir, "telemetry.json")
 
+    actual_duration_sec = max(duration_sec, last_frame_time_sec + sample_dt)
+    render_fps = (
+        round(processed_frames / actual_duration_sec, 3)
+        if (
+            actual_duration_sec > 1.0
+            and processed_frames > 10
+            and abs((processed_frames / actual_duration_sec) - processed_fps) > 0.25
+        )
+        else processed_fps
+    )
     writer = cv2.VideoWriter(
-        raw_video_path, cv2.VideoWriter_fourcc(*"mp4v"), processed_fps, (out_w, out_h)
+        raw_video_path, cv2.VideoWriter_fourcc(*"mp4v"), render_fps, (out_w, out_h)
     )
     if not writer.isOpened():
         emit({"type": "error", "message": "Failed to initialize video writer."})
@@ -1143,9 +1173,6 @@ def run_pipeline(args: argparse.Namespace) -> int:
         writer.release()
 
     analytics.finalize()
-    actual_duration_sec = (
-        duration_sec if duration_sec > 0 else (raw_idx / max(src_fps, 1.0))
-    )
 
     # ---------- Transcode (92% -> 100%) ----------
     emit({"type": "progress", "stage": "transcoding", "percent": 94.0, "eta_sec": 3.0})

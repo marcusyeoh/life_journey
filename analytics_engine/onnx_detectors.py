@@ -472,8 +472,8 @@ class PlayerPoseTrackerONNX:
         frame: np.ndarray,
         H: Optional[np.ndarray],
         time_sec: float,
-        prev_wrists: Optional[Dict[str, Tuple[float, float, List[np.ndarray]]]] = None,
-    ) -> Tuple[Dict[str, Any], Dict[str, Tuple[float, float, List[np.ndarray]]]]:
+        prev_wrists: Optional[Dict[str, Tuple[Any, ...]]] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, Tuple[float, float, float, List[np.ndarray]]]]:
         """Detect on-court players and compute crouch/stance/wrist-swing biomechanics."""
         if H is None:
             return (
@@ -498,8 +498,8 @@ class PlayerPoseTrackerONNX:
         dets: Sequence[Dict[str, Any]],
         H: Optional[np.ndarray],
         time_sec: float,
-        prev_wrists: Optional[Dict[str, Tuple[float, float, List[np.ndarray]]]] = None,
-    ) -> Tuple[Dict[str, Any], Dict[str, Tuple[float, float, List[np.ndarray]]]]:
+        prev_wrists: Optional[Dict[str, Tuple[Any, ...]]] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, Tuple[float, float, float, List[np.ndarray]]]]:
         """Filter poses strictly to our court via homography H and summarize posture state."""
         if H is None or not dets:
             return (
@@ -516,7 +516,7 @@ class PlayerPoseTrackerONNX:
             )
 
         prev_map = prev_wrists or {}
-        new_wrists: Dict[str, Tuple[float, float, List[np.ndarray]]] = {}
+        new_wrists: Dict[str, Tuple[float, float, float, List[np.ndarray]]] = {}
         n_players = 0
         n_athletic = 0
         n_upright = 0
@@ -584,7 +584,8 @@ class PlayerPoseTrackerONNX:
                 k_angles.append(cls._joint_angle_deg(lh[:2], lk[:2], la[:2]))
             if rh[2] >= 0.25 and rk[2] >= 0.25 and ra[2] >= 0.25:
                 k_angles.append(cls._joint_angle_deg(rh[:2], rk[:2], ra[:2]))
-            min_knee = min(k_angles) if k_angles else 170.0
+            has_knee = bool(k_angles)
+            min_knee = min(k_angles) if has_knee else 170.0
 
             stance_r = (
                 abs(float(la[0] - ra[0])) / torso_len
@@ -603,27 +604,35 @@ class PlayerPoseTrackerONNX:
             w_vel = 0.0
             best_d = 1.8
             matched_prev: Optional[List[np.ndarray]] = None
-            for pxm, pym, pws in prev_map.values():
+            matched_dt = 0.2
+            for entry in prev_map.values():
+                if len(entry) == 4:
+                    prev_t, pxm, pym, pws = entry
+                    cand_dt = max(0.08, min(1.0, float(time_sec) - float(prev_t)))
+                else:
+                    pxm, pym, pws = entry
+                    cand_dt = 0.2
                 dd = float(np.hypot(xm - pxm, ym - pym))
                 if dd < best_d:
                     best_d = dd
                     matched_prev = pws
+                    matched_dt = cand_dt
             if matched_prev and wrist_pts:
                 dists = [
                     min(float(np.linalg.norm(wp - pwp)) for pwp in matched_prev)
                     for wp in wrist_pts
                 ]
-                w_vel = max(dists) / torso_len
+                w_vel = (max(dists) / torso_len) * (0.2 / matched_dt)
             if wrist_pts:
                 pid_key = f"{int(round(xm * 1.2))}_{int(round(ym * 0.8))}"
-                new_wrists[pid_key] = (xm, ym, wrist_pts)
+                new_wrists[pid_key] = (float(time_sec), xm, ym, wrist_pts)
 
             is_athletic = (
-                (min_knee < 154.0)
-                or (stance_r >= 0.55 and ready_w)
-                or (w_vel >= 1.5)
+                (min_knee < 152.0)
+                or (stance_r >= 0.62 and ready_w and min_knee < 163.0)
+                or (w_vel >= 2.2)
             )
-            is_upright = (min_knee >= 160.0) and (stance_r < 0.50) and (w_vel < 1.1)
+            is_upright = has_knee and (min_knee >= 160.0) and (stance_r < 0.55) and (w_vel < 1.4)
 
             n_players += 1
             if is_athletic:

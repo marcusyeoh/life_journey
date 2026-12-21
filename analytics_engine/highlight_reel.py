@@ -642,6 +642,8 @@ def fuse_rally_activity(
     # Precompute active player footwork/NVZ stance, athletic burst, pre-serve formation, net-retreat, & formation-break masks
     player_mask = np.zeros(n_bins, dtype=bool)
     player_burst_mask = np.zeros(n_bins, dtype=bool)
+    raw_player_burst_mask = np.zeros(n_bins, dtype=bool)
+    raw_player_active_mask = np.zeros(n_bins, dtype=bool)
     kitchen_mask = np.zeros(n_bins, dtype=bool)
     formation_break_mask = np.zeros(n_bins, dtype=bool)
     pre_serve_mask = np.zeros(n_bins, dtype=bool)
@@ -758,8 +760,25 @@ def fuse_rally_activity(
             b_hi = min(n_bins - 1, b_center + 2)
             frame_observed_mask[b_lo : b_hi + 1] = True
 
+            # Record generous-bounds player motion/bursts BEFORE baseline-tight formation_break short-circuit
+            if max(speeds) >= 1.35 or sum(1 for spd in speeds if spd >= 0.75) >= 2:
+                has_generous_player = any(
+                    isinstance(p, dict)
+                    and p.get("court_m")
+                    and len(p["court_m"]) >= 2
+                    and -0.8 <= float(p["court_m"][0]) <= 6.9
+                    and -1.2 <= float(p["court_m"][1]) <= 14.8
+                    for p in plist
+                )
+                if has_generous_player:
+                    raw_player_active_mask[b_lo : b_hi + 1] = True
+                    if max(speeds) >= 2.2:
+                        raw_player_burst_mask[b_lo : b_hi + 1] = True
+
             if is_formation_break and not recent_pop_or_bounce:
                 formation_break_mask[b_lo : b_hi + 1] = True
+                if max(speeds) < 0.65:
+                    low_activity_mask[b_lo : b_hi + 1] = True
                 continue
 
             is_active_footwork = (max(speeds) >= 1.35) or (sum(1 for spd in speeds if spd >= 0.75) >= 2)
@@ -822,6 +841,7 @@ def fuse_rally_activity(
 
     # Build 0.1s YOLO11n-pose biomechanics masks (athletic crouch/swing vs upright idle)
     pose_athletic_mask = np.zeros(n_bins, dtype=bool)
+    pose_engaged_mask = np.zeros(n_bins, dtype=bool)
     pose_dead_mask = np.zeros(n_bins, dtype=bool)
     has_pose_signal = bool(pose_timeline)
     has_pose_used = False
@@ -832,9 +852,15 @@ def fuse_rally_activity(
             tp = float(pf["time_sec"])
             if not (0.0 <= tp <= dur_limit):
                 continue
-            if int(pf.get("n_athletic", 0) or 0) >= 1:
-                _mark_interval(pose_athletic_mask, max(0.0, tp - 0.25), min(dur_limit, tp + 0.25), step)
-            elif pf.get("pose_dead") and int(pf.get("n_players", 0) or 0) > 0:
+            n_pl = int(pf.get("n_players", 0) or 0)
+            n_ath = int(pf.get("n_athletic", 0) or 0)
+            n_up = int(pf.get("n_upright", 0) or 0)
+            if n_ath >= 1:
+                _mark_interval(pose_athletic_mask, max(0.0, tp - 0.18), min(dur_limit, tp + 0.18), step)
+                _mark_interval(pose_engaged_mask, max(0.0, tp - 0.25), min(dur_limit, tp + 0.25), step)
+            elif n_pl > 0 and n_up == 0:
+                _mark_interval(pose_engaged_mask, max(0.0, tp - 0.25), min(dur_limit, tp + 0.25), step)
+            elif pf.get("pose_dead") and n_pl > 0:
                 _mark_interval(pose_dead_mask, max(0.0, tp - 0.25), min(dur_limit, tp + 0.25), step)
 
     audio_hit_rate = float(len(hits)) / max(dur_limit, 1.0)
@@ -956,56 +982,263 @@ def fuse_rally_activity(
             & (~pose_athletic_active if has_pose_signal else np.ones(n_bins, dtype=bool))
         )
 
-        # Static floor-ball suppression: ignore bounces & fast ball dots inside confirmed dead lulls
+        # Single-Side Dead-Ball / Serve-Prep Mask: physically dead ball stretches only
+        # (baseline confinement, low-span bouncing/rolling, or silent single-side wait)
+        single_side_dead_mask = np.zeros(n_bins, dtype=bool)
+        if in_court_ball:
+            has_audio_track = len(hits) > 0
+            st_start: Optional[float] = None
+            st_end: Optional[float] = None
+            st_side: Optional[str] = None
+            st_min_y = 0.0
+            st_max_y = 0.0
+            st_count = 0
+
+            def _flush_single_side() -> None:
+                if (
+                    st_start is None
+                    or st_end is None
+                    or st_side is None
+                    or st_count < 6
+                    or (st_end - st_start) < 2.8
+                ):
+                    return
+                span_dur = st_end - st_start
+                is_baseline_confined = (
+                    (st_max_y <= 4.4 and st_min_y >= -0.5 and (st_max_y - st_min_y) <= 3.2)
+                    or (st_min_y >= 9.0 and (st_max_y - st_min_y) <= 4.5)
+                )
+                is_low_span = (span_dur >= 3.0) and ((st_max_y - st_min_y) <= 3.2)
+                hits_inside = (
+                    sum(1 for h in hits if (st_start + 0.3) <= h <= (st_end - 0.3))
+                    if has_audio_track
+                    else 99
+                )
+                is_silent_wait = has_audio_track and (span_dur >= 3.4) and (hits_inside <= 1)
+                if is_baseline_confined or is_low_span or is_silent_wait:
+                    _mark_interval(
+                        single_side_dead_mask,
+                        min(dur_limit, st_start + 0.3),
+                        max(st_start + 0.3, st_end - 0.3),
+                        step,
+                    )
+
+            for tb, _, ym in in_court_ball:
+                side_b: Optional[str] = None
+                if ym < 6.35:
+                    side_b = "far"
+                elif ym > 7.05:
+                    side_b = "near"
+                if st_start is None or st_end is None:
+                    st_start = tb
+                    st_end = tb
+                    st_side = side_b
+                    st_min_y = ym
+                    st_max_y = ym
+                    st_count = 1
+                elif (tb - st_end) > 1.8 or (
+                    side_b is not None and st_side is not None and side_b != st_side
+                ):
+                    _flush_single_side()
+                    st_start = tb
+                    st_end = tb
+                    st_side = side_b
+                    st_min_y = ym
+                    st_max_y = ym
+                    st_count = 1
+                else:
+                    if st_side is None and side_b is not None:
+                        st_side = side_b
+                    st_end = tb
+                    if ym < st_min_y:
+                        st_min_y = ym
+                    if ym > st_max_y:
+                        st_max_y = ym
+                    st_count += 1
+            _flush_single_side()
+
+            # Sub-stretch baseline confinement pass (catches e.g. 55..57.9s behind baseline; protects far overhead volleys)
+            bc_start: Optional[float] = None
+            bc_end: Optional[float] = None
+            bc_zone: Optional[str] = None
+            bc_min_y = 0.0
+            bc_max_y = 0.0
+            bc_count = 0
+
+            def _flush_baseline_confined() -> None:
+                if (
+                    bc_start is None
+                    or bc_end is None
+                    or bc_zone is None
+                    or bc_count < 6
+                    or (bc_end - bc_start) < 2.6
+                ):
+                    return
+                span_bc = bc_max_y - bc_min_y
+                if bc_zone == "far_base" and (bc_min_y < -0.5 or span_bc > 3.2):
+                    return
+                if bc_zone == "near_base" and span_bc > 4.5:
+                    return
+                _mark_interval(
+                    single_side_dead_mask,
+                    min(dur_limit, bc_start + 0.3),
+                    max(bc_start + 0.3, bc_end - 0.7),
+                    step,
+                )
+
+            for tb, _, ym in in_court_ball:
+                z_b: Optional[str] = "far_base" if ym <= 4.4 else ("near_base" if ym >= 9.0 else None)
+                if z_b is None:
+                    _flush_baseline_confined()
+                    bc_start = None
+                    bc_end = None
+                    bc_zone = None
+                    bc_count = 0
+                elif bc_start is None or bc_end is None or z_b != bc_zone or (tb - bc_end) > 1.8:
+                    _flush_baseline_confined()
+                    bc_start = tb
+                    bc_end = tb
+                    bc_zone = z_b
+                    bc_min_y = ym
+                    bc_max_y = ym
+                    bc_count = 1
+                else:
+                    bc_end = tb
+                    if ym < bc_min_y:
+                        bc_min_y = ym
+                    if ym > bc_max_y:
+                        bc_max_y = ym
+                    bc_count += 1
+            _flush_baseline_confined()
+
+        dead_ball_or_lull_mask = dead_lull_mask | single_side_dead_mask
+
+        # Static floor-ball & serve-prep suppression: ignore bounces & fast ball dots inside confirmed dead lulls
         def _in_dead_lull(t_val: float) -> bool:
+            bi = max(0, min(n_bins - 1, int(round(t_val / step))))
+            if single_side_dead_mask[bi]:
+                return True
             if not has_frame_obs:
                 return False
-            bi = max(0, min(n_bins - 1, int(round(t_val / step))))
-            return bool(dead_lull_mask[bi])
+            return bool(dead_ball_or_lull_mask[bi])
 
         eff_in_bounces = [tb for tb in in_bounce_times if not _in_dead_lull(tb)]
         eff_fast_balls = [bt for bt in fast_ball_times if not _in_dead_lull(bt)]
 
-        # Internal Dead-Pause Splitter: split >=12s merged blobs across >=2.2s dead lull with 0 net crossings
+        def _has_net_flip_in(ls: float, le: float) -> bool:
+            sides_in = [
+                ("far" if ym < 6.35 else "near")
+                for tb, _, ym in in_court_ball
+                if ls <= tb <= le and (ym < 6.35 or ym > 7.05)
+            ]
+            return any(sides_in[k] != sides_in[k - 1] for k in range(1, len(sides_in)))
+
+        def _is_orphan_single_side_stub(st0: float, st1: float) -> bool:
+            if (st1 - st0) >= 1.8:
+                return False
+            nx_deep = 0
+            prev_side: Optional[str] = None
+            prev_tb: Optional[float] = None
+            prev_ym: Optional[float] = None
+            for tb, _, ym in in_court_ball:
+                if not (st0 <= tb <= st1 and (ym <= 5.90 or ym >= 7.50)):
+                    continue
+                cur_side = "far" if ym <= 5.90 else "near"
+                if prev_side is not None and prev_tb is not None and prev_ym is not None:
+                    dt_s = tb - prev_tb
+                    if dt_s > 0.0 and abs(ym - prev_ym) / dt_s > 65.0:
+                        # Skip impossible teleport transitions between pickup & background balls
+                        prev_side = cur_side
+                        prev_tb = tb
+                        prev_ym = ym
+                        continue
+                    if cur_side != prev_side:
+                        nx_deep += 1
+                prev_side = cur_side
+                prev_tb = tb
+                prev_ym = ym
+            hits_in_stub = sum(1 for h in hits if st0 <= h <= st1)
+            if (st1 - st0) < 0.9 and hits_in_stub < 2:
+                return True
+            if nx_deep >= 2:
+                return False
+            return (hits_in_stub < 2) or (nx_deep < 2)
+
+        def _split_interval_on_mask(
+            seg_s: float,
+            seg_e: float,
+            mask: np.ndarray,
+            min_blob_dur: float,
+            min_run_dur: float,
+            edge_pad: float,
+        ) -> List[Tuple[float, float]]:
+            if (seg_e - seg_s) < min_blob_dur:
+                return [(seg_s, seg_e)]
+            b_scan0 = max(0, min(n_bins - 1, int(math.floor((seg_s + edge_pad) / step))))
+            b_scan1 = max(b_scan0, min(n_bins - 1, int(math.ceil((seg_e - edge_pad) / step))))
+            if b_scan1 <= b_scan0:
+                return [(seg_s, seg_e)]
+            pieces: List[Tuple[float, float]] = []
+            cur_start = seg_s
+            run_b0: Optional[int] = None
+            for b in range(b_scan0, b_scan1 + 1):
+                is_run = bool(mask[b]) and (b < b_scan1)
+                if is_run:
+                    if run_b0 is None:
+                        run_b0 = b
+                elif run_b0 is not None:
+                    run_dur = (b - run_b0) * step
+                    if run_dur >= min_run_dur:
+                        ls = run_b0 * step
+                        le = b * step
+                        if not _has_net_flip_in(ls, le):
+                            if ls - cur_start >= 0.5:
+                                pieces.append((cur_start, ls))
+                            cur_start = le
+                    run_b0 = None
+            if seg_e - cur_start >= 0.5:
+                pieces.append((cur_start, seg_e))
+            return pieces
+
+        # Internal Dead-Pause Splitter: strip/split single-side serve-prep ball-bouncing & dead lulls
         raw_base_intervals = _mask_to_intervals(ball_anchor_mask, step, dur_limit)
         base_intervals: List[Tuple[float, float]] = []
         for s_iv, e_iv in raw_base_intervals:
-            if has_frame_obs and (e_iv - s_iv) >= 12.0:
-                scan_s = s_iv + 2.0
-                scan_e = e_iv - 2.0
-                b_scan0 = max(0, min(n_bins - 1, int(math.floor(scan_s / step))))
-                b_scan1 = max(b_scan0, min(n_bins - 1, int(math.ceil(scan_e / step))))
-                cur_start = s_iv
-                run_b0: Optional[int] = None
-                for b in range(b_scan0, b_scan1 + 1):
-                    is_lull = bool(dead_lull_mask[b]) and (b < b_scan1)
-                    if is_lull:
-                        if run_b0 is None:
-                            run_b0 = b
-                    elif run_b0 is not None:
-                        lull_dur = (b - run_b0) * step
-                        if lull_dur >= 2.2:
-                            ls = run_b0 * step
-                            le = b * step
-                            # Confirm zero net crossings inside the dead lull before splitting
-                            sides_in_lull = [
-                                ("far" if ym < 6.35 else "near")
-                                for tb, _, ym in in_court_ball
-                                if ls <= tb <= le and (ym < 6.35 or ym > 7.05)
-                            ]
-                            has_net_flip = any(
-                                sides_in_lull[k] != sides_in_lull[k - 1]
-                                for k in range(1, len(sides_in_lull))
-                            )
-                            if not has_net_flip:
-                                if ls - cur_start >= 0.5:
-                                    base_intervals.append((cur_start, ls))
-                                cur_start = le
-                        run_b0 = None
-                if e_iv - cur_start >= 0.5:
-                    base_intervals.append((cur_start, e_iv))
-            else:
-                base_intervals.append((s_iv, e_iv))
+            cur_s, cur_e = s_iv, e_iv
+            modified_by_ss = False
+            if np.any(single_side_dead_mask):
+                b0_trim = max(0, min(n_bins - 1, int(math.floor(cur_s / step))))
+                b1_trim = max(b0_trim, min(n_bins - 1, int(math.ceil(cur_e / step)) - 1))
+                while b0_trim <= b1_trim and single_side_dead_mask[b0_trim]:
+                    b0_trim += 1
+                while b1_trim >= b0_trim and single_side_dead_mask[b1_trim]:
+                    b1_trim -= 1
+                if b0_trim > b1_trim:
+                    continue
+                new_s = max(cur_s, b0_trim * step)
+                new_e = min(cur_e, (b1_trim + 1) * step)
+                if new_s > cur_s + 1e-6 or new_e < cur_e - 1e-6:
+                    modified_by_ss = True
+                    cur_s, cur_e = new_s, new_e
+
+            ss_pieces = _split_interval_on_mask(
+                cur_s, cur_e, single_side_dead_mask, min_blob_dur=5.0, min_run_dur=2.0, edge_pad=0.0
+            )
+            if len(ss_pieces) > 1:
+                modified_by_ss = True
+
+            for ps, pe in ss_pieces:
+                if has_frame_obs:
+                    lull_pieces = _split_interval_on_mask(
+                        ps, pe, dead_lull_mask, min_blob_dur=12.0, min_run_dur=2.2, edge_pad=2.0
+                    )
+                else:
+                    lull_pieces = [(ps, pe)]
+                for ls, le in lull_pieces:
+                    if modified_by_ss and _is_orphan_single_side_stub(ls, le):
+                        continue
+                    if le - ls >= 0.5:
+                        base_intervals.append((ls, le))
 
         direct_intervals: List[Tuple[float, float]] = []
         for s_iv, e_iv in base_intervals:
@@ -1051,15 +1284,21 @@ def fuse_rally_activity(
                     if cand_k > ext_e:
                         ext_e = cand_k
                         has_player_signal = True
-            # Pose-protected blurry-ball continuation (stays alive when athletes stay crouched/swinging/bursting)
+            # Pose-protected blurry-ball continuation (stays alive when athletes stay crouched/swinging)
             if has_pose_signal or np.any(player_burst_mask):
-                pose_live_cue = pose_athletic_active | kitchen_mask | player_burst_mask
+                pose_live_cue = (
+                    (pose_athletic_active | kitchen_mask)
+                    if has_pose_signal
+                    else player_burst_mask
+                )
                 b_p_start = max(0, min(n_bins - 1, int(math.floor(ext_e / step))))
                 p_cap_t = min(dur_limit, ext_e + 9.0, e_iv + 10.0)
                 b_p_limit = max(b_p_start, min(n_bins - 1, int(math.floor(p_cap_t / step))))
                 last_p = -1
                 over_run = 0
                 dead_run = 0
+                retreat_run = 0
+                ss_run = 0
                 quiet_run = 0
                 for b in range(b_p_start, b_p_limit + 1):
                     if point_over_mask[b]:
@@ -1068,6 +1307,18 @@ def fuse_rally_activity(
                             break
                     else:
                         over_run = 0
+                    if retreat_dead_mask[b]:
+                        retreat_run += 1
+                        if retreat_run >= 4:
+                            break
+                    else:
+                        retreat_run = 0
+                    if single_side_dead_mask[b]:
+                        ss_run += 1
+                        if ss_run >= 4:
+                            break
+                    else:
+                        ss_run = 0
                     if pose_dead_mask[b] and low_activity_mask[b]:
                         dead_run += 1
                         if dead_run >= 8:
@@ -1079,7 +1330,7 @@ def fuse_rally_activity(
                         quiet_run = 0
                     else:
                         quiet_run += 1
-                        if quiet_run >= 12:
+                        if quiet_run >= 5:
                             break
                 if last_p >= b_p_start:
                     cand_p = min(dur_limit, (last_p + 1) * step)
@@ -1088,25 +1339,101 @@ def fuse_rally_activity(
                         if has_pose_signal:
                             has_pose_used = True
                         has_player_signal = True
+            # Prevent post_pad=1.3 from spilling into confirmed single_side_dead_mask
+            if np.any(single_side_dead_mask):
+                b_ss0 = max(0, min(n_bins - 1, int(math.floor(ext_e / step))))
+                b_ss1 = max(b_ss0, min(n_bins - 1, int(math.floor(min(dur_limit, ext_e + 0.4) / step))))
+                if bool(np.any(single_side_dead_mask[b_ss0 : b_ss1 + 1])):
+                    ext_e = max(s_iv + 0.5, ext_e - 0.7)
             direct_intervals.append((s_iv, ext_e))
 
+        # Ball-Blackout Live-Rally Recovery (pose engaged/athletic + burst + sparse ball + audio pop cluster)
+        if has_pose_signal and has_frame_obs and len(hits) >= 2:
+            hard_dead_bo = (
+                point_over_bounce_mask
+                | retreat_dead_mask
+                | speech_mask
+                | idle_dead_mask
+                | single_side_dead_mask
+                | pose_dead_mask
+            )
+            blackout_cand = (
+                (~ball_anchor_mask)
+                & (~hard_dead_bo)
+                & (pose_engaged_mask | kitchen_mask)
+                & (player_mask | raw_player_active_mask | raw_player_burst_mask)
+            )
+            if np.any(blackout_cand):
+                bc_bridged = blackout_cand.copy()
+                gap_run = 0
+                in_on = False
+                for b in range(n_bins):
+                    if blackout_cand[b]:
+                        if in_on and 0 < gap_run <= 6:
+                            bc_bridged[b - gap_run : b] = True
+                        in_on = True
+                        gap_run = 0
+                    elif in_on:
+                        gap_run += 1
+                min_bo_hits = 3 if noisy_audio_venue else 2
+                recovered_any = False
+                for bs, be in _mask_to_intervals(bc_bridged, step, dur_limit):
+                    if (be - bs) < 1.8:
+                        continue
+                    ball_pts_in = sum(1 for tb, _, _ in in_court_ball if bs <= tb <= be)
+                    if ball_pts_in > 3:
+                        continue
+                    hits_in = sorted(h for h in hits if (bs - 0.5) <= h <= (be + 0.5))
+                    if len(hits_in) < min_bo_hits:
+                        continue
+                    if not any(
+                        (hits_in[k] - hits_in[k - 1]) <= 1.6 for k in range(1, len(hits_in))
+                    ):
+                        continue
+                    b0_bo = max(0, min(n_bins - 1, int(math.floor(bs / step))))
+                    b1_bo = max(b0_bo, min(n_bins - 1, int(math.ceil(be / step)) - 1))
+                    if not bool(np.any(raw_player_burst_mask[b0_bo : b1_bo + 1])):
+                        continue
+                    if float(np.mean(pose_athletic_mask[b0_bo : b1_bo + 1])) < 0.30:
+                        continue
+                    rec_s = max(0.0, min(bs, hits_in[0]))
+                    rec_e = min(dur_limit, max(be, hits_in[-1]))
+                    direct_intervals.append((rec_s, rec_e))
+                    recovered_any = True
+                if recovered_any:
+                    direct_intervals.sort(key=lambda iv: iv[0])
+                    has_pose_used = True
+                    has_player_signal = True
+                    has_audio_signal = True
+
         dead_state_mask = formation_break_mask | idle_dead_mask | retreat_dead_mask
+        hard_dead_merge = (
+            point_over_bounce_mask | retreat_dead_mask | idle_dead_mask | single_side_dead_mask
+        )
         merged_intervals: List[Tuple[float, float]] = []
         for s_iv, e_iv in direct_intervals:
             if merged_intervals:
                 prev_s, prev_e = merged_intervals[-1]
                 gap = s_iv - prev_e
-                if 0.0 < gap <= 2.5 and not _has_point_over_barrier(point_over_mask, prev_e, s_iv, step):
+                if 0.0 < gap <= 2.5:
                     b0 = max(0, min(n_bins - 1, int(math.floor(prev_e / step))))
                     b1 = max(b0, min(n_bins - 1, int(math.ceil(s_iv / step)) - 1))
-                    if bool(np.any(kitchen_mask[b0 : b1 + 1])) or (
-                        has_frame_obs
-                        and float(np.mean(dead_state_mask[b0 : b1 + 1])) < 0.45
-                        and float(np.mean(player_mask[b0 : b1 + 1])) >= 0.35
-                    ):
-                        merged_intervals[-1] = (prev_s, max(prev_e, e_iv))
-                        has_player_signal = True
-                        continue
+                    blocked_by_hard_dead = bool(np.any(hard_dead_merge[b0 : b1 + 1]))
+                    blocked_by_po = _has_point_over_barrier(
+                        point_over_mask, prev_e, s_iv, step
+                    ) and not bool(np.any(audio_pop_mask[b0 : b1 + 1]))
+                    if not blocked_by_hard_dead and not blocked_by_po:
+                        if bool(np.any(kitchen_mask[b0 : b1 + 1])) or (
+                            has_frame_obs
+                            and float(np.mean(dead_state_mask[b0 : b1 + 1])) < 0.45
+                            and float(np.mean(player_mask[b0 : b1 + 1])) >= 0.35
+                        ) or (
+                            bool(np.any(audio_pop_mask[b0 : b1 + 1]))
+                            and bool(np.any(raw_player_burst_mask[b0 : b1 + 1]))
+                        ):
+                            merged_intervals[-1] = (prev_s, max(prev_e, e_iv))
+                            has_player_signal = True
+                            continue
             merged_intervals.append((s_iv, e_iv))
     else:
         # Path 2 — Low-Recall / Audio-Fallback Mode (sparse 640px outdoor/diagonal < 12% recall)
@@ -1648,6 +1975,7 @@ def render_highlight_reel(
     filename = os.path.basename(output_path) or "Highlights.mp4"
     orig_dur = round(max(0.0, float(duration_sec or 0.0)), 2)
     signals_used = list((fusion_info or {}).get("signals_used", []))
+    indicators_used = list((fusion_info or {}).get("indicators_used", []))
     audio_hits_detected = int((fusion_info or {}).get("audio_hits_detected", 0))
 
     def _fail(reason: str) -> Dict[str, Any]:
@@ -1663,6 +1991,7 @@ def render_highlight_reel(
             "time_saved_pct": 0.0,
             "audio_preserved": False,
             "signals_used": signals_used,
+            "indicators_used": indicators_used,
             "audio_hits_detected": audio_hits_detected,
             "segments": [],
             "rally_reel_map": {},
@@ -1746,6 +2075,7 @@ def render_highlight_reel(
         "time_saved_pct": saved_pct,
         "audio_preserved": bool(audio_preserved),
         "signals_used": signals_used,
+        "indicators_used": indicators_used,
         "audio_hits_detected": audio_hits_detected,
         "segments": public_segments,
         "rally_reel_map": final_map,

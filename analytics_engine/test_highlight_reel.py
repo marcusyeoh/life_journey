@@ -1309,6 +1309,155 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertLessEqual(fused[0]["end_sec"], 64.5)
         self.assertGreaterEqual(fused[1]["start_sec"], 67.5)
 
+    def test_single_side_serve_prep_ball_bouncing_splits_merged_blob(self) -> None:
+        """Ball visibly tracked on near side (67.5..72.0s) splits merged blob even if crouched."""
+        duration_sec = 92.0
+        rally_events = [{"index": 1, "start_sec": 58.0, "end_sec": 86.0, "duration_sec": 28.0}]
+        ball_points = []
+        for i in range(920):
+            t_v = round(i * 0.1, 2)
+            cm = None
+            if 58.0 <= t_v <= 66.5 or 72.5 <= t_v <= 86.0:
+                # Active net-crossing rallies
+                cm = (3.0, 3.0 if (i // 8) % 2 == 0 else 10.5)
+            elif 67.5 <= t_v <= 72.0:
+                # Serve-prep ball bouncing behind near baseline on ONE side only
+                cm = (2.5, 11.5 + 2.0 * abs(math.sin(t_v * 3.0)))
+            ball_points.append(BallPoint(i, t_v, None, None, cm, None))
+        frame_assignments = {}
+        pose_timeline = []
+        for i in range(580, 861):
+            t_v = round(i * 0.1, 2)
+            frame_assignments[i] = [
+                {"id": "Far-1", "side": "far", "speed_ms": 1.6, "court_m": (2.5, 4.6)},
+                {"id": "Near-1", "side": "near", "speed_ms": 0.6 if 67.5 <= t_v <= 72.0 else 1.5, "court_m": (3.2, 11.8)},
+            ]
+            if i % 2 == 0:
+                # Even with crouched knee (n_athletic=1) during serve prep, ball stays on one side -> split!
+                pose_timeline.append({"time_sec": t_v, "n_players": 2, "n_athletic": 1, "n_upright": 1, "pose_dead": False})
+
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            ball_detected_pct=55.0,
+            pose_timeline=pose_timeline,
+        )
+        self.assertEqual(len(fused), 2, f"Expected serve-prep single-side ball bouncing to split blob: {fused}")
+        self.assertLessEqual(fused[0]["end_sec"], 68.0)
+        self.assertGreaterEqual(fused[1]["start_sec"], 71.5)
+
+    def test_upright_walkoff_and_paddle_tap_does_not_extend_rally_tail(self) -> None:
+        """Upright players walking fast (maxP=3.0 m/s) after rally end do NOT extend the tail."""
+        duration_sec = 92.0
+        rally_events = [
+            {"index": 1, "start_sec": 72.0, "end_sec": 86.2, "duration_sec": 14.2},
+            {"index": 2, "start_sec": 12.0, "end_sec": 18.0, "duration_sec": 6.0},
+        ]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(920)]
+        frame_assignments = {}
+        pose_timeline = []
+        # 86.4..90.5s: upright paddle-tap & fast walk-off (maxP=3.0 m/s, pose_dead=True, n_athletic=0)
+        for i in range(864, 906):
+            t_v = round(i * 0.1, 2)
+            frame_assignments[i] = [
+                {"id": "Far-1", "side": "far", "speed_ms": 2.4, "court_m": (2.5, 4.0)},
+                {"id": "Near-1", "side": "near", "speed_ms": 3.0, "court_m": (3.2, 10.5)},
+            ]
+            if i % 2 == 0:
+                pose_timeline.append({"time_sec": t_v, "n_players": 2, "n_athletic": 0, "n_upright": 2, "pose_dead": True})
+
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            ball_detected_pct=55.0,
+            pose_timeline=pose_timeline,
+        )
+        self.assertEqual(len(fused), 2, f"Expected 2 rallies: {fused}")
+        self.assertLessEqual(fused[1]["end_sec"], 86.8, f"Upright walk-off extended rally tail: {fused[1]}")
+
+    def test_ball_blackout_live_rally_recovered_by_pose_motion_and_audio(self) -> None:
+        """0 ball frames at 42..46s with athletic pose + burst + 4 audio hits recovers rally; 0..10s upright stays cut."""
+        duration_sec = 60.0
+        rally_events = [
+            {"index": 1, "start_sec": 12.0, "end_sec": 18.0, "duration_sec": 6.0},
+            {"index": 2, "start_sec": 28.0, "end_sec": 33.0, "duration_sec": 5.0},
+        ]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(600)]
+        frame_assignments = {}
+        pose_timeline = []
+        # 0..10s: dead upright wait
+        for i in range(0, 101):
+            t_v = round(i * 0.1, 2)
+            frame_assignments[i] = [
+                {"id": "Far-1", "side": "far", "speed_ms": 0.3, "court_m": (2.5, 3.0)},
+                {"id": "Near-1", "side": "near", "speed_ms": 0.3, "court_m": (3.2, 10.5)},
+            ]
+            if i % 2 == 0:
+                pose_timeline.append({"time_sec": t_v, "n_players": 2, "n_athletic": 0, "n_upright": 2, "pose_dead": True})
+        # 42..46s: true ball blackout live rally (athletic crouch + sprint burst + audio hits)
+        for i in range(420, 461):
+            t_v = round(i * 0.1, 2)
+            spd = 2.8 if 43.0 <= t_v <= 44.5 else 1.6
+            frame_assignments[i] = [
+                {"id": "Far-1", "side": "far", "speed_ms": spd, "court_m": (2.5, 4.2)},
+                {"id": "Near-1", "side": "near", "speed_ms": 1.5, "court_m": (3.2, 9.5)},
+            ]
+            if i % 2 == 0:
+                pose_timeline.append({"time_sec": t_v, "n_players": 2, "n_athletic": 2, "n_upright": 0, "pose_dead": False})
+        audio_hits = [42.0, 42.9, 43.9, 44.7]
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            audio_hit_times=audio_hits,
+            ball_detected_pct=55.0,
+            pose_timeline=pose_timeline,
+        )
+        self.assertEqual(len(fused), 3, f"Expected blackout rally at 42..46s recovered: {fused}")
+        self.assertTrue(any(41.5 <= r["start_sec"] <= 42.6 and 44.5 <= r["end_sec"] <= 46.8 for r in fused), f"Unexpected recovered rally bounds: {fused}")
+        self.assertFalse(any(r["start_sec"] < 10.0 for r in fused), f"Dead wait 0..10s must stay cut: {fused}")
+        self.assertIn("pose_posture", info["indicators_used"])
+
+    def test_far_side_overhead_volley_is_not_cut_as_single_side_dead(self) -> None:
+        """Far-side overhead volleys projecting y=-2.0..4.2m (span 6.2m) must NOT be cut."""
+        duration_sec = 40.0
+        rally_events = [
+            {"index": 1, "start_sec": 12.0, "end_sec": 18.0, "duration_sec": 6.0},
+            {"index": 2, "start_sec": 29.4, "end_sec": 33.2, "duration_sec": 3.8},
+        ]
+        ball_points = []
+        for i in range(400):
+            t_v = round(i * 0.1, 2)
+            cm = None
+            if 29.4 <= t_v <= 29.9:
+                cm = (3.0, 10.5 if i % 2 == 0 else 1.5)
+            elif 30.0 <= t_v <= 33.2:
+                # High far-side overhead volley projecting y=-2.0..4.2m (span 6.2m)
+                cm = (3.0, -2.0 + 6.2 * abs(math.sin(t_v * 2.1)))
+            ball_points.append(BallPoint(i, t_v, None, None, cm, None))
+        frame_assignments = {
+            i: [
+                {"id": "Far-1", "side": "far", "speed_ms": 3.5, "court_m": (2.5, 4.5)},
+                {"id": "Near-1", "side": "near", "speed_ms": 2.8, "court_m": (3.2, 8.5)},
+            ]
+            for i in range(290, 336)
+        }
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            ball_detected_pct=55.0,
+        )
+        self.assertEqual(len(fused), 2, f"Far-side overhead volley rally must not be dropped: {fused}")
+        self.assertGreaterEqual(fused[1]["end_sec"], 32.8)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
