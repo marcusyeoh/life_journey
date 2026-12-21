@@ -529,8 +529,9 @@ def fuse_rally_activity(
     ball_detected_pct: Optional[float] = None,
     bounces: Optional[Sequence[Dict[str, Any]]] = None,
     speech_intervals: Optional[Sequence[Tuple[float, float]]] = None,
+    pose_timeline: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Fuse rally trajectories, paddle pops, bounces, speech, and footwork/NVZ stance."""
+    """Fuse rally trajectories, paddle pops, bounces, speech, footwork/NVZ stance, and player pose."""
     dur_limit = max(0.0, float(duration_sec or 0.0))
     hits = sorted(
         float(t) for t in (audio_hit_times or [])
@@ -638,8 +639,9 @@ def fuse_rally_activity(
             if is_fast:
                 fast_ball_times.append(t_b)
 
-    # Precompute active player footwork/NVZ stance, pre-serve formation, net-retreat, & formation-break masks
+    # Precompute active player footwork/NVZ stance, athletic burst, pre-serve formation, net-retreat, & formation-break masks
     player_mask = np.zeros(n_bins, dtype=bool)
+    player_burst_mask = np.zeros(n_bins, dtype=bool)
     kitchen_mask = np.zeros(n_bins, dtype=bool)
     formation_break_mask = np.zeros(n_bins, dtype=bool)
     pre_serve_mask = np.zeros(n_bins, dtype=bool)
@@ -761,6 +763,8 @@ def fuse_rally_activity(
                 continue
 
             is_active_footwork = (max(speeds) >= 1.35) or (sum(1 for spd in speeds if spd >= 0.75) >= 2)
+            if max(speeds) >= 2.2:
+                player_burst_mask[b_lo : b_hi + 1] = True
             is_kitchen_engaged = (
                 (not is_active_footwork)
                 and max(speeds) >= 0.42
@@ -815,6 +819,24 @@ def fuse_rally_activity(
                     _mark_interval(retreat_dead_mask, rs + 0.2, re, step)
 
     has_frame_obs = bool(np.any(frame_observed_mask))
+
+    # Build 0.1s YOLO11n-pose biomechanics masks (athletic crouch/swing vs upright idle)
+    pose_athletic_mask = np.zeros(n_bins, dtype=bool)
+    pose_dead_mask = np.zeros(n_bins, dtype=bool)
+    has_pose_signal = bool(pose_timeline)
+    has_pose_used = False
+    if pose_timeline:
+        for pf in pose_timeline:
+            if not isinstance(pf, dict) or "time_sec" not in pf:
+                continue
+            tp = float(pf["time_sec"])
+            if not (0.0 <= tp <= dur_limit):
+                continue
+            if int(pf.get("n_athletic", 0) or 0) >= 1:
+                _mark_interval(pose_athletic_mask, max(0.0, tp - 0.25), min(dur_limit, tp + 0.25), step)
+            elif pf.get("pose_dead") and int(pf.get("n_players", 0) or 0) > 0:
+                _mark_interval(pose_dead_mask, max(0.0, tp - 0.25), min(dur_limit, tp + 0.25), step)
+
     audio_hit_rate = float(len(hits)) / max(dur_limit, 1.0)
     ball_reliable_prelim = bool(rally_events) and (
         len(rally_events) >= 2 or ball_detected_pct is None or float(ball_detected_pct) >= 12.0
@@ -925,24 +947,80 @@ def fuse_rally_activity(
 
     # 1b) Choose V3 precision path (high-recall ball) vs low-recall audio-fallback path
     if ball_reliable:
-        # Path 1 — High-Recall Direct Mode: NO audio tail bloat, NO baseline walking bloat.
-        # Keep clean IN-bounce finishes (+0.4s), capped fast-ball continuation (<=2.2s),
-        # active NVZ kitchen dink tail protection (<=1.8s), and formation-aware mid-rally bridges.
-        base_intervals = _mask_to_intervals(ball_anchor_mask, step, dur_limit)
+        # Path 1 — High-Recall Direct Mode + PB Vision Pose Protection & Static Floor-Ball Splitting.
+        pose_athletic_active = pose_athletic_mask & (~point_over_mask)
+        dead_lull_mask = (
+            low_activity_mask
+            & (~player_mask)
+            & (~kitchen_mask)
+            & (~pose_athletic_active if has_pose_signal else np.ones(n_bins, dtype=bool))
+        )
+
+        # Static floor-ball suppression: ignore bounces & fast ball dots inside confirmed dead lulls
+        def _in_dead_lull(t_val: float) -> bool:
+            if not has_frame_obs:
+                return False
+            bi = max(0, min(n_bins - 1, int(round(t_val / step))))
+            return bool(dead_lull_mask[bi])
+
+        eff_in_bounces = [tb for tb in in_bounce_times if not _in_dead_lull(tb)]
+        eff_fast_balls = [bt for bt in fast_ball_times if not _in_dead_lull(bt)]
+
+        # Internal Dead-Pause Splitter: split >=12s merged blobs across >=2.2s dead lull with 0 net crossings
+        raw_base_intervals = _mask_to_intervals(ball_anchor_mask, step, dur_limit)
+        base_intervals: List[Tuple[float, float]] = []
+        for s_iv, e_iv in raw_base_intervals:
+            if has_frame_obs and (e_iv - s_iv) >= 12.0:
+                scan_s = s_iv + 2.0
+                scan_e = e_iv - 2.0
+                b_scan0 = max(0, min(n_bins - 1, int(math.floor(scan_s / step))))
+                b_scan1 = max(b_scan0, min(n_bins - 1, int(math.ceil(scan_e / step))))
+                cur_start = s_iv
+                run_b0: Optional[int] = None
+                for b in range(b_scan0, b_scan1 + 1):
+                    is_lull = bool(dead_lull_mask[b]) and (b < b_scan1)
+                    if is_lull:
+                        if run_b0 is None:
+                            run_b0 = b
+                    elif run_b0 is not None:
+                        lull_dur = (b - run_b0) * step
+                        if lull_dur >= 2.2:
+                            ls = run_b0 * step
+                            le = b * step
+                            # Confirm zero net crossings inside the dead lull before splitting
+                            sides_in_lull = [
+                                ("far" if ym < 6.35 else "near")
+                                for tb, _, ym in in_court_ball
+                                if ls <= tb <= le and (ym < 6.35 or ym > 7.05)
+                            ]
+                            has_net_flip = any(
+                                sides_in_lull[k] != sides_in_lull[k - 1]
+                                for k in range(1, len(sides_in_lull))
+                            )
+                            if not has_net_flip:
+                                if ls - cur_start >= 0.5:
+                                    base_intervals.append((cur_start, ls))
+                                cur_start = le
+                        run_b0 = None
+                if e_iv - cur_start >= 0.5:
+                    base_intervals.append((cur_start, e_iv))
+            else:
+                base_intervals.append((s_iv, e_iv))
+
         direct_intervals: List[Tuple[float, float]] = []
         for s_iv, e_iv in base_intervals:
             ext_e = e_iv
-            if in_bounce_times:
-                for tb in in_bounce_times:
+            if eff_in_bounces:
+                for tb in eff_in_bounces:
                     if e_iv < tb <= min(dur_limit, e_iv + 1.4):
                         if not _has_point_over_barrier(point_over_mask, e_iv, tb, step):
                             cand_e = min(dur_limit, tb + 0.4)
                             if cand_e > ext_e:
                                 ext_e = cand_e
                                 has_bounce_signal = True
-            if fast_ball_times:
+            if eff_fast_balls:
                 fast_cap = min(dur_limit, e_iv + 2.2)
-                for bt in fast_ball_times:
+                for bt in eff_fast_balls:
                     if bt <= ext_e:
                         continue
                     if bt > ext_e + 1.6 or bt > fast_cap:
@@ -972,6 +1050,43 @@ def fuse_rally_activity(
                     cand_k = min(dur_limit, (last_k + 1) * step)
                     if cand_k > ext_e:
                         ext_e = cand_k
+                        has_player_signal = True
+            # Pose-protected blurry-ball continuation (stays alive when athletes stay crouched/swinging/bursting)
+            if has_pose_signal or np.any(player_burst_mask):
+                pose_live_cue = pose_athletic_active | kitchen_mask | player_burst_mask
+                b_p_start = max(0, min(n_bins - 1, int(math.floor(ext_e / step))))
+                p_cap_t = min(dur_limit, ext_e + 9.0, e_iv + 10.0)
+                b_p_limit = max(b_p_start, min(n_bins - 1, int(math.floor(p_cap_t / step))))
+                last_p = -1
+                over_run = 0
+                dead_run = 0
+                quiet_run = 0
+                for b in range(b_p_start, b_p_limit + 1):
+                    if point_over_mask[b]:
+                        over_run += 1
+                        if over_run >= 4:
+                            break
+                    else:
+                        over_run = 0
+                    if pose_dead_mask[b] and low_activity_mask[b]:
+                        dead_run += 1
+                        if dead_run >= 8:
+                            break
+                    else:
+                        dead_run = 0
+                    if pose_live_cue[b]:
+                        last_p = b
+                        quiet_run = 0
+                    else:
+                        quiet_run += 1
+                        if quiet_run >= 12:
+                            break
+                if last_p >= b_p_start:
+                    cand_p = min(dur_limit, (last_p + 1) * step)
+                    if cand_p > ext_e:
+                        ext_e = cand_p
+                        if has_pose_signal:
+                            has_pose_used = True
                         has_player_signal = True
             direct_intervals.append((s_iv, ext_e))
 
@@ -1174,6 +1289,8 @@ def fuse_rally_activity(
         indicators_used.append("serve_anchor")
     if np.any(retreat_dead_mask):
         indicators_used.append("net_retreat_gate")
+    if has_pose_used:
+        indicators_used.append("pose_posture")
 
     fusion_info = {
         "signals_used": signals_used,
