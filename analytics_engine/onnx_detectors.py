@@ -373,6 +373,296 @@ class PlayerTrackerONNX:
         return boxes, projected
 
 
+class PlayerPoseTrackerONNX:
+    """17-keypoint COCO pose detector (YOLO11n-pose) for on-court pickleball posture analysis."""
+
+    COURT_WIDTH_M = 6.096
+    COURT_LENGTH_M = 13.4112
+
+    def __init__(self, model_path: str, conf: float = 0.30, iou: float = 0.50):
+        self.session = create_ort_session(model_path)
+        inp = self.session.get_inputs()[0]
+        self.input_name = inp.name
+        shape = inp.shape
+        if (
+            len(shape) >= 4
+            and isinstance(shape[2], int)
+            and isinstance(shape[3], int)
+            and shape[2] > 0
+            and shape[3] > 0
+        ):
+            self.input_size: Tuple[int, int] = (int(shape[2]), int(shape[3]))  # (H, W)
+        else:
+            self.input_size = (480, 640)
+        self.is_cuda = "CUDAExecutionProvider" in self.session.get_providers()
+        self.conf = float(conf)
+        self.iou = float(iou)
+
+    @staticmethod
+    def _joint_angle_deg(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
+        """Compute interior joint angle (degrees) at vertex b formed by a-b-c."""
+        ba = a - b
+        bc = c - b
+        na = float(np.linalg.norm(ba))
+        nc = float(np.linalg.norm(bc))
+        if na < 1e-3 or nc < 1e-3:
+            return 180.0
+        cosv = max(-1.0, min(1.0, float(np.dot(ba, bc) / (na * nc))))
+        return float(np.degrees(np.arccos(cosv)))
+
+    def detect_poses_from_output(
+        self,
+        out: np.ndarray,
+        scale: float,
+        pad: Tuple[float, float],
+        orig_size: Tuple[int, int],
+    ) -> List[Dict[str, Any]]:
+        """Decode raw (1, 56, N) YOLO-pose output into NMS-filtered person dicts with 17 kps."""
+        arr = np.squeeze(out)
+        if arr.ndim != 2:
+            return []
+        if arr.shape[0] < arr.shape[1]:
+            arr = arr.T  # (N, 56)
+        if arr.shape[1] < 56:
+            return []
+
+        scores = arr[:, 4]
+        mask = scores >= self.conf
+        if not np.any(mask):
+            return []
+        preds = arr[mask]
+        scores = scores[mask]
+        pad_x, pad_y = pad
+        cx, cy, bw, bh = preds[:, 0], preds[:, 1], preds[:, 2], preds[:, 3]
+        x1 = (cx - bw * 0.5 - pad_x) / scale
+        y1 = (cy - bh * 0.5 - pad_y) / scale
+        w = bw / scale
+        h = bh / scale
+
+        boxes_xywh = np.stack([x1, y1, w, h], axis=1).tolist()
+        idxs = cv2.dnn.NMSBoxes(boxes_xywh, scores.tolist(), self.conf, self.iou)
+        if len(idxs) == 0:
+            return []
+
+        orig_w, orig_h = orig_size
+        out_dets: List[Dict[str, Any]] = []
+        for idx in np.asarray(idxs).flatten():
+            i = int(idx)
+            bx, by, bw_, bh_ = boxes_xywh[i]
+            kps = preds[i, 5:56].reshape(17, 3).copy()
+            kps[:, 0] = np.clip((kps[:, 0] - pad_x) / scale, 0.0, float(max(orig_w - 1, 1)))
+            kps[:, 1] = np.clip((kps[:, 1] - pad_y) / scale, 0.0, float(max(orig_h - 1, 1)))
+            out_dets.append(
+                {
+                    "conf": float(scores[i]),
+                    "box": _clip_box((bx, by, bx + bw_, by + bh_), orig_w, orig_h),
+                    "kps": kps,
+                }
+            )
+        return out_dets
+
+    def detect_poses(self, frame: np.ndarray) -> List[Dict[str, Any]]:
+        """Run YOLO11n-pose on BGR frame and return person pose dicts."""
+        blob, scale, pad, orig_size = prepare_blob(frame, new_shape=self.input_size)
+        out = self.session.run(None, {self.input_name: blob})[0]
+        return self.detect_poses_from_output(out, scale, pad, orig_size)
+
+    def extract_court_pose_features(
+        self,
+        frame: np.ndarray,
+        H: Optional[np.ndarray],
+        time_sec: float,
+        prev_wrists: Optional[Dict[str, Tuple[float, float, List[np.ndarray]]]] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, Tuple[float, float, List[np.ndarray]]]]:
+        """Detect on-court players and compute crouch/stance/wrist-swing biomechanics."""
+        if H is None:
+            return (
+                {
+                    "time_sec": round(float(time_sec), 3),
+                    "n_players": 0,
+                    "n_athletic": 0,
+                    "n_upright": 0,
+                    "min_knee_deg": 180.0,
+                    "max_wrist_vel": 0.0,
+                    "pose_dead": False,
+                },
+                {},
+            )
+
+        dets = self.detect_poses(frame)
+        return self.summarize_poses_on_court(dets, H, time_sec, prev_wrists=prev_wrists)
+
+    @classmethod
+    def summarize_poses_on_court(
+        cls,
+        dets: Sequence[Dict[str, Any]],
+        H: Optional[np.ndarray],
+        time_sec: float,
+        prev_wrists: Optional[Dict[str, Tuple[float, float, List[np.ndarray]]]] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, Tuple[float, float, List[np.ndarray]]]]:
+        """Filter poses strictly to our court via homography H and summarize posture state."""
+        if H is None or not dets:
+            return (
+                {
+                    "time_sec": round(float(time_sec), 3),
+                    "n_players": 0,
+                    "n_athletic": 0,
+                    "n_upright": 0,
+                    "min_knee_deg": 180.0,
+                    "max_wrist_vel": 0.0,
+                    "pose_dead": False,
+                },
+                {},
+            )
+
+        prev_map = prev_wrists or {}
+        new_wrists: Dict[str, Tuple[float, float, List[np.ndarray]]] = {}
+        n_players = 0
+        n_athletic = 0
+        n_upright = 0
+        min_knee_all = 180.0
+        max_wvel_all = 0.0
+
+        for det in dets:
+            kps = np.asarray(det["kps"], dtype=np.float32)
+            box = det["box"]
+            la, ra = kps[15], kps[16]
+            if la[2] >= 0.35 and ra[2] >= 0.35:
+                fx = float(0.5 * (la[0] + ra[0]))
+                fy = float(max(la[1], ra[1]))
+            else:
+                fx = float(0.5 * (box[0] + box[2]))
+                fy = float(box[3])
+
+            proj = cv2.perspectiveTransform(
+                np.array([[[fx, fy]]], dtype=np.float32), H
+            )[0][0]
+            if not np.all(np.isfinite(proj)):
+                continue
+            xm = float(proj[0]) * (cls.COURT_WIDTH_M / 400.0)
+            ym = float(proj[1]) * (cls.COURT_LENGTH_M / 880.0)
+            if not (-1.0 <= xm <= cls.COURT_WIDTH_M + 1.0 and -1.8 <= ym <= cls.COURT_LENGTH_M + 1.8):
+                continue
+
+            ls, rs = kps[5], kps[6]
+            lh, rh = kps[11], kps[12]
+            lk, rk = kps[13], kps[14]
+            lw, rw = kps[9], kps[10]
+
+            sh_ok = bool(ls[2] >= 0.25 or rs[2] >= 0.25)
+            hp_ok = bool(lh[2] >= 0.25 or rh[2] >= 0.25)
+            if sh_ok and hp_ok:
+                s_mid = np.array(
+                    [
+                        0.5 * (ls[0] + rs[0])
+                        if (ls[2] >= 0.25 and rs[2] >= 0.25)
+                        else (ls[0] if ls[2] >= rs[2] else rs[0]),
+                        0.5 * (ls[1] + rs[1])
+                        if (ls[2] >= 0.25 and rs[2] >= 0.25)
+                        else (ls[1] if ls[2] >= rs[2] else rs[1]),
+                    ],
+                    dtype=np.float32,
+                )
+                h_mid = np.array(
+                    [
+                        0.5 * (lh[0] + rh[0])
+                        if (lh[2] >= 0.25 and rh[2] >= 0.25)
+                        else (lh[0] if lh[2] >= rh[2] else rh[0]),
+                        0.5 * (lh[1] + rh[1])
+                        if (lh[2] >= 0.25 and rh[2] >= 0.25)
+                        else (lh[1] if lh[2] >= rh[2] else rh[1]),
+                    ],
+                    dtype=np.float32,
+                )
+                torso_len = max(12.0, float(np.linalg.norm(s_mid - h_mid)))
+            else:
+                torso_len = max(15.0, 0.32 * float(box[3] - box[1]))
+                h_mid = np.array([fx, float(box[1]) + 0.55 * float(box[3] - box[1])], dtype=np.float32)
+
+            k_angles: List[float] = []
+            if lh[2] >= 0.25 and lk[2] >= 0.25 and la[2] >= 0.25:
+                k_angles.append(cls._joint_angle_deg(lh[:2], lk[:2], la[:2]))
+            if rh[2] >= 0.25 and rk[2] >= 0.25 and ra[2] >= 0.25:
+                k_angles.append(cls._joint_angle_deg(rh[:2], rk[:2], ra[:2]))
+            min_knee = min(k_angles) if k_angles else 170.0
+
+            stance_r = (
+                abs(float(la[0] - ra[0])) / torso_len
+                if (la[2] >= 0.25 and ra[2] >= 0.25)
+                else 0.0
+            )
+
+            ready_w = False
+            wrist_pts: List[np.ndarray] = []
+            for wp in (lw, rw):
+                if wp[2] >= 0.25:
+                    wrist_pts.append(wp[:2].copy())
+                    if float(wp[1]) < float(h_mid[1]) + 0.15 * torso_len:
+                        ready_w = True
+
+            w_vel = 0.0
+            best_d = 1.8
+            matched_prev: Optional[List[np.ndarray]] = None
+            for pxm, pym, pws in prev_map.values():
+                dd = float(np.hypot(xm - pxm, ym - pym))
+                if dd < best_d:
+                    best_d = dd
+                    matched_prev = pws
+            if matched_prev and wrist_pts:
+                dists = [
+                    min(float(np.linalg.norm(wp - pwp)) for pwp in matched_prev)
+                    for wp in wrist_pts
+                ]
+                w_vel = max(dists) / torso_len
+            if wrist_pts:
+                pid_key = f"{int(round(xm * 1.2))}_{int(round(ym * 0.8))}"
+                new_wrists[pid_key] = (xm, ym, wrist_pts)
+
+            is_athletic = (
+                (min_knee < 154.0)
+                or (stance_r >= 0.55 and ready_w)
+                or (w_vel >= 1.5)
+            )
+            is_upright = (min_knee >= 160.0) and (stance_r < 0.50) and (w_vel < 1.1)
+
+            n_players += 1
+            if is_athletic:
+                n_athletic += 1
+            if is_upright:
+                n_upright += 1
+            if min_knee < min_knee_all:
+                min_knee_all = min_knee
+            if w_vel > max_wvel_all:
+                max_wvel_all = w_vel
+
+        return (
+            {
+                "time_sec": round(float(time_sec), 3),
+                "n_players": int(n_players),
+                "n_athletic": int(n_athletic),
+                "n_upright": int(n_upright),
+                "min_knee_deg": round(float(min_knee_all), 1),
+                "max_wrist_vel": round(float(max_wvel_all), 2),
+                "pose_dead": bool(n_players > 0 and n_upright == n_players),
+            },
+            new_wrists,
+        )
+
+
+def create_pose_tracker(
+    models_dir: str, conf: float = 0.30, iou: float = 0.50
+) -> Optional[PlayerPoseTrackerONNX]:
+    """Load optional YOLO11n-pose ONNX model for biomechanics-aware rally cutting."""
+    model_path = os.path.join(models_dir, "yolo11n-pose.onnx")
+    if not os.path.isfile(model_path):
+        return None
+    try:
+        return PlayerPoseTrackerONNX(model_path, conf=conf, iou=iou)
+    except Exception as exc:
+        print(f"[onnx_detectors] Failed to load yolo11n-pose.onnx ({exc}); skipping pose.", file=sys.stderr, flush=True)
+        return None
+
+
 class CourtDetectorONNX:
     """12-keypoint court skeleton detector with RANSAC homography and EMA smoothing/fallback."""
 

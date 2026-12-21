@@ -46,6 +46,7 @@ from onnx_detectors import (  # noqa: E402
     CourtDetectorONNX,
     PlayerTrackerONNX,
     create_ball_tracker,
+    create_pose_tracker,
     prepare_blob,
 )
 from scoreboard import compute_rally_scoreboard  # noqa: E402
@@ -770,8 +771,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
     player_tracker = PlayerTrackerONNX(
         os.path.join(MODELS_DIR, "player_tracking.onnx"), conf=0.50
     )
+    pose_tracker = create_pose_tracker(MODELS_DIR, conf=0.30, iou=0.50)
 
     court_interval = max(1, int(round(float(preset_cfg["court_interval_sec"]) * processed_fps)))
+    pose_interval = max(player_interval, max(1, int(round(processed_fps / 6.0))))
+    pose_timeline: List[Dict[str, Any]] = []
+    pose_prev_wrists: Dict[str, Any] = {}
 
     records: List[FrameRecord] = []
     cached_kps: Optional[np.ndarray] = None
@@ -843,6 +848,14 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
             proj_players_canon = player_tracker.project_player_positions(players, H)
 
+            if pose_tracker is not None and H is not None and (
+                processed_frames == 0 or (processed_frames % pose_interval == 0)
+            ):
+                pose_feat, pose_prev_wrists = pose_tracker.extract_court_pose_features(
+                    frame, H, processed_frames / processed_fps, prev_wrists=pose_prev_wrists
+                )
+                pose_timeline.append(pose_feat)
+
             ball_bbox, ball_proj_canon = ball_tracker.process_and_project(
                 frame, H, preprocessed=preprocessed
             )
@@ -893,6 +906,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
     # Explicitly release ONNX detector sessions/weights before trajectory post-processing and H.264 encoding
     court_detector = None
     player_tracker = None
+    pose_tracker = None
     ball_tracker = None
     gc.collect()
 
@@ -1173,6 +1187,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             ball_detected_pct=ball_detected_pct,
             bounces=bounce_events,
             speech_intervals=speech_intervals,
+            pose_timeline=pose_timeline,
         )
         hl_segments, rally_reel_map = build_highlight_segments(
             fused_rallies,

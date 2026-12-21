@@ -1235,6 +1235,80 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertEqual(len(fused_base), 1)
         self.assertLessEqual(fused_base[0]["end_sec"], 4.6)
 
+    def test_pose_posture_keeps_blurry_ball_rally_alive_and_stops_when_upright(self) -> None:
+        """Crouched/swinging pose extends blurry-ball rally; upright idle stops cleanly."""
+        duration_sec = 32.0
+        rally_events = [{"index": 1, "start_sec": 12.0, "end_sec": 18.5, "duration_sec": 6.5}]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(320)]
+        pose_timeline = []
+        frame_assignments = {}
+        # 18.5s .. 23.5s: ball blurred out, players crouched (athletic)
+        for k in range(185, 236, 2):
+            t_v = round(k * 0.1, 2)
+            pose_timeline.append({"time_sec": t_v, "n_players": 2, "n_athletic": 2, "n_upright": 0, "pose_dead": False})
+            frame_assignments[k] = [
+                {"id": "Far-1", "side": "far", "speed_ms": 1.1, "court_m": (2.5, 4.8)},
+                {"id": "Near-1", "side": "near", "speed_ms": 1.0, "court_m": (3.2, 8.6)},
+            ]
+        # 24.0s .. 27.5s: point ended, players upright & slow
+        for k in range(240, 276, 2):
+            t_v = round(k * 0.1, 2)
+            pose_timeline.append({"time_sec": t_v, "n_players": 2, "n_athletic": 0, "n_upright": 2, "pose_dead": True})
+            frame_assignments[k] = [
+                {"id": "Far-1", "side": "far", "speed_ms": 0.3, "court_m": (2.5, 3.0)},
+                {"id": "Near-1", "side": "near", "speed_ms": 0.3, "court_m": (3.2, 10.5)},
+            ]
+
+        fused, info = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            ball_detected_pct=55.0,
+            pose_timeline=pose_timeline,
+        )
+        self.assertEqual(len(fused), 1)
+        self.assertGreaterEqual(fused[0]["end_sec"], 23.0)
+        self.assertLessEqual(fused[0]["end_sec"], 24.5)
+        self.assertIn("pose_posture", info["indicators_used"])
+
+    def test_internal_dead_pause_splits_merged_floor_ball_blob(self) -> None:
+        """A >=12s merged blob with >=2.2s dead lull (slow upright players, 0 net crossings) splits."""
+        duration_sec = 90.0
+        rally_events = [{"index": 1, "start_sec": 50.0, "end_sec": 80.0, "duration_sec": 30.0}]
+        ball_points = [BallPoint(i, round(i * 0.1, 2), None, None, None, None) for i in range(900)]
+        frame_assignments = {}
+        pose_timeline = []
+        # 50..63.5s active, 64..68s stationary dead lull (upright players, static floor ball), 68.5..80s active
+        for i in range(500, 801):
+            t_v = round(i * 0.1, 2)
+            if 64.0 <= t_v <= 68.0:
+                frame_assignments[i] = [
+                    {"id": "Far-1", "side": "far", "speed_ms": 0.3, "court_m": (2.5, 3.0)},
+                    {"id": "Near-1", "side": "near", "speed_ms": 0.25, "court_m": (3.2, 10.5)},
+                ]
+                if i % 2 == 0:
+                    pose_timeline.append({"time_sec": t_v, "n_players": 2, "n_athletic": 0, "n_upright": 2, "pose_dead": True})
+            else:
+                frame_assignments[i] = [
+                    {"id": "Far-1", "side": "far", "speed_ms": 1.8, "court_m": (2.5, 4.8)},
+                    {"id": "Near-1", "side": "near", "speed_ms": 1.6, "court_m": (3.2, 8.6)},
+                ]
+                if i % 2 == 0:
+                    pose_timeline.append({"time_sec": t_v, "n_players": 2, "n_athletic": 2, "n_upright": 0, "pose_dead": False})
+
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=duration_sec,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            ball_detected_pct=55.0,
+            pose_timeline=pose_timeline,
+        )
+        self.assertEqual(len(fused), 2, f"Expected merged floor-ball blob to split cleanly: {fused}")
+        self.assertLessEqual(fused[0]["end_sec"], 64.5)
+        self.assertGreaterEqual(fused[1]["start_sec"], 67.5)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

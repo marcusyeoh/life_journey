@@ -17,7 +17,9 @@ import onnx_detectors  # noqa: E402
 from onnx_detectors import (  # noqa: E402
     BallTrackerONNX,
     CourtDetectorONNX,
+    PlayerPoseTrackerONNX,
     create_ball_tracker,
+    create_pose_tracker,
     prepare_blob,
     select_ort_providers,
 )
@@ -322,6 +324,57 @@ class Wave1GpuAndCourtTests(unittest.TestCase):
             self.assertIsNone(tracker.detect_preprocessed(blob, scale, pad, orig_size, H=diag_H))
         finally:
             onnx_detectors.create_ort_session = orig_create
+
+    def test_model_meta_contains_yolo11n_pose(self) -> None:
+        meta_path = os.path.join(MODELS_DIR, "model_meta.json")
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        self.assertIn("yolo11n_pose", meta)
+        entry = meta["yolo11n_pose"]
+        self.assertEqual(entry["task"], "pose")
+        self.assertEqual(entry["inputs"][0]["shape"], [1, 3, 480, 640])
+        self.assertEqual(entry["outputs"][0]["shape"], [1, 56, 6300])
+        os.environ["ANALYTICS_ORT_DEVICE"] = "cpu"
+        tracker = create_pose_tracker(MODELS_DIR)
+        self.assertIsNotNone(tracker)
+        self.assertEqual(tracker.input_size, (480, 640))
+
+    def test_pose_tracker_crouch_vs_upright_and_adjacent_court_filter(self) -> None:
+        norm_corners = [[0.25, 0.25], [0.75, 0.25], [0.90, 0.90], [0.10, 0.90]]
+        _kps, real_H = CourtDetectorONNX.from_manual_corners(norm_corners, 1280, 720)
+
+        def _make_person(cx: float, fy: float, knee_bend_x: float) -> dict:
+            kps = np.zeros((17, 3), dtype=np.float32)
+            # Shoulders (5,6), hips (11,12), knees (13,14), ankles (15,16)
+            kps[5] = [cx - 18, fy - 120, 0.95]
+            kps[6] = [cx + 18, fy - 120, 0.95]
+            kps[11] = [cx - 14, fy - 70, 0.95]
+            kps[12] = [cx + 14, fy - 70, 0.95]
+            kps[13] = [cx - 14 - knee_bend_x, fy - 35, 0.95]
+            kps[14] = [cx + 14 + knee_bend_x, fy - 35, 0.95]
+            kps[15] = [cx - 10, fy, 0.95]
+            kps[16] = [cx + 10, fy, 0.95]
+            return {"conf": 0.9, "box": [cx - 30, fy - 140, cx + 30, fy], "kps": kps}
+
+        # 1) Crouched athletic on-court player (knee bend ~125 deg)
+        crouch_det = _make_person(640.0, 520.0, knee_bend_x=22.0)
+        summary_c, _ = PlayerPoseTrackerONNX.summarize_poses_on_court([crouch_det], real_H, 1.0)
+        self.assertEqual(summary_c["n_players"], 1)
+        self.assertEqual(summary_c["n_athletic"], 1)
+        self.assertFalse(summary_c["pose_dead"])
+        self.assertLess(summary_c["min_knee_deg"], 154.0)
+
+        # 2) Upright idle on-court player (straight legs ~180 deg)
+        upright_det = _make_person(640.0, 520.0, knee_bend_x=0.0)
+        summary_u, _ = PlayerPoseTrackerONNX.summarize_poses_on_court([upright_det], real_H, 2.0)
+        self.assertEqual(summary_u["n_players"], 1)
+        self.assertEqual(summary_u["n_athletic"], 0)
+        self.assertTrue(summary_u["pose_dead"])
+
+        # 3) Off-court adjacent player (left edge x=40px) -> filtered out
+        adj_det = _make_person(40.0, 420.0, knee_bend_x=22.0)
+        summary_a, _ = PlayerPoseTrackerONNX.summarize_poses_on_court([adj_det], real_H, 3.0)
+        self.assertEqual(summary_a["n_players"], 0)
 
 
 if __name__ == "__main__":
