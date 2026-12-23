@@ -3082,3 +3082,696 @@ input:checked + .slider:before {
 #view-overview {
   padding-top: 24px !important;
 }
+
+/* --- RECLUB LINK IMPORT & REVIEW MODAL --- */
+.reclub-modal-content {
+  max-width: 480px !important;
+  width: calc(100% - 24px);
+  max-height: 88vh;
+  padding: 26px 22px 22px !important;
+  border-radius: 28px !important;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch !important;
+  overflow: hidden;
+}
+
+.import-mode-tabs {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  margin-bottom: 16px;
+  flex-shrink: 0;
+}
+
+[data-theme="light"] .import-mode-tabs {
+  background: rgba(0, 0, 0, 0.05);
+  border-color: rgba(0, 0, 0, 0.07);
+}
+
+.import-mode-tab {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.import-mode-tab:hover:not(.active) {
+  color: var(--text-primary);
+}
+
+.import-mode-tab.active {
+  background: var(--neon);
+  color: var(--text-black);
+  box-shadow: 0 2px 10px var(--neon-glow);
+}
+
+[data-theme="light"] .import-mode-tab.active {
+  background: #ffffff;
+  color: #1c1c1e;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.09), 0 0 0 1px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme="light"] .import-mode-tab.active .material-symbols-outlined {
+  color: var(--neon);
+}
+
+.reclub-helper-copy {
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: center;
+  line-height: 1.45;
+  margin: 0 4px;
+}
+
+.reclub-input-card {
+  width: 100%;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+[data-theme="light"] .reclub-input-card {
+  background: rgba(0, 0, 0, 0.025);
+  border-color: rgba(0, 0, 0, 0.1);
+}
+
+.reclub-input-card:focus-within {
+  border-color: var(--neon);
+  box-shadow: 0 0 0 3px var(--neon-glow);
+}
+
+[data-theme="light"] .reclub-input-card:focus-within {
+  background: #ffffff;
+}
+
+.reclub-textarea {
+  width: 100%;
+  min-height: 98px;
+  resize: none;
+  padding: 13px 14px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+  outline: none;
+  display: block;
+}
+
+.reclub-textarea::placeholder {
+  color: var(--text-secondary);
+  opacity: 0.8;
+}
+
+.reclub-input-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 8px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+[data-theme="light"] .reclub-input-card-footer {
+  border-top-color: rgba(0, 0, 0, 0.06);
+  background: rgba(0, 0, 0, 0.02);
+}
+
+.reclub-detected-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+[data-theme="light"] .reclub-detected-pill {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.reclub-pill-icon {
+  font-size: 14px;
+}
+
+.reclub-detected-pill.is-valid {
+  color: var(--green);
+  background: var(--green-bg);
+}
+
+[data-theme="light"] .reclub-detected-pill.is-valid {
+  color: #15803d;
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.reclub-input-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.reclub-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.reclub-chip-btn:hover {
+  color: var(--text-primary);
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.reclub-chip-btn.primary {
+  color: var(--neon);
+  border-color: rgba(255, 214, 10, 0.35);
+  background: rgba(255, 214, 10, 0.1);
+}
+
+[data-theme="light"] .reclub-chip-btn {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.1);
+  color: #52525b;
+}
+
+[data-theme="light"] .reclub-chip-btn:hover {
+  border-color: rgba(0, 0, 0, 0.22);
+  color: #18181b;
+}
+
+[data-theme="light"] .reclub-chip-btn.primary {
+  background: rgba(255, 149, 0, 0.1);
+  border-color: rgba(255, 149, 0, 0.35);
+  color: #c2410c;
+}
+
+.reclub-error-banner {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--red-bg);
+  border: 1px solid rgba(255, 69, 58, 0.35);
+  color: var(--red);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.reclub-processing-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.reclub-review-summary {
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  margin-bottom: 10px;
+  flex-shrink: 0;
+}
+
+[data-theme="light"] .reclub-review-summary {
+  background: rgba(0, 0, 0, 0.03);
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+.reclub-review-meet-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.reclub-meet-code-badge {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  color: var(--text-black);
+  background: var(--neon);
+  padding: 2px 8px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+[data-theme="light"] .reclub-meet-code-badge {
+  color: #ffffff;
+}
+
+.reclub-meet-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reclub-review-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.reclub-selected-count {
+  font-weight: 700;
+  color: var(--neon);
+}
+
+[data-theme="light"] .reclub-selected-count {
+  color: #d97706;
+}
+
+.reclub-default-hint {
+  color: #f59e0b;
+  font-weight: 600;
+}
+
+[data-theme="light"] .reclub-default-hint {
+  color: #b45309;
+}
+
+.reclub-existing-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fbbf24;
+  font-size: 12px;
+  line-height: 1.4;
+  margin-bottom: 10px;
+  flex-shrink: 0;
+}
+
+[data-theme="light"] .reclub-existing-warning {
+  color: #92400e;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.reclub-review-scroll {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 160px;
+  padding-right: 2px;
+}
+
+.reclub-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+  padding: 0 2px;
+}
+
+.reclub-select-toggle-btn {
+  border: none;
+  background: transparent;
+  color: var(--neon);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.reclub-select-toggle-btn:hover {
+  background: rgba(255, 214, 10, 0.12);
+}
+
+[data-theme="light"] .reclub-select-toggle-btn {
+  color: #d97706;
+}
+
+[data-theme="light"] .reclub-select-toggle-btn:hover {
+  background: rgba(255, 149, 0, 0.1);
+}
+
+.reclub-count-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 214, 10, 0.15);
+  color: var(--neon);
+}
+
+[data-theme="light"] .reclub-count-pill {
+  background: rgba(255, 149, 0, 0.14);
+  color: #c2410c;
+}
+
+.reclub-count-pill.muted {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+}
+
+[data-theme="light"] .reclub-count-pill.muted {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.reclub-player-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reclub-player-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+[data-theme="light"] .reclub-player-row {
+  background: rgba(0, 0, 0, 0.025);
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+.reclub-player-row.is-unchecked {
+  opacity: 0.48;
+}
+
+.reclub-player-row.is-default-dupr {
+  border-color: rgba(245, 158, 11, 0.5);
+}
+
+[data-theme="light"] .reclub-player-row.is-default-dupr {
+  background: rgba(255, 149, 0, 0.05);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.reclub-player-check {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--neon);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.reclub-player-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  flex-shrink: 0;
+  background: var(--surface-high);
+}
+
+[data-theme="light"] .reclub-player-avatar {
+  border-color: rgba(0, 0, 0, 0.1);
+}
+
+.reclub-player-avatar.is-host {
+  border-color: var(--neon);
+}
+
+.reclub-player-avatar-fallback {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 800;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.reclub-player-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.reclub-player-name-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.reclub-player-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reclub-host-badge {
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 214, 10, 0.16);
+  color: var(--neon);
+  border: 1px solid rgba(255, 214, 10, 0.35);
+  flex-shrink: 0;
+}
+
+[data-theme="light"] .reclub-host-badge {
+  background: rgba(255, 149, 0, 0.14);
+  color: #c2410c;
+  border-color: rgba(255, 149, 0, 0.35);
+}
+
+.reclub-player-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+
+.reclub-dupr-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.reclub-dupr-input {
+  width: 68px;
+  height: 32px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--neon);
+  outline: none;
+}
+
+[data-theme="light"] .reclub-dupr-input {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.12);
+  color: #1c1c1e;
+}
+
+.reclub-dupr-input:focus {
+  border-color: var(--neon);
+  box-shadow: 0 0 0 2px var(--neon-glow);
+}
+
+.reclub-dupr-input.is-default {
+  border-color: rgba(245, 158, 11, 0.7);
+  color: #fbbf24;
+}
+
+[data-theme="light"] .reclub-dupr-input.is-default {
+  color: #b45309;
+  background: #fffbeb;
+}
+
+.reclub-default-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #f59e0b;
+  letter-spacing: 0.2px;
+}
+
+.reclub-waitlist-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+[data-theme="light"] .reclub-waitlist-toggle {
+  border-color: rgba(0, 0, 0, 0.15);
+}
+
+.reclub-review-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 14px;
+  margin-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+[data-theme="light"] .reclub-review-footer {
+  border-top-color: rgba(0, 0, 0, 0.08);
+}
+
+.reclub-btn-secondary,
+.reclub-btn-bench {
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+[data-theme="light"] .reclub-btn-secondary {
+  border-color: rgba(0, 0, 0, 0.14);
+  background: rgba(0, 0, 0, 0.03);
+}
+
+.reclub-btn-bench {
+  border-color: rgba(255, 214, 10, 0.45);
+  color: var(--neon);
+}
+
+[data-theme="light"] .reclub-btn-bench {
+  border-color: rgba(255, 149, 0, 0.45);
+  background: rgba(255, 149, 0, 0.08);
+  color: #c2410c;
+}
+
+.reclub-btn-confirm {
+  flex: 1;
+  min-width: 150px;
+  height: 44px;
+  border-radius: 12px;
+  justify-content: center;
+  font-size: 13.5px;
+}
+
+.entry-player-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid var(--neon);
+  flex-shrink: 0;
+}
+
+/* --- ENTER MATCH SCORE STACKED TEAM AVATARS --- */
+.modal-team-players-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.modal-team-player-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.modal-team-player-line .player-avatar-circle,
+.modal-team-player-line .player-avatar-initials {
+  flex-shrink: 0;
+}
+
+.modal-team-player-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.profile-modal-username {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 2px;
+}
+
+@media (max-width: 480px) {
+  .reclub-modal-content {
+    padding: 20px 14px 16px !important;
+  }
+  .reclub-review-footer {
+    flex-direction: column;
+  }
+  .reclub-btn-secondary,
+  .reclub-btn-bench,
+  .reclub-btn-confirm {
+    width: 100%;
+  }
+  .modal-team-player-name {
+    font-size: 13px;
+  }
+}

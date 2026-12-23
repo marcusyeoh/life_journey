@@ -67,7 +67,9 @@ const appState = {
     // courtNumber -> { names: ['...', '...'], count: 4|5|6 }
   },
 
-  avatars: {}, // Global player name -> base64Avatar map
+  avatars: {}, // Global clean player name -> avatar URL or base64 map
+  playerProfiles: {}, // Global clean player name -> { reclubUserId, reclubUsername, avatarUrl }
+  reclubMeet: null, // Last imported Reclub meet metadata { code, name, url }
 
   // Modal Scoring State
   modal: {
@@ -585,6 +587,8 @@ async function startApp() {
           appState.entryState = data.entryState;
         }
         appState.avatars = data.avatars || {};
+        appState.playerProfiles = data.playerProfiles || {};
+        appState.reclubMeet = data.reclubMeet || null;
 
         // SELF-HEALING AUTOMATIC RE-SEED IN FINAL STAGE
         if (appState.currentStage === 2) {
@@ -1057,6 +1061,19 @@ function propagatePlayerNameChange(courtNumber, oldName, newName) {
     });
   };
 
+  const oldClean = getCleanPlayerName(targetOld);
+  const newClean = getCleanPlayerName(targetNew);
+  if (oldClean && newClean && oldClean !== newClean) {
+    if (appState.avatars && appState.avatars[oldClean] && !appState.avatars[newClean]) {
+      appState.avatars[newClean] = appState.avatars[oldClean];
+      delete appState.avatars[oldClean];
+    }
+    if (appState.playerProfiles && appState.playerProfiles[oldClean] && !appState.playerProfiles[newClean]) {
+      appState.playerProfiles[newClean] = appState.playerProfiles[oldClean];
+      delete appState.playerProfiles[oldClean];
+    }
+  }
+
   updateList(appState.courts);
   updateList(appState.stage1Courts);
 }
@@ -1195,9 +1212,15 @@ function renderPlayerEntry(activeCourts) {
         if (cancelBtn) cancelBtn.addEventListener('click', cancelEdit);
 
       } else {
+        const cleanNameForAvatar = getCleanPlayerName(name || '');
+        const entryAvatarUrl = cleanNameForAvatar && appState.avatars ? appState.avatars[cleanNameForAvatar] : '';
+        const entryAvatarHtml = entryAvatarUrl
+          ? `<img src="${escapeHtmlText(entryAvatarUrl)}" class="entry-player-avatar" alt="${escapeHtmlText(cleanNameForAvatar)}" loading="lazy">`
+          : '';
         item.innerHTML = `
           <span class="material-symbols-outlined drag-handle">drag_indicator</span>
-          <span class="player-display-name">${name || 'New Player'}</span>
+          ${entryAvatarHtml}
+          <span class="player-display-name">${escapeHtmlText(name || 'New Player')}</span>
           <button class="edit-player-btn" aria-label="Edit player">
             <span class="material-symbols-outlined" style="font-size: 18px;">edit</span>
           </button>
@@ -1252,6 +1275,116 @@ function renderPlayerEntry(activeCourts) {
 
     container.appendChild(col);
   });
+
+  // 2. Render Reserves Bench column when players are on the bench (overflow or latecomers)
+  const benchEntry = appState.entryState.bench;
+  if (benchEntry && Array.isArray(benchEntry.names) && benchEntry.names.length > 0) {
+    const benchCol = document.createElement('div');
+    benchCol.className = 'board-column bench-column';
+    benchCol.setAttribute('data-list-id', 'bench');
+
+    const benchHeader = document.createElement('div');
+    benchHeader.className = 'board-column-header';
+    benchHeader.innerHTML = `
+      <div class="board-column-title" style="display: flex; align-items: center;">
+        <span class="material-symbols-outlined">event_seat</span>
+        <span>Reserves Bench</span>
+      </div>
+      <span class="capacity-badge bench">${benchEntry.names.length} Waiting</span>
+    `;
+    benchCol.appendChild(benchHeader);
+
+    const benchDragList = document.createElement('div');
+    benchDragList.className = 'player-drag-list';
+    benchDragList.setAttribute('data-list-id', 'bench');
+
+    benchEntry.names.forEach((name, idx) => {
+      const item = document.createElement('div');
+      item.className = 'player-drag-item';
+      item.setAttribute('data-index', idx.toString());
+
+      const isEditing = editingPlayerKey === `bench-${idx}`;
+      if (isEditing) {
+        item.innerHTML = `
+          <span class="material-symbols-outlined drag-handle">drag_indicator</span>
+          <input type="text" placeholder="Player Name" class="player-drag-input" value="${escapeHtmlText(name || '')}" data-idx="${idx}">
+          <button class="save-player-btn" aria-label="Save player">
+            <span class="material-symbols-outlined" style="font-size: 18px;">check</span>
+          </button>
+          <button class="cancel-player-btn" aria-label="Cancel editing">
+            <span class="material-symbols-outlined" style="font-size: 18px;">close</span>
+          </button>
+        `;
+        const input = item.querySelector('.player-drag-input');
+        const saveEdit = () => {
+          const newName = input.value.trim();
+          const oldName = name;
+          if (newName) {
+            appState.entryState.bench.names[idx] = newName;
+            propagatePlayerNameChange('bench', oldName, newName);
+          } else {
+            appState.entryState.bench.names.splice(idx, 1);
+          }
+          appState.entryState.bench.count = appState.entryState.bench.names.length;
+          editingPlayerKey = null;
+          renderPlayerEntry(activeCourts);
+          saveStateToCloud();
+        };
+        const cancelEdit = () => {
+          editingPlayerKey = null;
+          renderPlayerEntry(activeCourts);
+        };
+        if (input) {
+          setTimeout(() => { input.focus(); if (input.value) input.select(); }, 50);
+          input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); saveEdit(); }
+            else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+          });
+        }
+        const saveBtn = item.querySelector('.save-player-btn');
+        if (saveBtn) saveBtn.addEventListener('click', saveEdit);
+        const cancelBtn = item.querySelector('.cancel-player-btn');
+        if (cancelBtn) cancelBtn.addEventListener('click', cancelEdit);
+      } else {
+        const cleanNameForAvatar = getCleanPlayerName(name || '');
+        const entryAvatarUrl = cleanNameForAvatar && appState.avatars ? appState.avatars[cleanNameForAvatar] : '';
+        const entryAvatarHtml = entryAvatarUrl
+          ? `<img src="${escapeHtmlText(entryAvatarUrl)}" class="entry-player-avatar" alt="${escapeHtmlText(cleanNameForAvatar)}" loading="lazy">`
+          : '';
+        item.innerHTML = `
+          <span class="material-symbols-outlined drag-handle">drag_indicator</span>
+          ${entryAvatarHtml}
+          <span class="player-display-name">${escapeHtmlText(name || 'Reserve Player')}</span>
+          <button class="edit-player-btn" aria-label="Edit player">
+            <span class="material-symbols-outlined" style="font-size: 18px;">edit</span>
+          </button>
+          <button class="delete-player-btn" aria-label="Delete player">
+            <span class="material-symbols-outlined" style="font-size: 18px;">close</span>
+          </button>
+        `;
+        const editBtn = item.querySelector('.edit-player-btn');
+        if (editBtn) {
+          editBtn.addEventListener('click', () => {
+            editingPlayerKey = `bench-${idx}`;
+            renderPlayerEntry(activeCourts);
+          });
+        }
+        const deleteBtn = item.querySelector('.delete-player-btn');
+        if (deleteBtn) {
+          deleteBtn.addEventListener('click', () => {
+            appState.entryState.bench.names.splice(idx, 1);
+            appState.entryState.bench.count = appState.entryState.bench.names.length;
+            renderPlayerEntry(activeCourts);
+            saveStateToCloud();
+          });
+        }
+      }
+      benchDragList.appendChild(item);
+    });
+
+    benchCol.appendChild(benchDragList);
+    container.appendChild(benchCol);
+  }
 
   // 4. Initialize PointerEvent Drag & Drop
   initDragAndDrop(activeCourts);
@@ -1372,8 +1505,8 @@ function initDragAndDrop(activeCourts) {
           currentTargetList = hoveredCol.querySelector('.player-drag-list');
           const targetListId = currentTargetList.getAttribute('data-list-id');
 
-          // Enforce max 8 player slots on courts
-          const targetCapacity = 8;
+          // Enforce max 8 player slots on courts, unlimited on reserves bench
+          const targetCapacity = targetListId === 'bench' ? Infinity : 8;
           const targetNames = appState.entryState[targetListId].names;
           const currentCount = targetNames.length;
 
@@ -2047,10 +2180,22 @@ function renderScoreModal() {
     courtLabel = `${courtDisplayName} (${tierName})`;
   }
 
-  // Set players names in modal
+  // Set players avatars + names in modal (two stacked lines per team)
   document.getElementById('modal-court-round-badge').textContent = `${courtLabel} • Game ${appState.modal.matchIndex + 1}`;
-  document.getElementById('modal-team1-names').textContent = `${formatPlayerName(match.team1Player1.name)} & ${formatPlayerName(match.team1Player2.name)}`;
-  document.getElementById('modal-team2-names').textContent = `${formatPlayerName(match.team2Player1.name)} & ${formatPlayerName(match.team2Player2.name)}`;
+  const renderModalTeamStack = (p1, p2) => `
+    <div class="modal-team-player-line">
+      ${renderPlayerAvatar(p1, 26)}
+      <span class="modal-team-player-name">${escapeHtmlText(formatPlayerName(p1.name))}</span>
+    </div>
+    <div class="modal-team-player-line">
+      ${renderPlayerAvatar(p2, 26)}
+      <span class="modal-team-player-name">${escapeHtmlText(formatPlayerName(p2.name))}</span>
+    </div>
+  `;
+  const team1El = document.getElementById('modal-team1-names');
+  const team2El = document.getElementById('modal-team2-names');
+  if (team1El) team1El.innerHTML = renderModalTeamStack(match.team1Player1, match.team1Player2);
+  if (team2El) team2El.innerHTML = renderModalTeamStack(match.team2Player1, match.team2Player2);
 
   // Steppers Score Badges
   const val1 = document.getElementById('stepper-val-1');
@@ -2694,7 +2839,12 @@ function setupEventListeners() {
   const profilePictureModalClose = document.getElementById('profile-picture-modal-close');
   
   const hideProfilePictureModal = () => {
-    if (profilePictureModal) {
+    if (!profilePictureModal) return;
+    const otherOpenModal = Array.from(document.querySelectorAll('.modal-overlay:not(.view-hidden)'))
+      .some(el => el !== profilePictureModal);
+    if (otherOpenModal) {
+      profilePictureModal.classList.add('view-hidden');
+    } else {
       document.body.classList.remove('modal-open');
       setTimeout(() => {
         profilePictureModal.classList.add('view-hidden');
@@ -2766,6 +2916,19 @@ function setupEventListeners() {
 
     if (nameEl) {
       nameEl.textContent = formatPlayerName(playerName);
+    }
+
+    const usernameEl = document.getElementById('profile-picture-modal-username');
+    if (usernameEl) {
+      const cleanName = getCleanPlayerName(playerName);
+      const prof = cleanName && appState.playerProfiles ? appState.playerProfiles[cleanName] : null;
+      if (prof && prof.reclubUsername) {
+        usernameEl.textContent = `@${prof.reclubUsername}`;
+        usernameEl.classList.remove('view-hidden');
+      } else {
+        usernameEl.textContent = '';
+        usernameEl.classList.add('view-hidden');
+      }
     }
 
     if (rankEl) {
@@ -2855,7 +3018,9 @@ async function saveStateToCloud() {
       selectedCourtNumber: appState.selectedCourtNumber,
       viewingRound: appState.viewingRound,
       entryState: JSON.parse(JSON.stringify(appState.entryState)),
-      avatars: appState.avatars || {}
+      avatars: appState.avatars || {},
+      playerProfiles: appState.playerProfiles || {},
+      reclubMeet: appState.reclubMeet || null
     };
 
     await setDoc(mixerDocRef, serializedState);
@@ -2891,7 +3056,7 @@ function showSaveGameModal(btnElement) {
   
   if (!modal) return;
   
-  input.value = ''; // Reset input
+  input.value = (appState.reclubMeet && appState.reclubMeet.name) ? appState.reclubMeet.name : '';
   modal.classList.remove('view-hidden');
   document.body.classList.add('modal-open');
   
@@ -2946,7 +3111,10 @@ async function saveGameToHistory(btnElement, gameName) {
       selectedCourtNumber: appState.selectedCourtNumber,
       viewingRound: appState.viewingRound,
       entryState: JSON.parse(JSON.stringify(appState.entryState)),
-      gameName: gameName || "Tournament Snapshot"
+      avatars: appState.avatars || {},
+      playerProfiles: appState.playerProfiles || {},
+      reclubMeet: appState.reclubMeet || null,
+      gameName: gameName || (appState.reclubMeet && appState.reclubMeet.name) || "Tournament Snapshot"
     };
 
     const historyDocRef = doc(db, "mixers_history", historyId);
@@ -3018,6 +3186,8 @@ async function resetMixer() {
     count: 0
   };
   appState.avatars = {}; // Clear avatars map locally
+  appState.playerProfiles = {};
+  appState.reclubMeet = null;
 
 
   try {
@@ -3033,7 +3203,9 @@ async function resetMixer() {
       selectedCourtNumber: 1,
       viewingRound: 1,
       entryState: JSON.parse(JSON.stringify(appState.entryState)),
-      avatars: {} // Overwrite avatars in the database
+      avatars: {},
+      playerProfiles: {},
+      reclubMeet: null
     });
 
     resetBtn.disabled = false;
@@ -4117,21 +4289,136 @@ Respond ONLY with a JSON object in this format:
   return filteredPlayers;
 }
 
-function assignBalancedPlayersToCourts(extractedPlayers) {
+function escapeHtmlText(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatDuprValue(duprVal) {
+  const num = Number(duprVal);
+  const safe = Number.isFinite(num) && num > 0 ? num : 2.5;
+  let formatted = safe.toString();
+  const dotIdx = formatted.indexOf('.');
+  if (dotIdx === -1) {
+    formatted = safe.toFixed(2);
+  } else if (formatted.length - dotIdx - 1 < 2) {
+    formatted = safe.toFixed(2);
+  }
+  return formatted;
+}
+
+function extractReclubCodeClient(rawText) {
+  if (typeof rawText !== 'string') return null;
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  const urlMatch = trimmed.match(/(?:https?:\/\/)?(?:www\.)?reclub\.co\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?m\/([A-Za-z0-9_-]{4,24})/i);
+  if (urlMatch && urlMatch[1]) return urlMatch[1].trim();
+  if (/^[A-Za-z0-9_-]{4,24}$/.test(trimmed)) return trimmed;
+  return null;
+}
+
+function hasExistingBoardPlayers() {
+  const activeCourts = appState.courts ? appState.courts.filter(c => c.isActive) : [];
+  for (const court of activeCourts) {
+    const entry = appState.entryState && appState.entryState[court.courtNumber];
+    if (entry && Array.isArray(entry.names) && entry.names.some(n => n && n.trim() !== '')) {
+      return true;
+    }
+  }
+  const bench = appState.entryState && appState.entryState.bench;
+  if (bench && Array.isArray(bench.names) && bench.names.some(n => n && n.trim() !== '')) {
+    return true;
+  }
+  return false;
+}
+
+function applyImportedPlayerMetadata(players, { replace = false, reclubMeet = null } = {}) {
+  if (replace) {
+    appState.avatars = {};
+    appState.playerProfiles = {};
+  } else {
+    if (!appState.avatars) appState.avatars = {};
+    if (!appState.playerProfiles) appState.playerProfiles = {};
+  }
+
+  players.forEach((player) => {
+    const cleanName = getCleanPlayerName(player.name);
+    if (!cleanName) return;
+    const avatarUrl = player.avatarUrl || player.avatar || '';
+    if (avatarUrl) {
+      appState.avatars[cleanName] = avatarUrl;
+    }
+    if (player.reclubUserId != null || player.reclubUsername) {
+      appState.playerProfiles[cleanName] = {
+        reclubUserId: player.reclubUserId != null ? Number(player.reclubUserId) : null,
+        reclubUsername: player.reclubUsername || '',
+        avatarUrl: avatarUrl || ''
+      };
+    }
+  });
+
+  if (reclubMeet) {
+    appState.reclubMeet = {
+      code: reclubMeet.code || '',
+      name: reclubMeet.name || '',
+      url: reclubMeet.url || ''
+    };
+  }
+}
+
+async function upsertReclubPlayersDirectory(players) {
+  const withId = (players || []).filter(p => p && p.reclubUserId != null);
+  if (withId.length === 0) return;
+
+  const now = Date.now();
+  try {
+    await Promise.all(
+      withId.map((p) => {
+        const playerRef = doc(db, "reclub_players", String(p.reclubUserId));
+        return setDoc(
+          playerRef,
+          {
+            reclubUserId: Number(p.reclubUserId),
+            name: getCleanPlayerName(p.name),
+            username: p.reclubUsername || '',
+            avatarUrl: p.avatarUrl || '',
+            latestDupr: Number.isFinite(Number(p.dupr)) ? Number(p.dupr) : 2.5,
+            duprSource: p.duprSource || 'default',
+            lastSeenAt: now
+          },
+          { merge: true }
+        );
+      })
+    );
+  } catch (err) {
+    // Fail-safe: do not block drafting if Firestore rules haven't whitelisted reclub_players yet
+    console.warn("Could not upsert reclub_players directory (non-blocking):", err?.message || err);
+  }
+}
+
+function assignBalancedPlayersToCourts(extractedPlayers, options = {}) {
+  const playersCopy = extractedPlayers.map(p => ({ ...p }));
   // Sort descending by dupr
-  extractedPlayers.sort((a, b) => b.dupr - a.dupr);
+  playersCopy.sort((a, b) => b.dupr - a.dupr);
 
   // Get active courts
   const activeCourts = appState.courts ? appState.courts.filter(c => c.isActive) : [];
-  if (activeCourts.length === 0) return;
+  if (activeCourts.length === 0) return { draftedCount: 0, benchCount: 0 };
 
   const numCourts = activeCourts.length;
+  const maxCourtCapacity = numCourts * 8;
+  const draftedPlayers = playersCopy.slice(0, maxCourtCapacity);
+  const overflowPlayers = playersCopy.slice(maxCourtCapacity);
 
-  // Calculate target sizes for each active court (lower-indexed active courts get remainder players first)
-  const baseSize = Math.floor(extractedPlayers.length / numCourts);
-  const remainder = extractedPlayers.length % numCourts;
+  // Calculate target sizes for each active court (capped at 8 per court)
+  const baseSize = Math.floor(draftedPlayers.length / numCourts);
+  const remainder = draftedPlayers.length % numCourts;
   const targetSizes = activeCourts.map((_, idx) => {
-    return baseSize + (idx < remainder ? 1 : 0);
+    return Math.min(8, baseSize + (idx < remainder ? 1 : 0));
   });
 
   // Initialize player list for each active court
@@ -4140,9 +4427,9 @@ function assignBalancedPlayersToCourts(extractedPlayers) {
   // Snake draft distribution: C1 -> C2 -> C3 -> C3 -> C2 -> C1... with target size enforcement
   let goingForward = true;
   let courtIndex = 0;
-  for (let i = 0; i < extractedPlayers.length; i++) {
-    const player = extractedPlayers[i];
-    
+  for (let i = 0; i < draftedPlayers.length; i++) {
+    const player = draftedPlayers[i];
+
     // Find the next court index in the draft direction that is not full
     let selectedIndex = courtIndex;
     let found = false;
@@ -4151,7 +4438,6 @@ function assignBalancedPlayersToCourts(extractedPlayers) {
         found = true;
         break;
       }
-      // If full, move to next court in the draft direction
       if (goingForward) {
         if (selectedIndex === numCourts - 1) {
           selectedIndex = numCourts - 1;
@@ -4166,7 +4452,7 @@ function assignBalancedPlayersToCourts(extractedPlayers) {
         }
       }
     }
-    
+
     // Fallback search if not found in draft direction
     if (!found) {
       for (let idx = 0; idx < numCourts; idx++) {
@@ -4177,21 +4463,10 @@ function assignBalancedPlayersToCourts(extractedPlayers) {
         }
       }
     }
-    
-    // Format DUPR display
-    let formattedDupr = player.dupr.toString();
-    const dotIdx = formattedDupr.indexOf('.');
-    if (dotIdx === -1) {
-      formattedDupr = player.dupr.toFixed(2);
-    } else {
-      const decimals = formattedDupr.length - dotIdx - 1;
-      if (decimals < 2) {
-        formattedDupr = player.dupr.toFixed(2);
-      }
-    }
-    const nameWithDupr = `${player.name} (${formattedDupr})`;
+
+    const nameWithDupr = `${player.name} (${formatDuprValue(player.dupr)})`;
     courtPlayersList[selectedIndex].push(nameWithDupr);
-    
+
     // Update starting point index for next iteration
     courtIndex = selectedIndex;
 
@@ -4211,10 +4486,17 @@ function assignBalancedPlayersToCourts(extractedPlayers) {
     }
   }
 
-  // Clear reserves bench
+  // Persist avatars, Reclub profiles, and meet metadata
+  applyImportedPlayerMetadata(playersCopy, {
+    replace: options.replaceMetadata !== false,
+    reclubMeet: options.reclubMeet || null
+  });
+
+  // Route any overflow past 8 per court onto the Reserves Bench instead of dropping them
+  const benchNames = overflowPlayers.map(p => `${p.name} (${formatDuprValue(p.dupr)})`);
   appState.entryState.bench = {
-    names: [],
-    count: 0
+    names: benchNames,
+    count: benchNames.length
   };
 
   // Assign to court entryState and pad to at least 4
@@ -4236,6 +4518,66 @@ function assignBalancedPlayersToCourts(extractedPlayers) {
   // Re-render entry screen to update averages and display
   renderPlayerEntry(activeCourts);
   saveStateToCloud();
+
+  if (options.upsertDirectory) {
+    upsertReclubPlayersDirectory(playersCopy);
+  }
+
+  return { draftedCount: draftedPlayers.length, benchCount: overflowPlayers.length };
+}
+
+function addNewReclubPlayersToBench(selectedPlayers, reclubMeet) {
+  const activeCourts = appState.courts ? appState.courts.filter(c => c.isActive) : [];
+  const existingNamesLower = new Set();
+  const existingReclubIds = new Set();
+
+  const registerExisting = (rawName) => {
+    const clean = getCleanPlayerName(rawName || '');
+    if (!clean) return;
+    existingNamesLower.add(clean.toLowerCase());
+    const prof = appState.playerProfiles && appState.playerProfiles[clean];
+    if (prof && prof.reclubUserId != null) {
+      existingReclubIds.add(Number(prof.reclubUserId));
+    }
+  };
+
+  activeCourts.forEach((court) => {
+    const entry = appState.entryState && appState.entryState[court.courtNumber];
+    if (entry && Array.isArray(entry.names)) {
+      entry.names.forEach(registerExisting);
+    }
+  });
+  if (appState.entryState?.bench?.names) {
+    appState.entryState.bench.names.forEach(registerExisting);
+  }
+
+  const newPlayers = selectedPlayers.filter((p) => {
+    if (p.reclubUserId != null && existingReclubIds.has(Number(p.reclubUserId))) {
+      return false;
+    }
+    const clean = getCleanPlayerName(p.name || '');
+    if (clean && existingNamesLower.has(clean.toLowerCase())) {
+      return false;
+    }
+    return true;
+  });
+
+  // Refresh avatars & profiles for all selected players (even existing ones)
+  applyImportedPlayerMetadata(selectedPlayers, { replace: false, reclubMeet });
+
+  if (!appState.entryState.bench) {
+    appState.entryState.bench = { names: [], count: 0 };
+  }
+  newPlayers.forEach((p) => {
+    appState.entryState.bench.names.push(`${p.name} (${formatDuprValue(p.dupr)})`);
+  });
+  appState.entryState.bench.count = appState.entryState.bench.names.length;
+
+  renderPlayerEntry(activeCourts);
+  saveStateToCloud();
+  upsertReclubPlayersDirectory(selectedPlayers);
+
+  return { addedCount: newPlayers.length, skippedCount: selectedPlayers.length - newPlayers.length };
 }
 
 function setupMagicAutoFill() {
@@ -4245,105 +4587,417 @@ function setupMagicAutoFill() {
   const fileInput = document.getElementById('ai-image-upload');
   const uploadZone = document.getElementById('ai-upload-zone');
   const processingState = document.getElementById('ai-processing-state');
+  const processingTitle = document.getElementById('ai-processing-title');
+  const processingSubtitle = document.getElementById('ai-processing-subtitle');
 
-  // AI settings DOM elements
-  const settingsToggleBtn = document.getElementById('ai-settings-toggle-btn');
-  const settingsGearIcon = document.getElementById('ai-settings-gear-icon');
-  const settingsZone = document.getElementById('ai-settings-zone');
-  const providerSelect = document.getElementById('ai-settings-provider');
-  const keyInput = document.getElementById('ai-settings-key');
-  const keyVisibilityBtn = document.getElementById('ai-settings-key-visibility-btn');
-  const visibilityIcon = document.getElementById('ai-visibility-icon');
-  const saveSettingsBtn = document.getElementById('ai-settings-save-btn');
-  
+  // Tabs & Reclub DOM elements
+  const modeTabs = document.getElementById('import-mode-tabs');
+  const tabReclub = document.getElementById('tab-reclub-mode');
+  const tabScreenshot = document.getElementById('tab-screenshot-mode');
+  const reclubInputZone = document.getElementById('reclub-input-zone');
+  const reclubLinkInput = document.getElementById('reclub-link-input');
+  const reclubDetectedPill = document.getElementById('reclub-detected-pill');
+  const reclubDetectedText = document.getElementById('reclub-detected-text');
+  const reclubPillIcon = document.getElementById('reclub-pill-icon');
+  const reclubPasteBtn = document.getElementById('reclub-paste-btn');
+  const reclubClearBtn = document.getElementById('reclub-clear-btn');
+  const reclubErrorBanner = document.getElementById('reclub-error-banner');
+  const reclubFetchBtn = document.getElementById('reclub-fetch-btn');
+
+  // Reclub Review DOM elements
+  const reclubReviewZone = document.getElementById('reclub-review-zone');
+  const reviewMeetCode = document.getElementById('reclub-review-meet-code');
+  const reviewMeetName = document.getElementById('reclub-review-meet-name');
+  const reviewSelectedCount = document.getElementById('reclub-review-selected-count');
+  const reviewDefaultHint = document.getElementById('reclub-review-default-hint');
+  const reviewExistingWarning = document.getElementById('reclub-existing-warning');
+  const confirmedCountBadge = document.getElementById('reclub-confirmed-count-badge');
+  const selectAllBtn = document.getElementById('reclub-select-all-btn');
+  const confirmedListEl = document.getElementById('reclub-confirmed-list');
+  const waitlistSection = document.getElementById('reclub-waitlist-section');
+  const waitlistToggle = document.getElementById('reclub-waitlist-toggle');
+  const waitlistChevron = document.getElementById('reclub-waitlist-chevron');
+  const waitlistCountBadge = document.getElementById('reclub-waitlist-count-badge');
+  const waitlistListEl = document.getElementById('reclub-waitlist-list');
+  const reviewBackBtn = document.getElementById('reclub-review-back-btn');
+  const addBenchBtn = document.getElementById('reclub-add-bench-btn');
+  const confirmDraftBtn = document.getElementById('reclub-confirm-draft-btn');
+
   if (!autofillBtn || !aiModal) return;
 
-  // Load and refresh input values from localStorage
-  const loadSettings = () => {
-    const savedKey = localStorage.getItem('ai_api_key') || '';
-    const savedProvider = localStorage.getItem('ai_provider') || 'gemini';
-    if (providerSelect) providerSelect.value = savedProvider;
-    if (keyInput) keyInput.value = savedKey;
+  let activeMode = 'reclub';
+  let currentReclubPayload = null;
+  let reviewItems = [];
+
+  const closeModal = () => {
+    document.body.classList.remove('modal-open');
+    setTimeout(() => {
+      aiModal.classList.add('view-hidden');
+    }, 300);
   };
 
+  const setError = (msg) => {
+    if (!reclubErrorBanner) return;
+    if (msg) {
+      reclubErrorBanner.textContent = msg;
+      reclubErrorBanner.classList.remove('view-hidden');
+    } else {
+      reclubErrorBanner.textContent = '';
+      reclubErrorBanner.classList.add('view-hidden');
+    }
+  };
 
+  const updateDetectedCodePill = () => {
+    if (!reclubLinkInput || !reclubDetectedPill) return;
+    const rawVal = reclubLinkInput.value || '';
+    const code = extractReclubCodeClient(rawVal);
+    if (reclubClearBtn) {
+      reclubClearBtn.classList.toggle('view-hidden', rawVal.trim().length === 0);
+    }
+    if (code) {
+      if (reclubDetectedText) reclubDetectedText.textContent = `Detected: ${code}`;
+      if (reclubPillIcon) reclubPillIcon.textContent = 'check_circle';
+      reclubDetectedPill.classList.add('is-valid');
+    } else {
+      if (reclubDetectedText) reclubDetectedText.textContent = 'Waiting for link';
+      if (reclubPillIcon) reclubPillIcon.textContent = 'link';
+      reclubDetectedPill.classList.remove('is-valid');
+    }
+  };
+
+  const showStep = (step) => {
+    // step: 'input' | 'processing' | 'review'
+    if (modeTabs) modeTabs.style.display = step === 'input' ? 'grid' : 'none';
+    if (reclubInputZone) reclubInputZone.style.display = step === 'input' && activeMode === 'reclub' ? 'flex' : 'none';
+    if (uploadZone) uploadZone.style.display = step === 'input' && activeMode === 'screenshot' ? 'flex' : 'none';
+    if (processingState) processingState.style.display = step === 'processing' ? 'flex' : 'none';
+    if (reclubReviewZone) reclubReviewZone.style.display = step === 'review' ? 'flex' : 'none';
+  };
+
+  const setActiveMode = (mode) => {
+    activeMode = mode === 'screenshot' ? 'screenshot' : 'reclub';
+    if (tabReclub) tabReclub.classList.toggle('active', activeMode === 'reclub');
+    if (tabScreenshot) tabScreenshot.classList.toggle('active', activeMode === 'screenshot');
+    setError('');
+    showStep('input');
+  };
+
+  const updateReviewSummary = () => {
+    const selected = reviewItems.filter(item => item.selected);
+    const defaultCount = selected.filter(item => item.duprSource === 'default' && !item.edited).length;
+
+    if (reviewSelectedCount) {
+      reviewSelectedCount.textContent = `${selected.length} selected`;
+    }
+    if (reviewDefaultHint) {
+      reviewDefaultHint.textContent = defaultCount > 0 ? `${defaultCount} at 2.50 default` : '';
+    }
+    if (confirmDraftBtn) {
+      confirmDraftBtn.disabled = selected.length === 0;
+      confirmDraftBtn.textContent = selected.length > 0
+        ? `Snake-Draft ${selected.length} Player${selected.length === 1 ? '' : 's'}`
+        : 'Select Players to Draft';
+    }
+    if (addBenchBtn) {
+      addBenchBtn.disabled = selected.length === 0;
+    }
+    if (selectAllBtn) {
+      const confirmedItems = reviewItems.filter(i => i.group === 'confirmed');
+      const allConfirmedSelected = confirmedItems.length > 0 && confirmedItems.every(i => i.selected);
+      selectAllBtn.textContent = allConfirmedSelected ? 'Clear all' : 'Select all';
+      selectAllBtn.style.display = confirmedItems.length > 0 ? 'inline-block' : 'none';
+    }
+  };
+
+  const buildReviewRow = (item) => {
+    const row = document.createElement('div');
+    const isDefault = item.duprSource === 'default' && !item.edited;
+    row.className = `reclub-player-row${item.selected ? '' : ' is-unchecked'}${isDefault ? ' is-default-dupr' : ''}`;
+
+    const initials = getPlayerInitials(item.name);
+    const grad = getAvatarGradient(item.name);
+    const avatarHtml = item.avatarUrl
+      ? `<img src="${escapeHtmlText(item.avatarUrl)}" class="reclub-player-avatar${item.isHost ? ' is-host' : ''}" alt="${escapeHtmlText(item.name)}" loading="lazy">`
+      : `<div class="reclub-player-avatar-fallback" style="background: ${grad}">${escapeHtmlText(initials)}</div>`;
+
+    const subParts = [];
+    if (item.reclubUsername) subParts.push(`@${item.reclubUsername}`);
+    if (item.reclubUserId != null) subParts.push(`ID: ${item.reclubUserId}`);
+    if (item.group === 'waitlist' && item.statusLabel) subParts.push(item.statusLabel);
+    const subText = subParts.join(' · ') || 'Guest';
+
+    row.innerHTML = `
+      <input type="checkbox" class="reclub-player-check" ${item.selected ? 'checked' : ''} aria-label="Select ${escapeHtmlText(item.name)}">
+      ${avatarHtml}
+      <div class="reclub-player-info">
+        <div class="reclub-player-name-line">
+          <span class="reclub-player-name">${escapeHtmlText(item.name)}</span>
+          ${item.isHost ? '<span class="reclub-host-badge">HOST</span>' : ''}
+        </div>
+        <div class="reclub-player-sub">${escapeHtmlText(subText)}</div>
+      </div>
+      <div class="reclub-dupr-wrap">
+        <input type="number" step="0.001" min="1" max="8" class="reclub-dupr-input${isDefault ? ' is-default' : ''}" value="${formatDuprValue(item.dupr)}" aria-label="DUPR for ${escapeHtmlText(item.name)}">
+        ${isDefault ? '<span class="reclub-default-tag">default</span>' : ''}
+      </div>
+    `;
+
+    const checkbox = row.querySelector('.reclub-player-check');
+    const duprInput = row.querySelector('.reclub-dupr-input');
+    const defaultTag = row.querySelector('.reclub-default-tag');
+
+    if (checkbox) {
+      checkbox.addEventListener('change', () => {
+        item.selected = checkbox.checked;
+        row.classList.toggle('is-unchecked', !item.selected);
+        updateReviewSummary();
+      });
+    }
+
+    if (duprInput) {
+      duprInput.addEventListener('input', () => {
+        const parsed = parseFloat(duprInput.value);
+        if (Number.isFinite(parsed) && parsed > 0 && parsed <= 9) {
+          item.dupr = parsed;
+          item.edited = true;
+          duprInput.classList.remove('is-default');
+          row.classList.remove('is-default-dupr');
+          if (defaultTag) defaultTag.remove();
+          updateReviewSummary();
+        }
+      });
+      duprInput.addEventListener('blur', () => {
+        const parsed = parseFloat(duprInput.value);
+        if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 9) {
+          item.dupr = 2.5;
+          duprInput.value = '2.50';
+        }
+      });
+    }
+
+    return row;
+  };
+
+  const renderReclubReview = (payload) => {
+    currentReclubPayload = payload;
+    const confirmed = Array.isArray(payload.confirmed) ? payload.confirmed : [];
+    const waitlist = Array.isArray(payload.waitlist) ? payload.waitlist : [];
+
+    reviewItems = [
+      ...confirmed.map(p => ({ ...p, selected: true, edited: false })),
+      ...waitlist.map(p => ({ ...p, selected: false, edited: false }))
+    ];
+
+    if (reviewMeetCode) reviewMeetCode.textContent = payload.meet?.code || 'RECLUB';
+    if (reviewMeetName) reviewMeetName.textContent = payload.meet?.name || 'Reclub Meet';
+    if (confirmedCountBadge) confirmedCountBadge.textContent = String(confirmed.length);
+
+    if (confirmedListEl) {
+      confirmedListEl.innerHTML = '';
+      if (confirmed.length === 0) {
+        confirmedListEl.innerHTML = '<div style="font-size: 12.5px; color: var(--text-secondary); padding: 10px 4px;">No confirmed players found in this meet.</div>';
+      } else {
+        reviewItems.filter(i => i.group === 'confirmed').forEach(item => {
+          confirmedListEl.appendChild(buildReviewRow(item));
+        });
+      }
+    }
+
+    if (waitlistSection && waitlistListEl && waitlistCountBadge) {
+      if (waitlist.length > 0) {
+        waitlistSection.classList.remove('view-hidden');
+        waitlistCountBadge.textContent = String(waitlist.length);
+        waitlistListEl.innerHTML = '';
+        waitlistListEl.classList.add('view-hidden');
+        if (waitlistChevron) waitlistChevron.textContent = 'expand_more';
+        reviewItems.filter(i => i.group === 'waitlist').forEach(item => {
+          waitlistListEl.appendChild(buildReviewRow(item));
+        });
+      } else {
+        waitlistSection.classList.add('view-hidden');
+        waitlistListEl.innerHTML = '';
+      }
+    }
+
+    const boardHasPlayers = hasExistingBoardPlayers();
+    if (reviewExistingWarning) reviewExistingWarning.classList.toggle('view-hidden', !boardHasPlayers);
+    if (addBenchBtn) addBenchBtn.classList.toggle('view-hidden', !boardHasPlayers);
+
+    updateReviewSummary();
+    showStep('review');
+  };
 
   autofillBtn.addEventListener('click', () => {
     aiModal.classList.remove('view-hidden');
     setTimeout(() => {
       document.body.classList.add('modal-open');
     }, 10);
-    fileInput.value = '';
-    
-    // Default show upload zone, hide settings and loading
-    if (uploadZone) uploadZone.style.display = 'flex';
-    if (processingState) processingState.style.display = 'none';
-    if (settingsZone) settingsZone.style.display = 'none';
-    if (settingsGearIcon) settingsGearIcon.classList.remove('gear-spin-active');
-    isSettingsOpen = false;
-    
-    loadSettings();
+    if (fileInput) fileInput.value = '';
+    setError('');
+    setActiveMode('reclub');
+    updateDetectedCodePill();
+    if (reclubLinkInput) {
+      setTimeout(() => reclubLinkInput.focus(), 60);
+    }
   });
 
   if (closeBtn) {
-    closeBtn.addEventListener('click', () => {
-      document.body.classList.remove('modal-open');
+    closeBtn.addEventListener('click', closeModal);
+  }
+
+  if (tabReclub) {
+    tabReclub.addEventListener('click', () => setActiveMode('reclub'));
+  }
+
+  if (tabScreenshot) {
+    tabScreenshot.addEventListener('click', () => setActiveMode('screenshot'));
+  }
+
+  if (reclubLinkInput) {
+    reclubLinkInput.addEventListener('input', () => {
+      setError('');
+      updateDetectedCodePill();
+    });
+  }
+
+  if (reclubPasteBtn && reclubLinkInput) {
+    reclubPasteBtn.addEventListener('click', async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) {
+          reclubLinkInput.value = text;
+          setError('');
+          updateDetectedCodePill();
+          reclubLinkInput.focus();
+        }
+      } catch (err) {
+        reclubLinkInput.focus();
+        setError('Clipboard access was blocked by the browser. Paste directly into the box (Cmd/Ctrl+V).');
+      }
+    });
+  }
+
+  if (reclubClearBtn && reclubLinkInput) {
+    reclubClearBtn.addEventListener('click', () => {
+      reclubLinkInput.value = '';
+      setError('');
+      updateDetectedCodePill();
+      reclubLinkInput.focus();
+    });
+  }
+
+  if (selectAllBtn) {
+    selectAllBtn.addEventListener('click', () => {
+      const confirmedItems = reviewItems.filter(i => i.group === 'confirmed');
+      if (confirmedItems.length === 0) return;
+      const shouldSelect = !confirmedItems.every(i => i.selected);
+      confirmedItems.forEach(i => { i.selected = shouldSelect; });
+      if (confirmedListEl) {
+        const rows = confirmedListEl.querySelectorAll('.reclub-player-row');
+        rows.forEach((row) => {
+          const cb = row.querySelector('.reclub-player-check');
+          if (cb) cb.checked = shouldSelect;
+          row.classList.toggle('is-unchecked', !shouldSelect);
+        });
+      }
+      updateReviewSummary();
+    });
+  }
+
+  if (waitlistToggle && waitlistListEl) {
+    waitlistToggle.addEventListener('click', () => {
+      const isHidden = waitlistListEl.classList.toggle('view-hidden');
+      if (waitlistChevron) waitlistChevron.textContent = isHidden ? 'expand_more' : 'expand_less';
+    });
+  }
+
+  if (reviewBackBtn) {
+    reviewBackBtn.addEventListener('click', () => {
+      showStep('input');
+    });
+  }
+
+  if (reclubFetchBtn) {
+    reclubFetchBtn.addEventListener('click', async () => {
+      const rawText = reclubLinkInput ? reclubLinkInput.value.trim() : '';
+      const code = extractReclubCodeClient(rawText);
+      if (!code) {
+        setError('Paste a valid Reclub meet link (e.g. https://reclub.co/m/GFEXXT) or the full invite text.');
+        return;
+      }
+
+      setError('');
+      if (processingTitle) processingTitle.textContent = `Fetching Reclub Meet ${code}...`;
+      if (processingSubtitle) processingSubtitle.textContent = 'Loading confirmed players, profile photos & Doubles DUPR';
+      showStep('processing');
+
+      try {
+        const res = await fetch('/api/reclub', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ input: rawText })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || `Reclub import failed (HTTP ${res.status})`);
+        }
+        renderReclubReview(data);
+      } catch (err) {
+        console.error('Reclub import error:', err);
+        showStep('input');
+        setError(err.message || 'Could not fetch players from Reclub.');
+      }
+    });
+  }
+
+  if (confirmDraftBtn) {
+    confirmDraftBtn.addEventListener('click', () => {
+      const selected = reviewItems.filter(item => item.selected);
+      if (selected.length === 0) return;
+
+      const activeCourts = appState.courts ? appState.courts.filter(c => c.isActive) : [];
+      if (activeCourts.length === 0) {
+        alert('Please activate at least one court before drafting players.');
+        return;
+      }
+
+      const { draftedCount, benchCount } = assignBalancedPlayersToCourts(selected, {
+        replaceMetadata: true,
+        reclubMeet: currentReclubPayload?.meet || null,
+        upsertDirectory: true
+      });
+
+      const toastMsg = benchCount > 0
+        ? `Drafted ${draftedCount} players to courts and placed ${benchCount} on the Reserves Bench.`
+        : `Successfully imported and snake-drafted ${draftedCount} players from Reclub!`;
+      showPremiumToast(toastMsg);
+
+      closeModal();
       setTimeout(() => {
-        aiModal.classList.add('view-hidden');
+        navigateTo('player-entry');
       }, 300);
     });
   }
 
-  // Toggle API Key text visibility
-  if (keyVisibilityBtn && keyInput && visibilityIcon) {
-    keyVisibilityBtn.addEventListener('click', () => {
-      const isPassword = keyInput.type === 'password';
-      keyInput.type = isPassword ? 'text' : 'password';
-      visibilityIcon.textContent = isPassword ? 'visibility_off' : 'visibility';
-    });
-  }
+  if (addBenchBtn) {
+    addBenchBtn.addEventListener('click', () => {
+      const selected = reviewItems.filter(item => item.selected);
+      if (selected.length === 0) return;
 
-  // Toggle Settings Zone display
-  let isSettingsOpen = false;
-  if (settingsToggleBtn && settingsGearIcon && settingsZone && uploadZone && processingState) {
-    settingsToggleBtn.addEventListener('click', () => {
-      isSettingsOpen = !isSettingsOpen;
-      if (isSettingsOpen) {
-        settingsGearIcon.classList.add('gear-spin-active');
-        uploadZone.style.display = 'none';
-        processingState.style.display = 'none';
-        settingsZone.style.display = 'flex';
-        loadSettings();
-      } else {
-        settingsGearIcon.classList.remove('gear-spin-active');
-        settingsZone.style.display = 'none';
-        processingState.style.display = 'none';
-        uploadZone.style.display = 'flex';
-      }
-    });
-  }
+      const { addedCount, skippedCount } = addNewReclubPlayersToBench(
+        selected,
+        currentReclubPayload?.meet || null
+      );
 
-  // Save Settings logic
-  if (saveSettingsBtn && keyInput && providerSelect && settingsGearIcon && settingsZone && uploadZone) {
-    saveSettingsBtn.addEventListener('click', () => {
-      const keyVal = keyInput.value.trim();
-      const providerVal = providerSelect.value;
+      const toastMsg = addedCount > 0
+        ? `Added ${addedCount} new player${addedCount === 1 ? '' : 's'} to Reserves Bench${skippedCount > 0 ? ` (${skippedCount} already on board)` : ''}.`
+        : 'All selected players are already on the board (avatars & profiles refreshed).';
+      showPremiumToast(toastMsg);
 
-      if (!keyVal) {
-        alert("Please enter a valid API key before saving.");
-        return;
-      }
-
-      localStorage.setItem('ai_api_key', keyVal);
-      localStorage.setItem('ai_provider', providerVal);
-
-      showPremiumToast(`API credentials saved successfully!`);
-      
-      // Auto transition back to upload view
-      isSettingsOpen = false;
-      settingsGearIcon.classList.remove('gear-spin-active');
-      settingsZone.style.display = 'none';
-      uploadZone.style.display = 'flex';
+      closeModal();
+      setTimeout(() => {
+        navigateTo('player-entry');
+      }, 300);
     });
   }
 
@@ -4352,34 +5006,38 @@ function setupMagicAutoFill() {
       const files = e.target.files;
       if (!files || files.length === 0) return;
 
-      // Show processing state
-      if (uploadZone) uploadZone.style.display = 'none';
-      if (processingState) processingState.style.display = 'flex';
+      if (processingTitle) processingTitle.textContent = 'Extracting Players & DUPR...';
+      if (processingSubtitle) processingSubtitle.textContent = 'Analyzing uploaded screenshots';
+      showStep('processing');
 
       try {
         const promises = Array.from(files).map(file => convertFileToBase64(file));
         const imageDataList = await Promise.all(promises);
-        
+
         const extractedPlayers = await extractPlayersAndDUPRFromImages(imageDataList);
-        
+
         if (extractedPlayers && extractedPlayers.length > 0) {
-          assignBalancedPlayersToCourts(extractedPlayers);
-          showPremiumToast(`Successfully extracted and snake-drafted ${extractedPlayers.length} players!`);
-          document.body.classList.remove('modal-open');
+          const { draftedCount, benchCount } = assignBalancedPlayersToCourts(extractedPlayers, {
+            replaceMetadata: true,
+            reclubMeet: null,
+            upsertDirectory: false
+          });
+          const toastMsg = benchCount > 0
+            ? `Extracted ${draftedCount} players to courts and placed ${benchCount} on the Reserves Bench.`
+            : `Successfully extracted and snake-drafted ${draftedCount} players!`;
+          showPremiumToast(toastMsg);
+          closeModal();
           setTimeout(() => {
-            aiModal.classList.add('view-hidden');
             navigateTo('player-entry');
           }, 300);
         } else {
           alert("No players could be extracted from the uploaded images. Please try again with clearer screenshots.");
-          if (uploadZone) uploadZone.style.display = 'flex';
-          if (processingState) processingState.style.display = 'none';
+          showStep('input');
         }
       } catch (error) {
         console.error("AI Auto-Fill error:", error);
         alert(`Error during AI extraction: ${error.message}`);
-        if (uploadZone) uploadZone.style.display = 'flex';
-        if (processingState) processingState.style.display = 'none';
+        showStep('input');
       }
     });
   }

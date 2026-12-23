@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { URL } = require('url');
 const r2 = require('./r2-storage');
+const { importReclubMeet } = require('./reclub-import');
 
 const PORT = Number(process.env.PORT) || 8082;
 const SERVER_STARTED_AT = new Date().toISOString();
@@ -3829,6 +3830,21 @@ const server = http.createServer((req, res) => {
         sendJson(res, 500, { error: err?.message || 'Internal analytics error.' });
       }
     });
+    return;
+  }
+
+  // Handle Reclub meet player import endpoint
+  if (pathname === '/api/reclub' && req.method === 'POST') {
+    if (isRateLimited(req)) {
+      return sendJson(res, 429, { error: 'Too many requests. Please try again later.' });
+    }
+    readJsonBody(req, 32 * 1024)
+      .then((body) => importReclubMeet(body?.input || body?.url || ''))
+      .then((result) => sendJson(res, 200, result))
+      .catch((err) => {
+        const status = err?.statusCode || 500;
+        sendJson(res, status, { error: err?.message || 'Failed to import Reclub meet.' });
+      });
     return;
   }
 
