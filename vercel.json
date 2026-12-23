@@ -1,5 +1,10 @@
 {
   "cleanUrls": true,
+  "functions": {
+    "api/reclub.js": {
+      "maxDuration": 30
+    }
+  },
   "rewrites": [
     { "source": "/history", "destination": "/history.html" },
     { "source": "/admin", "destination": "/admin/index.html" },

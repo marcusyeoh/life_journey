@@ -63,7 +63,7 @@
   </script>
   <meta charset="utf-8">
   <meta name="viewport"
-    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Life Journey Pickleball</title>
   <meta name="description" content="Real-time doubles mixer scoreboards, active court rankings, and live tournament leaderboards for Life Journey Pickleball.">
   
@@ -86,7 +86,7 @@
     rel="stylesheet">
 
   <!-- Custom CSS -->
-  <link rel="stylesheet" href="index.css?v=2.58">
+  <link rel="stylesheet" href="index.css?v=2.59">
   <style>
     .app-bar-analytics-link {
       position: absolute;
@@ -309,13 +309,11 @@
       <h3 class="label-caps" style="color: var(--text-primary); margin: 0 0 8px 0; font-size: 14px; letter-spacing: 1px;">Round 2 Seeding Method</h3>
       <p class="subtitle-md" style="margin-bottom: 16px; color: var(--text-secondary); font-size: 13px; line-height: 1.5;">Choose how players are distributed into Gold, Silver, and Bronze tiers for Round 2.</p>
       
-      <div style="display: flex; background-color: var(--surface-high); border: 1px solid var(--border-gloss); padding: 4px; border-radius: 12px; gap: 4px;">
-        <button id="btn-seeding-score" class="leaderboard-toggle-btn active"
-          style="flex: 1; border: none; background: transparent; font-family: inherit; font-size: 12px; font-weight: 700; padding: 10px 6px; border-radius: 8px; cursor: pointer; transition: all 0.2s ease; white-space: nowrap;">
+      <div class="segmented-toggle-track">
+        <button id="btn-seeding-score" class="leaderboard-toggle-btn active">
           Score-Based Waterfall
         </button>
-        <button id="btn-seeding-rank" class="leaderboard-toggle-btn"
-          style="flex: 1; border: none; background: transparent; font-family: inherit; font-size: 12px; font-weight: 700; padding: 10px 6px; border-radius: 8px; cursor: pointer; transition: all 0.2s ease; white-space: nowrap;">
+        <button id="btn-seeding-rank" class="leaderboard-toggle-btn">
           Rank-Based Waterfall
         </button>
       </div>
@@ -367,15 +365,14 @@
 
   <!-- SCREEN 2: PLAYER ENTRY -->
   <main id="view-player-entry" class="screen-view view-hidden">
-    <div
-      style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; width: 100%; gap: 16px;">
-      <div style="display: flex; align-items: center; gap: 12px;">
+    <div class="player-entry-header">
+      <div class="player-entry-header-left">
         <button class="icon-btn" id="inline-back-entry"
           style="background: var(--surface); border: 1px solid var(--surface-high); border-radius: 50%; width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;">
           <span class="material-symbols-outlined" style="font-size: 20px; color: var(--text-primary);">arrow_back</span>
         </button>
         <img src="logo.png" alt="Life Journey Pickleball Logo" class="title-logo">
-        <div>
+        <div class="player-entry-header-title">
           <h2 class="title-lg" style="margin: 0; line-height: 1.2;">Add Players</h2>
           <p class="subtitle-md" style="margin: 4px 0 0 0;">Enter player names to generate matches.</p>
         </div>
@@ -453,15 +450,14 @@
     </div>
 
     <!-- Live Status Card -->
-    <div class="card neon-glow"
-      style="border: 1px solid rgba(255, 214, 10, 0.3); background-color: rgba(28, 28, 30, 0.4); max-width: 420px; padding: 24px; display: flex; flex-direction: column; gap: 16px; text-align: left; width: 100%; border-radius: 20px; box-shadow: 0px 12px 32px rgba(0, 0, 0, 0.4), 0 0 24px rgba(255, 214, 10, 0.04);">
+    <div class="card neon-glow admin-success-status-card">
       <div style="display: flex; align-items: center; gap: 10px;">
         <span class="pulse-dot" style="width: 6px; height: 6px;"></span>
         <span class="label-caps"
           style="font-size: 11px; font-weight: 800; color: var(--text-secondary); letter-spacing: 1px;">LIVE SYNCING
           DATA</span>
       </div>
-      <div style="height: 1px; background-color: rgba(255, 255, 255, 0.05);"></div>
+      <div style="height: 1px; background-color: var(--border-subtle);"></div>
       <div
         style="font-size: 14px; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; display: flex; flex-direction: column; gap: 10px;">
         <div style="display: flex; justify-content: space-between; align-items: center;">
@@ -492,8 +488,8 @@
       </button>
 
       <!-- View History -->
-      <button class="add-players-btn" id="btn-success-view-history"
-        style="width: 100%; border: 1px solid rgba(255, 255, 255, 0.2); background: transparent; color: var(--text-primary); border-radius: 30px; height: 52px; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; transition: all 0.2s ease;">
+      <button class="add-players-btn modal-cancel-btn" id="btn-success-view-history"
+        style="width: 100%; border-radius: 30px; height: 52px; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; transition: all 0.2s ease;">
         <span class="material-symbols-outlined" style="font-size: 18px;">history</span>
         View Game History
       </button>
@@ -764,14 +760,18 @@
 
 
 
-      <!-- Confirm Button sticky style -->
-      <button class="btn-primary neon-glow neon-glow-active" id="modal-confirm-btn"
-        style="margin-top: 24px; height: 64px; border-radius: 16px;">
-        <span class="material-symbols-outlined">check_circle</span>
-        Confirm Score
-      </button>
+      <!-- Action Buttons -->
+      <div class="modal-score-actions">
+        <button type="button" class="modal-clear-score-btn view-hidden" id="modal-clear-score-btn">
+          <span class="material-symbols-outlined">restart_alt</span>
+          Clear Score
+        </button>
+        <button class="btn-primary neon-glow neon-glow-active" id="modal-confirm-btn">
+          <span class="material-symbols-outlined">check_circle</span>
+          Confirm Score
+        </button>
+      </div>
     </div>
-  </div>
   </div>
 
   <!-- SAVE GAME MODAL -->
@@ -833,8 +833,8 @@
       </div>
 
       <div style="display: flex; gap: 12px; width: 100%;">
-        <button class="add-players-btn" id="confirm-modal-cancel"
-          style="flex: 1; border-color: rgba(255,255,255,0.2); color: var(--text-primary); font-size: 14px; height: 52px; background: transparent;">Cancel</button>
+        <button class="add-players-btn modal-cancel-btn" id="confirm-modal-cancel"
+          style="flex: 1; font-size: 14px; height: 52px;">Cancel</button>
         <button class="btn-primary neon-glow" id="confirm-modal-ok"
           style="flex: 1; font-size: 14px; height: 52px; border-radius: 12px; justify-content: center;">Yes, Go</button>
       </div>
@@ -848,10 +848,10 @@
         <span class="material-symbols-outlined" style="font-size: 48px; color: var(--neon); margin-bottom: 16px;">edit_note</span>
         <h2 class="title-lg" id="court-name-modal-title" style="margin-bottom: 8px;">Rename Court</h2>
         <p class="subtitle-md" style="margin-bottom: 20px;">Enter a custom display name for this court.</p>
-        <input type="text" id="court-name-modal-input" class="court-modal-input" maxlength="20" placeholder="Court Name" style="width: 100%; text-align: center; font-size: 16px; font-weight: 600; padding: 12px; border-radius: 12px; background: rgba(255,255,255,0.06); border: 1px solid var(--border-gloss); color: var(--text-primary); outline: none;">
+        <input type="text" id="court-name-modal-input" class="court-modal-input" maxlength="20" placeholder="Court Name">
       </div>
       <div style="display: flex; gap: 12px; width: 100%;">
-        <button class="add-players-btn" id="court-name-modal-cancel" style="flex: 1; border-color: rgba(255,255,255,0.2); color: var(--text-primary); font-size: 14px; height: 52px; background: transparent;">Cancel</button>
+        <button class="add-players-btn modal-cancel-btn" id="court-name-modal-cancel" style="flex: 1; font-size: 14px; height: 52px;">Cancel</button>
         <button class="btn-primary neon-glow" id="court-name-modal-save" style="flex: 1; font-size: 14px; height: 52px; border-radius: 12px; justify-content: center;">Save</button>
       </div>
     </div>
@@ -951,7 +951,7 @@
 
       <!-- Reclub Review Step -->
       <div id="reclub-review-zone" style="display: none; flex-direction: column; width: 100%; min-height: 0; flex: 1;">
-        <div class="reclub-review-summary">
+        <div class="reclub-review-summary" id="reclub-review-summary">
           <div class="reclub-review-meet-info">
             <span class="reclub-meet-code-badge" id="reclub-review-meet-code">GFEXXT</span>
             <h3 class="reclub-meet-title" id="reclub-review-meet-name">Reclub Meet</h3>
@@ -960,6 +960,7 @@
             <span id="reclub-review-selected-count" class="reclub-selected-count">0 selected</span>
             <span id="reclub-review-default-hint" class="reclub-default-hint"></span>
           </div>
+          <div id="reclub-court-fit-hint" class="reclub-court-fit-hint"></div>
         </div>
 
         <div class="reclub-existing-warning view-hidden" id="reclub-existing-warning">
@@ -1019,7 +1020,7 @@
       <div style="overflow-y: auto; padding-right: 4px; flex-grow: 1; display: flex; flex-direction: column; gap: 20px;" class="hide-scrollbar">
         
         <!-- Section 1: Intro -->
-        <div class="card" style="padding: 16px; background: rgba(255, 214, 10, 0.02); border-color: rgba(255, 214, 10, 0.15);">
+        <div class="card help-section-card help-section-card--accent">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
             <span class="material-symbols-outlined" style="color: var(--neon); font-size: 20px;">sports_tennis</span>
             <h3 style="font-size: 16px; font-weight: 700; margin: 0; color: var(--text-primary);">Pickleball Social Mixer</h3>
@@ -1030,7 +1031,7 @@
         </div>
 
         <!-- Section 2: Court Rotations -->
-        <div class="card" style="padding: 16px; background: rgba(255, 255, 255, 0.02); border-color: rgba(255, 255, 255, 0.08);">
+        <div class="card help-section-card">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
             <span class="material-symbols-outlined" style="color: var(--neon); font-size: 20px;">sync_alt</span>
             <h3 style="font-size: 16px; font-weight: 700; margin: 0; color: var(--text-primary);">Fair Play Rotations</h3>
@@ -1048,7 +1049,7 @@
         </div>
 
         <!-- Section 3: Scoring & Leaderboard -->
-        <div class="card" style="padding: 16px; background: rgba(255, 255, 255, 0.02); border-color: rgba(255, 255, 255, 0.08);">
+        <div class="card help-section-card">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
             <span class="material-symbols-outlined" style="color: var(--neon); font-size: 20px;">leaderboard</span>
             <h3 style="font-size: 16px; font-weight: 700; margin: 0; color: var(--text-primary);">Individual Leaderboard</h3>
@@ -1064,7 +1065,7 @@
         </div>
 
         <!-- Section 4: Live Score Input -->
-        <div class="card" style="padding: 16px; background: rgba(255, 255, 255, 0.02); border-color: rgba(255, 255, 255, 0.08);">
+        <div class="card help-section-card">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
             <span class="material-symbols-outlined" style="color: var(--neon); font-size: 20px;">edit_document</span>
             <h3 style="font-size: 16px; font-weight: 700; margin: 0; color: var(--text-primary);">Enter Scores Yourself</h3>
@@ -1075,7 +1076,7 @@
         </div>
 
         <!-- Section 5: Round 2 Seedings -->
-        <div class="card" style="padding: 16px; background: rgba(255, 214, 10, 0.02); border-color: rgba(255, 214, 10, 0.15);">
+        <div class="card help-section-card help-section-card--accent">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
             <span class="material-symbols-outlined" style="color: var(--neon); font-size: 20px;">military_tech</span>
             <h3 style="font-size: 16px; font-weight: 700; margin: 0; color: var(--text-primary);">Round 2 Tier Seeding</h3>
@@ -1108,15 +1109,11 @@
 
     <!-- Segmented Tab Switcher for Stage 2 Standings Toggling -->
     <div id="leaderboard-stage-toggle-container" style="display: none; margin-top: 16px; margin-bottom: 8px;">
-      <div
-        style="display: flex; background-color: var(--surface); border: 1px solid var(--surface-high); padding: 4px; border-radius: 12px; width: 100%; gap: 4px;">
-        <button id="btn-leaderboard-cumulative" class="leaderboard-toggle-btn active"
-          style="flex: 1; border: none; background: transparent; color: var(--text-primary); font-family: inherit; font-size: 11px; font-weight: 700; padding: 8px 4px; border-radius: 8px; cursor: pointer; transition: all 0.2s ease; white-space: nowrap;">Overall
+      <div class="segmented-toggle-track">
+        <button id="btn-leaderboard-cumulative" class="leaderboard-toggle-btn active">Overall
           (Round 1+2)</button>
-        <button id="btn-leaderboard-stage2" class="leaderboard-toggle-btn"
-          style="flex: 1; border: none; background: transparent; color: var(--text-secondary); font-family: inherit; font-size: 11px; font-weight: 700; padding: 8px 4px; border-radius: 8px; cursor: pointer; transition: all 0.2s ease; white-space: nowrap;">Round 2</button>
-        <button id="btn-leaderboard-stage1" class="leaderboard-toggle-btn"
-          style="flex: 1; border: none; background: transparent; color: var(--text-secondary); font-family: inherit; font-size: 11px; font-weight: 700; padding: 8px 4px; border-radius: 8px; cursor: pointer; transition: all 0.2s ease; white-space: nowrap;">Round 1</button>
+        <button id="btn-leaderboard-stage2" class="leaderboard-toggle-btn">Round 2</button>
+        <button id="btn-leaderboard-stage1" class="leaderboard-toggle-btn">Round 1</button>
       </div>
     </div>
 
@@ -1127,22 +1124,20 @@
 
   <!-- SCREEN 6: OVERVIEW SCREEN -->
   <main id="view-overview" class="screen-view view-hidden" style="max-width: none; width: 100%; box-sizing: border-box; padding-left: 24px; padding-right: 24px;">
-    <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap;">
-      <div style="display: flex; align-items: center; gap: 12px;">
+    <div class="overview-header">
+      <div style="display: flex; align-items: center; gap: 12px; min-width: 0;">
         <img src="logo.png" alt="Life Journey Pickleball Logo" class="title-logo">
-        <div class="flex-col">
+        <div class="flex-col" style="min-width: 0;">
           <p class="label-caps" style="color: var(--neon); margin-bottom: 2px;">ALL COURTS OVERVIEW</p>
           <h2 class="title-lg" id="overview-title" style="margin: 0; line-height: 1.2;">Live Courts Summary</h2>
         </div>
       </div>
       
       <!-- Segmented Tab Switcher for Overview Stage Toggling -->
-      <div id="overview-stage-toggle-container" style="display: none; max-width: 320px;">
-        <div style="display: flex; background-color: var(--surface); border: 1px solid var(--surface-high); padding: 4px; border-radius: 12px; width: 100%; gap: 4px;">
-          <button id="btn-overview-stage1" class="leaderboard-toggle-btn active"
-            style="flex: 1; border: none; background: transparent; color: var(--text-primary); font-family: inherit; font-size: 11px; font-weight: 700; padding: 8px 4px; border-radius: 8px; cursor: pointer; transition: all 0.2s ease; white-space: nowrap;">Round 1</button>
-          <button id="btn-overview-stage2" class="leaderboard-toggle-btn"
-            style="flex: 1; border: none; background: transparent; color: var(--text-secondary); font-family: inherit; font-size: 11px; font-weight: 700; padding: 8px 4px; border-radius: 8px; cursor: pointer; transition: all 0.2s ease; white-space: nowrap;">Round 2</button>
+      <div id="overview-stage-toggle-container" class="overview-stage-toggle-container" style="display: none;">
+        <div class="segmented-toggle-track">
+          <button id="btn-overview-stage1" class="leaderboard-toggle-btn active">Round 1</button>
+          <button id="btn-overview-stage2" class="leaderboard-toggle-btn">Round 2</button>
         </div>
       </div>
     </div>
@@ -1219,7 +1214,7 @@
   </div>
 
   <!-- Application Script -->
-  <script type="module" src="app.js?v=2.61"></script>
+  <script type="module" src="app.js?v=2.62"></script>
 </body>
 
 </html>

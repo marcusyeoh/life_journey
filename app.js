@@ -173,7 +173,43 @@ function hideCustomConfirm() {
   const modal = document.getElementById('confirm-modal');
   if (modal) {
     modal.classList.add('view-hidden');
-    document.body.classList.remove('modal-open');
+    const otherOpenModal = Array.from(document.querySelectorAll('.modal-overlay:not(.view-hidden)'))
+      .some(el => el !== modal);
+    if (!otherOpenModal) {
+      document.body.classList.remove('modal-open');
+    }
+  }
+}
+
+function comparePlayersByStanding(a, b) {
+  const scoreDiff = (b.totalScore || 0) - (a.totalScore || 0);
+  if (scoreDiff !== 0) return scoreDiff;
+  const ptsDiff = (b.pointsPlayed || 0) - (a.pointsPlayed || 0);
+  if (ptsDiff !== 0) return ptsDiff;
+  return (a.initialIndex ?? 0) - (b.initialIndex ?? 0);
+}
+
+function hasCompletedMatchesInTournament() {
+  const checkCourts = (courtsList) => Array.isArray(courtsList) && courtsList.some(c =>
+    c && Array.isArray(c.matches) && c.matches.some(m => m && m.isCompleted)
+  );
+  return checkCourts(appState.courts) || checkCourts(appState.stage1Courts);
+}
+
+function resetToFreshStage1State({ clearActiveCourts = false } = {}) {
+  appState.currentStage = 1;
+  appState.stage1Courts = null;
+  appState.stage2ViewingQualifying = false;
+  appState.stage2PreviewTiers = [];
+  appState.overviewViewStage = 1;
+  if (clearActiveCourts && Array.isArray(appState.courts)) {
+    appState.courts.forEach(c => {
+      if (c) {
+        c.players = [];
+        c.matches = [];
+        c.activeRound = 1;
+      }
+    });
   }
 }
 
@@ -266,11 +302,11 @@ const COURT_SCHEDULES = {
   ],
   6: [
     { t1: [0, 1], t2: [2, 3] },
-    { t1: [0, 2], t2: [4, 5] },
-    { t1: [1, 4], t2: [3, 5] },
-    { t1: [0, 3], t2: [1, 2] },
+    { t1: [0, 2], t2: [1, 4] },
+    { t1: [0, 3], t2: [1, 5] },
     { t1: [0, 4], t2: [2, 5] },
-    { t1: [1, 5], t2: [3, 4] }
+    { t1: [1, 3], t2: [4, 5] },
+    { t1: [2, 4], t2: [3, 5] }
   ],
   7: [
     { t1: [2, 6], t2: [3, 5] },
@@ -316,7 +352,7 @@ function getPermutations(n) {
 
 function getPlayerRating(player) {
   if (!player || !player.name) return 2.50;
-  const match = player.name.match(/\((\d+(?:\.\d+)?)\)/);
+  const match = String(player.name).match(/\((\d+(?:\.\d+)?)\)\s*$/);
   return match ? parseFloat(match[1]) : 2.50;
 }
 
@@ -329,14 +365,14 @@ function buildStage1History() {
       if (court.matches) {
         court.matches.forEach(match => {
           if (!match.team1Player1 || !match.team1Player2 || !match.team2Player1 || !match.team2Player2) return;
-          const p1 = match.team1Player1.name;
-          const p2 = match.team1Player2.name;
-          const p3 = match.team2Player1.name;
-          const p4 = match.team2Player2.name;
+          const p1 = normalizePlayerKey(match.team1Player1.name) || match.team1Player1.name;
+          const p2 = normalizePlayerKey(match.team1Player2.name) || match.team1Player2.name;
+          const p3 = normalizePlayerKey(match.team2Player1.name) || match.team2Player1.name;
+          const p4 = normalizePlayerKey(match.team2Player2.name) || match.team2Player2.name;
 
           const increment = (map, n1, n2) => {
-            if (!map[n1]) map[n1] = {};
-            if (!map[n2]) map[n2] = {};
+            if (!Object.hasOwn(map, n1)) map[n1] = {};
+            if (!Object.hasOwn(map, n2)) map[n2] = {};
             map[n1][n2] = (map[n1][n2] || 0) + 1;
             map[n2][n1] = (map[n2][n1] || 0) + 1;
           };
@@ -383,24 +419,29 @@ function evaluatePermutation(P, players, schedule, history) {
     imbalanceCost += diff * diff;
 
     // Check repeat matchups from Stage 1
+    const k1 = normalizePlayerKey(p1.name) || p1.name;
+    const k2 = normalizePlayerKey(p2.name) || p2.name;
+    const k3 = normalizePlayerKey(p3.name) || p3.name;
+    const k4 = normalizePlayerKey(p4.name) || p4.name;
+
     const checkOpponents = (n1, n2) => {
-      if (opponentRepeats[n1] && opponentRepeats[n1][n2]) {
+      if (Object.hasOwn(opponentRepeats, n1) && Object.hasOwn(opponentRepeats[n1], n2)) {
         repeatCost += opponentRepeats[n1][n2] * 10.0;
       }
     };
     const checkPartners = (n1, n2) => {
-      if (partnerRepeats[n1] && partnerRepeats[n1][n2]) {
+      if (Object.hasOwn(partnerRepeats, n1) && Object.hasOwn(partnerRepeats[n1], n2)) {
         repeatCost += partnerRepeats[n1][n2] * 5.0;
       }
     };
 
-    checkOpponents(p1.name, p3.name);
-    checkOpponents(p1.name, p4.name);
-    checkOpponents(p2.name, p3.name);
-    checkOpponents(p2.name, p4.name);
+    checkOpponents(k1, k3);
+    checkOpponents(k1, k4);
+    checkOpponents(k2, k3);
+    checkOpponents(k2, k4);
 
-    checkPartners(p1.name, p2.name);
-    checkPartners(p3.name, p4.name);
+    checkPartners(k1, k2);
+    checkPartners(k3, k4);
   });
 
   return imbalanceCost + repeatCost;
@@ -591,11 +632,13 @@ async function startApp() {
         appState.reclubMeet = data.reclubMeet || null;
 
         // SELF-HEALING AUTOMATIC RE-SEED IN FINAL STAGE
-        if (appState.currentStage === 2) {
+        // Never overwrite entryState while Admin is configuring courts or drafting players
+        if (appState.currentStage === 2 && appState.currentView !== 'court-setup' && appState.currentView !== 'player-entry') {
           const activeStage1Courts = (appState.stage1Courts || []).filter(c => c && c.isActive);
           const maxCourts = activeStage1Courts.length > 0 ? activeStage1Courts.length : 4;
           const currentActiveCourtsCount = appState.courts.filter(c => c && c.isActive).length;
-          if (currentActiveCourtsCount > maxCourts) {
+          const hasAnyMatches = appState.courts.some(c => c && c.isActive && c.matches && c.matches.length > 0);
+          if (hasAnyMatches && currentActiveCourtsCount > maxCourts) {
             console.log("Self-healing: Seeding mismatch detected. Automatically re-seeding to exactly " + maxCourts + " courts...");
             launchFinalStageAutomatically();
             return;
@@ -884,7 +927,7 @@ function renderCourtSetup() {
         <div class="court-title-area">
           <span class="material-symbols-outlined">grid_view</span>
           <div class="court-name-wrapper">
-            <span class="court-name-text">${court.courtName || `Court ${courtNumber}`}</span>
+            <span class="court-name-text">${escapeHtmlText(court.courtName || `Court ${courtNumber}`)}</span>
             <button class="court-name-edit-btn" aria-label="Edit court name">
               <span class="material-symbols-outlined" style="font-size: 16px;">edit</span>
             </button>
@@ -979,9 +1022,7 @@ function renderCourtSetup() {
   if (btnSeedingScore && btnSeedingRank && seedingLogicDesc) {
     const isScore = appState.seedingLogic === 'score-based';
     btnSeedingScore.classList.toggle('active', isScore);
-    btnSeedingScore.style.color = isScore ? 'var(--neon)' : 'var(--text-secondary)';
     btnSeedingRank.classList.toggle('active', !isScore);
-    btnSeedingRank.style.color = !isScore ? 'var(--neon)' : 'var(--text-secondary)';
 
     if (isScore) {
       seedingLogicDesc.innerHTML = `<strong>Score-Based</strong>: Sorts players strictly by Round 1 score differential (highest to lowest), promoting the absolute top scorers to the highest tier.`;
@@ -1061,16 +1102,24 @@ function propagatePlayerNameChange(courtNumber, oldName, newName) {
     });
   };
 
-  const oldClean = getCleanPlayerName(targetOld);
-  const newClean = getCleanPlayerName(targetNew);
-  if (oldClean && newClean && oldClean !== newClean) {
-    if (appState.avatars && appState.avatars[oldClean] && !appState.avatars[newClean]) {
-      appState.avatars[newClean] = appState.avatars[oldClean];
-      delete appState.avatars[oldClean];
+  const oldKey = normalizePlayerKey(targetOld);
+  const newKey = normalizePlayerKey(targetNew);
+  if (oldKey && newKey && oldKey !== newKey) {
+    const existingAvatar = getPlayerAvatarUrl(targetOld);
+    if (existingAvatar && !getPlayerAvatarUrl(targetNew)) {
+      if (!appState.avatars) appState.avatars = {};
+      appState.avatars[newKey] = existingAvatar;
+      const oldClean = getCleanPlayerName(targetOld);
+      if (Object.hasOwn(appState.avatars, oldKey)) delete appState.avatars[oldKey];
+      if (oldClean && Object.hasOwn(appState.avatars, oldClean)) delete appState.avatars[oldClean];
     }
-    if (appState.playerProfiles && appState.playerProfiles[oldClean] && !appState.playerProfiles[newClean]) {
-      appState.playerProfiles[newClean] = appState.playerProfiles[oldClean];
-      delete appState.playerProfiles[oldClean];
+    const existingProf = getPlayerProfile(targetOld);
+    if (existingProf && !getPlayerProfile(targetNew)) {
+      if (!appState.playerProfiles) appState.playerProfiles = {};
+      appState.playerProfiles[newKey] = existingProf;
+      const oldClean = getCleanPlayerName(targetOld);
+      if (Object.hasOwn(appState.playerProfiles, oldKey)) delete appState.playerProfiles[oldKey];
+      if (oldClean && Object.hasOwn(appState.playerProfiles, oldClean)) delete appState.playerProfiles[oldClean];
     }
   }
 
@@ -1131,7 +1180,7 @@ function renderPlayerEntry(activeCourts) {
     colHeader.innerHTML = `
       <div class="board-column-title" style="display: flex; align-items: center;">
         <span class="material-symbols-outlined">grid_view</span>
-        <span>${court.courtName || `Court ${courtNumber}`}</span>
+        <span>${escapeHtmlText(court.courtName || `Court ${courtNumber}`)}</span>
         ${avgBadgeHtml}
       </div>
       <span class="capacity-badge ${badgeClass}">${badgeText}</span>
@@ -1152,7 +1201,7 @@ function renderPlayerEntry(activeCourts) {
       if (isEditing) {
         item.innerHTML = `
           <span class="material-symbols-outlined drag-handle">drag_indicator</span>
-          <input type="text" placeholder="Player Name" class="player-drag-input" value="${name || ''}" data-idx="${idx}">
+          <input type="text" placeholder="Player Name" class="player-drag-input" value="${escapeHtmlText(name || '')}" data-idx="${idx}">
           <button class="save-player-btn" aria-label="Save player">
             <span class="material-symbols-outlined" style="font-size: 18px;">check</span>
           </button>
@@ -1187,8 +1236,13 @@ function renderPlayerEntry(activeCourts) {
 
           const currentEntry = appState.entryState[courtNumber];
           if (currentEntry && currentEntry.names) {
-            currentEntry.names[idx] = newName;
-            propagatePlayerNameChange(courtNumber, oldName, newName);
+            if (newName) {
+              currentEntry.names[idx] = newName;
+              propagatePlayerNameChange(courtNumber, oldName, newName);
+            } else {
+              currentEntry.names.splice(idx, 1);
+            }
+            currentEntry.count = currentEntry.names.length;
           }
 
           editingPlayerKey = null;
@@ -1200,6 +1254,7 @@ function renderPlayerEntry(activeCourts) {
           const currentEntry = appState.entryState[courtNumber];
           if (currentEntry && currentEntry.names && !name) {
             currentEntry.names.splice(idx, 1);
+            currentEntry.count = currentEntry.names.length;
           }
           editingPlayerKey = null;
           renderPlayerEntry(activeCourts);
@@ -1212,11 +1267,7 @@ function renderPlayerEntry(activeCourts) {
         if (cancelBtn) cancelBtn.addEventListener('click', cancelEdit);
 
       } else {
-        const cleanNameForAvatar = getCleanPlayerName(name || '');
-        const entryAvatarUrl = cleanNameForAvatar && appState.avatars ? appState.avatars[cleanNameForAvatar] : '';
-        const entryAvatarHtml = entryAvatarUrl
-          ? `<img src="${escapeHtmlText(entryAvatarUrl)}" class="entry-player-avatar" alt="${escapeHtmlText(cleanNameForAvatar)}" loading="lazy">`
-          : '';
+        const entryAvatarHtml = renderEntryPlayerAvatar(name || '');
         item.innerHTML = `
           <span class="material-symbols-outlined drag-handle">drag_indicator</span>
           ${entryAvatarHtml}
@@ -1346,11 +1397,7 @@ function renderPlayerEntry(activeCourts) {
         const cancelBtn = item.querySelector('.cancel-player-btn');
         if (cancelBtn) cancelBtn.addEventListener('click', cancelEdit);
       } else {
-        const cleanNameForAvatar = getCleanPlayerName(name || '');
-        const entryAvatarUrl = cleanNameForAvatar && appState.avatars ? appState.avatars[cleanNameForAvatar] : '';
-        const entryAvatarHtml = entryAvatarUrl
-          ? `<img src="${escapeHtmlText(entryAvatarUrl)}" class="entry-player-avatar" alt="${escapeHtmlText(cleanNameForAvatar)}" loading="lazy">`
-          : '';
+        const entryAvatarHtml = renderEntryPlayerAvatar(name || '');
         item.innerHTML = `
           <span class="material-symbols-outlined drag-handle">drag_indicator</span>
           ${entryAvatarHtml}
@@ -1463,7 +1510,7 @@ function initDragAndDrop(activeCourts) {
       ghost.style.top = `${itemRect.top}px`;
       ghost.innerHTML = `
         <span class="material-symbols-outlined drag-handle">drag_indicator</span>
-        <span>${playerName || 'New Player'}</span>
+        <span>${escapeHtmlText(playerName || 'New Player')}</span>
       `;
       document.body.appendChild(ghost);
 
@@ -1589,6 +1636,10 @@ function initDragAndDrop(activeCourts) {
           // Insert into target list array
           targetArray.splice(adjustedIndex, 0, movedName);
 
+          // Keep source & target counts (including bench.count) in sync
+          sourceEntry.count = sourceArray.length;
+          targetEntry.count = targetArray.length;
+
           // Reset editing key on drag and drop reordering
           editingPlayerKey = null;
 
@@ -1609,19 +1660,27 @@ function initDragAndDrop(activeCourts) {
 
 
 // --- HELPER TO STRIP DUPR RATING FOR PLAYERS ---
+function getCleanPlayerName(name) {
+  if (!name) return '';
+  return String(name)
+    .replace(/\s*\(\d+(?:\.\d+)?\)\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function formatPlayerName(name) {
+  if (!name) return '';
   const showDuprParam = new URLSearchParams(window.location.search).get('show_dupr') === 'true';
-  if (!appState.isAdmin && !showDuprParam && name) {
-    // Strips " (X.XX)" or " (X.X)"
-    return name.replace(/\s*\(\d+\.\d+\)/, '');
+  if (!appState.isAdmin && !showDuprParam) {
+    return getCleanPlayerName(name);
   }
-  return name;
+  return String(name).replace(/\s+/g, ' ').trim();
 }
 
 // Helper to extract DUPR rating from player name
 function getPlayerDupr(name) {
   if (!name) return 2.50;
-  const match = name.match(/\((\d+(?:\.\d+)?)\)/);
+  const match = String(name).match(/\((\d+(?:\.\d+)?)\)\s*$/);
   if (match && match[1]) {
     const val = parseFloat(match[1]);
     if (!isNaN(val)) return val;
@@ -1629,16 +1688,60 @@ function getPlayerDupr(name) {
   return 2.50;
 }
 
-// Helper to clean rating suffix for matching
-function getCleanPlayerName(name) {
-  if (!name) return '';
-  return name.replace(/\s*\(\d+(?:\.\d+)?\)/, '').trim();
+// Case-insensitive safe map key (guards Object.prototype & Firestore __reserved__ keys)
+function normalizePlayerKey(name) {
+  const clean = getCleanPlayerName(name).toLowerCase();
+  if (!clean) return '';
+  if (/^__.*__$/.test(clean) || clean === '__proto__' || clean === 'constructor' || clean === 'prototype' || clean === 'tostring' || clean === 'valueof') {
+    return `p_${clean}`;
+  }
+  return clean;
+}
+
+function sanitizeAvatarUrl(url) {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (/^https:\/\/[^\s"'<>]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
+
+function lookupPlayerMapEntry(mapObj, playerName) {
+  if (!mapObj || typeof mapObj !== 'object' || !playerName) return null;
+  const normKey = normalizePlayerKey(playerName);
+  const clean = getCleanPlayerName(playerName);
+
+  if (normKey && Object.hasOwn(mapObj, normKey)) {
+    return mapObj[normKey];
+  }
+  if (clean && Object.hasOwn(mapObj, clean)) {
+    return mapObj[clean];
+  }
+  if (normKey) {
+    for (const key of Object.keys(mapObj)) {
+      if (normalizePlayerKey(key) === normKey) {
+        return mapObj[key];
+      }
+    }
+  }
+  return null;
+}
+
+function getPlayerAvatarUrl(playerName) {
+  const raw = lookupPlayerMapEntry(appState.avatars, playerName);
+  return sanitizeAvatarUrl(raw);
+}
+
+function getPlayerProfile(playerName) {
+  return lookupPlayerMapEntry(appState.playerProfiles, playerName);
 }
 
 // Get initials (up to 2 characters)
 function getPlayerInitials(name) {
   if (!name) return '';
-  let clean = name.replace(/\+\s*\d+/g, '').replace(/\(.*\)/g, '').trim();
+  let clean = String(name).replace(/\+\s*\d+/g, '').replace(/\(.*\)/g, '').trim();
   const parts = clean.split(/\s+/).filter(p => p.length > 0);
   if (parts.length === 0) return '';
   if (parts.length === 1) {
@@ -1668,52 +1771,112 @@ function getAvatarGradient(name) {
   return colors[index];
 }
 
+// Safe global fallback when an avatar <img> fails to load
+window.handleAvatarImgError = function(imgEl) {
+  if (!imgEl || !imgEl.parentNode) return;
+  const rawName = imgEl.getAttribute('data-player-name') || imgEl.getAttribute('alt') || '';
+  const cleanName = getCleanPlayerName(rawName);
+  const initials = getPlayerInitials(cleanName || '?') || '?';
+  const gradient = getAvatarGradient(cleanName || 'player');
+  const fallback = document.createElement('div');
+
+  if (imgEl.classList.contains('entry-player-avatar')) {
+    fallback.className = 'entry-player-avatar-initials';
+    fallback.style.background = gradient;
+  } else if (imgEl.classList.contains('reclub-player-avatar')) {
+    fallback.className = 'reclub-player-avatar-fallback';
+    fallback.style.background = gradient;
+  } else {
+    const size = parseInt(imgEl.style.width, 10) || 28;
+    const isClickable = imgEl.classList.contains('clickable-avatar');
+    fallback.className = isClickable ? 'player-avatar-initials clickable-avatar' : 'player-avatar-initials';
+    fallback.style.width = `${size}px`;
+    fallback.style.height = `${size}px`;
+    fallback.style.fontSize = `${Math.round(size * 0.4)}px`;
+    fallback.style.background = gradient;
+    if (rawName) fallback.setAttribute('data-player-name', rawName);
+    const rankStage = imgEl.getAttribute('data-rank-stage');
+    if (rankStage) fallback.setAttribute('data-rank-stage', rankStage);
+  }
+
+  fallback.textContent = initials;
+  imgEl.replaceWith(fallback);
+};
+
+// Consistent 24px circular avatar/initials for Player Entry & Reserves Bench alignment
+function renderEntryPlayerAvatar(rawName) {
+  const cleanName = getCleanPlayerName(rawName || '');
+  const avatarUrl = cleanName ? getPlayerAvatarUrl(cleanName) : '';
+  if (avatarUrl) {
+    return `<img src="${escapeHtmlText(avatarUrl)}" class="entry-player-avatar" alt="${escapeHtmlText(cleanName)}" data-player-name="${escapeHtmlText(rawName || '')}" loading="lazy" onerror="window.handleAvatarImgError(this)">`;
+  }
+  const initials = getPlayerInitials(cleanName || '?') || '?';
+  const gradient = getAvatarGradient(cleanName || 'player');
+  return `<div class="entry-player-avatar-initials" style="background: ${gradient}">${escapeHtmlText(initials)}</div>`;
+}
+
 // Render dynamic avatar or fallback initials
-function renderPlayerAvatar(player, size = 28) {
-  const cleanName = getCleanPlayerName(player.name);
-  const avatar = appState.avatars && appState.avatars[cleanName];
+function renderPlayerAvatar(player, size = 28, rankStage = null) {
+  const rawName = (player && player.name) ? String(player.name) : '';
+  const cleanName = getCleanPlayerName(rawName);
+  const avatar = getPlayerAvatarUrl(rawName);
+  const rankStageAttr = rankStage != null ? ` data-rank-stage="${escapeHtmlText(String(rankStage))}"` : '';
   if (avatar) {
-    return `<img src="${avatar}" class="player-avatar-circle clickable-avatar" style="width: ${size}px; height: ${size}px;" alt="${cleanName}" data-player-name="${player.name}">`;
+    return `<img src="${escapeHtmlText(avatar)}" class="player-avatar-circle clickable-avatar" style="width: ${size}px; height: ${size}px;" alt="${escapeHtmlText(cleanName)}" data-player-name="${escapeHtmlText(rawName)}"${rankStageAttr} onerror="window.handleAvatarImgError(this)">`;
   }
   const initials = getPlayerInitials(cleanName);
   const gradient = getAvatarGradient(cleanName);
   return `
-    <div class="player-avatar-initials clickable-avatar" style="width: ${size}px; height: ${size}px; font-size: ${size * 0.4}px; background: ${gradient}" data-player-name="${player.name}">
-      ${initials}
+    <div class="player-avatar-initials clickable-avatar" style="width: ${size}px; height: ${size}px; font-size: ${size * 0.4}px; background: ${gradient}" data-player-name="${escapeHtmlText(rawName)}"${rankStageAttr}>
+      ${escapeHtmlText(initials)}
     </div>
   `;
 }
 
 // Helper to compute overall ranks map (playerName -> rank)
-function getGlobalRanksMap() {
+// Players with 0 completed matches in targetCourts are omitted (no pre-game fake ranks).
+function getGlobalRanksMap(targetCourts = null) {
   const ranksMap = new Map();
-  let allPlayers = [];
-  
-  const targetCourts = (appState.currentStage === 2 && appState.stage2ViewingQualifying)
-    ? appState.stage1Courts
-    : appState.courts;
+  const allPlayers = [];
+  const seenNames = new Set();
 
-  if (targetCourts && Array.isArray(targetCourts)) {
-    targetCourts.forEach(court => {
-      if (court.isActive && court.players && Array.isArray(court.players)) {
-        court.players.forEach(p => {
-          if (!allPlayers.some(existing => existing.name === p.name)) {
-            allPlayers.push({
-              name: p.name,
-              totalScore: p.totalScore || 0,
-              pointsPlayed: p.pointsPlayed || 0
-            });
-          }
+  const resolvedCourts = targetCourts || (
+    (appState.currentStage === 2 && appState.stage2ViewingQualifying)
+      ? appState.stage1Courts
+      : appState.courts
+  );
+
+  if (resolvedCourts && Array.isArray(resolvedCourts)) {
+    resolvedCourts.forEach(court => {
+      if (!court || !court.isActive || !Array.isArray(court.players)) return;
+
+      const playedNames = new Set();
+      if (Array.isArray(court.matches)) {
+        court.matches.forEach(m => {
+          if (!m || !m.isCompleted) return;
+          [m.team1Player1, m.team1Player2, m.team2Player1, m.team2Player2].forEach(mp => {
+            if (mp && mp.name) playedNames.add(mp.name);
+          });
         });
       }
+
+      court.players.forEach(p => {
+        if (!p || !p.name) return;
+        if (!playedNames.has(p.name)) return;
+        if (!seenNames.has(p.name)) {
+          seenNames.add(p.name);
+          allPlayers.push({
+            name: p.name,
+            totalScore: p.totalScore || 0,
+            pointsPlayed: p.pointsPlayed || 0,
+            initialIndex: p.initialIndex ?? 0
+          });
+        }
+      });
     });
   }
 
-  // Sort descending by total score, then by points played (tiebreaker)
-  allPlayers.sort((a, b) => {
-    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
-    return b.pointsPlayed - a.pointsPlayed;
-  });
+  allPlayers.sort(comparePlayersByStanding);
 
   allPlayers.forEach((p, index) => {
     ranksMap.set(p.name, index + 1);
@@ -1881,13 +2044,8 @@ function renderDashboard(activeCourts) {
   const leaderboardContainer = document.getElementById('leaderboard-items-container');
   leaderboardContainer.innerHTML = '';
 
-  const sortedPlayers = [...court.players];
-  sortedPlayers.sort((a, b) => {
-    if (b.totalScore !== a.totalScore) {
-      return b.totalScore - a.totalScore;
-    }
-    return a.initialIndex - b.initialIndex;
-  });
+  const dashboardStage = (appState.currentStage === 2 && appState.stage2ViewingQualifying) ? 1 : appState.currentStage;
+  const sortedPlayers = [...court.players].sort(comparePlayersByStanding);
 
   sortedPlayers.forEach((player, idx) => {
     const rank = idx + 1;
@@ -1904,8 +2062,6 @@ function renderDashboard(activeCourts) {
       prefix = '+';
     } else if (isNegative) {
       scoreClass = 'score-negative';
-    } else {
-      prefix = '+';
     }
 
     const item = document.createElement('div');
@@ -1913,8 +2069,8 @@ function renderDashboard(activeCourts) {
     item.innerHTML = `
       <span class="leaderboard-rank">${rank}</span>
       <div style="display: flex; align-items: center; gap: 10px; flex-grow: 1; min-width: 0;">
-        ${renderPlayerAvatar(player, 28)}
-        <span class="leaderboard-name" style="margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${formatPlayerName(player.name)}</span>
+        ${renderPlayerAvatar(player, 28, dashboardStage)}
+        <span class="leaderboard-name" style="margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtmlText(formatPlayerName(player.name))}</span>
       </div>
       <span class="leaderboard-score-chip ${scoreClass}">${prefix}${score}</span>
     `;
@@ -1967,10 +2123,13 @@ function renderDashboard(activeCourts) {
 
         const gameRow = document.createElement('div');
         gameRow.className = 'overview-row clickable';
-        gameRow.addEventListener('click', () => {
+        gameRow.addEventListener('click', (e) => {
+          if (e.target.closest('.clickable-avatar')) return;
+
           appState.modal.open = true;
           appState.modal.courtNumber = court.courtNumber;
           appState.modal.matchIndex = idx;
+          appState.modal.isStage1Archive = (appState.currentStage === 2 && appState.stage2ViewingQualifying);
 
           if (m.isCompleted) {
             appState.modal.score1 = m.team1Score;
@@ -1990,12 +2149,12 @@ function renderDashboard(activeCourts) {
           <div class="overview-row-body">
             <div class="overview-row-team">
               <div style="display: flex; align-items: center; gap: 8px;">
-                ${renderPlayerAvatar(m.team1Player1, 18)}
-                <span>${formatPlayerName(m.team1Player1.name)}</span>
+                ${renderPlayerAvatar(m.team1Player1, 18, dashboardStage)}
+                <span>${escapeHtmlText(formatPlayerName(m.team1Player1.name))}</span>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
-                ${renderPlayerAvatar(m.team1Player2, 18)}
-                <span>${formatPlayerName(m.team1Player2.name)}</span>
+                ${renderPlayerAvatar(m.team1Player2, 18, dashboardStage)}
+                <span>${escapeHtmlText(formatPlayerName(m.team1Player2.name))}</span>
               </div>
               ${team1AvgHtml}
             </div>
@@ -2005,12 +2164,12 @@ function renderDashboard(activeCourts) {
             </div>
             <div class="overview-row-team team-2">
               <div style="display: flex; align-items: center; gap: 8px; justify-content: flex-end;">
-                <span>${formatPlayerName(m.team2Player1.name)}</span>
-                ${renderPlayerAvatar(m.team2Player1, 18)}
+                <span>${escapeHtmlText(formatPlayerName(m.team2Player1.name))}</span>
+                ${renderPlayerAvatar(m.team2Player1, 18, dashboardStage)}
               </div>
               <div style="display: flex; align-items: center; gap: 8px; justify-content: flex-end;">
-                <span>${formatPlayerName(m.team2Player2.name)}</span>
-                ${renderPlayerAvatar(m.team2Player2, 18)}
+                <span>${escapeHtmlText(formatPlayerName(m.team2Player2.name))}</span>
+                ${renderPlayerAvatar(m.team2Player2, 18, dashboardStage)}
               </div>
               ${team2AvgHtml}
             </div>
@@ -2033,30 +2192,24 @@ function renderDashboard(activeCourts) {
     gridContainer.innerHTML = '';
 
     if (court && court.players && court.players.length > 0) {
-      const sortedPlayers = [...court.players];
-      sortedPlayers.sort((a, b) => {
-        if (b.totalScore !== a.totalScore) {
-          return b.totalScore - a.totalScore;
-        }
-        return a.initialIndex - b.initialIndex;
-      });
+      const sortedPlayers = [...court.players].sort(comparePlayersByStanding);
 
-      const globalRanks = getGlobalRanksMap();
+      const globalRanks = getGlobalRanksMap(activeCourts);
       let listHtml = '';
 
       sortedPlayers.forEach((player, idx) => {
         const globalRank = globalRanks.get(player.name) || '-';
 
         // Find matches player played on this court
-        const playerMatches = (court.matches || []).filter(m => 
-          m.team1Player1.name === player.name || 
-          m.team1Player2.name === player.name || 
-          m.team2Player1.name === player.name || 
+        const playerMatches = (court.matches || []).filter(m =>
+          m.team1Player1.name === player.name ||
+          m.team1Player2.name === player.name ||
+          m.team2Player1.name === player.name ||
           m.team2Player2.name === player.name
         );
 
         const diffs = [];
-        const maxGames = 4;
+        const maxGames = playerMatches.length > 0 ? playerMatches.length : 4;
         for (let i = 0; i < maxGames; i++) {
           if (i < playerMatches.length) {
             const match = playerMatches[i];
@@ -2091,34 +2244,31 @@ function renderDashboard(activeCourts) {
 
         // Format total score badge
         let totalClass = 'neutral';
-        let totalVal = player.totalScore;
-        if (hasPlayedAny) {
-          if (player.totalScore > 0) {
-            totalClass = 'positive';
-            totalVal = `+${player.totalScore}`;
-          } else if (player.totalScore < 0) {
-            totalClass = 'negative';
-          }
-        } else {
-          if (player.totalScore === -99) {
-            totalClass = 'negative';
-          } else if (player.totalScore > 0) {
-            totalClass = 'positive';
-            totalVal = `+${player.totalScore}`;
-          } else if (player.totalScore < 0) {
-            totalClass = 'negative';
-          }
+        let totalVal = '0';
+        if (player.totalScore > 0) {
+          totalClass = 'positive';
+          totalVal = `+${player.totalScore}`;
+        } else if (player.totalScore < 0) {
+          totalClass = 'negative';
+          totalVal = `${player.totalScore}`;
         }
+
+        const groupRankBadgeHtml = hasPlayedAny
+          ? `<div class="grid-group-rank-badge">#${groupRank}</div>`
+          : '';
+        const overallRankHtml = globalRank !== '-'
+          ? `<span class="grid-player-tot-rank">Overall #${globalRank}</span>`
+          : '';
 
         listHtml += `
           <div class="grid-player-row">
             <div class="grid-player-main">
               <div class="grid-player-left">
-                <div class="grid-group-rank-badge">#${groupRank}</div>
-                ${renderPlayerAvatar(player, 32)}
+                ${groupRankBadgeHtml}
+                ${renderPlayerAvatar(player, 32, dashboardStage)}
                 <div class="grid-player-details">
-                  <span class="grid-player-name">${formatPlayerName(player.name).toUpperCase()}</span>
-                  <span class="grid-player-tot-rank">Overall Rank: #${globalRank}</span>
+                  <span class="grid-player-name">${escapeHtmlText(formatPlayerName(player.name).toUpperCase())}</span>
+                  ${overallRankHtml}
                 </div>
               </div>
               <div class="grid-player-right">
@@ -2145,10 +2295,34 @@ function renderDashboard(activeCourts) {
 // --- DIALOG MODAL SCORE STEPPER RENDER ---
 function renderScoreModal() {
   const modal = document.getElementById('score-modal');
+  if (!modal) return;
+
+  const removeModalOpenIfNoOtherModal = () => {
+    const otherOpenModal = Array.from(document.querySelectorAll('.modal-overlay:not(.view-hidden)'))
+      .some(el => el !== modal);
+    if (!otherOpenModal) {
+      document.body.classList.remove('modal-open');
+    }
+  };
 
   if (!appState.modal.open) {
     modal.classList.add('view-hidden');
-    document.body.classList.remove('modal-open');
+    removeModalOpenIfNoOtherModal();
+    return;
+  }
+
+  const sourceCourts = (appState.modal && appState.modal.isStage1Archive)
+    ? appState.stage1Courts
+    : appState.courts;
+  const court = Array.isArray(sourceCourts)
+    ? sourceCourts.find(c => c && c.courtNumber === appState.modal.courtNumber)
+    : null;
+  const match = court && Array.isArray(court.matches) ? court.matches[appState.modal.matchIndex] : null;
+
+  if (!court || !match || !match.team1Player1 || !match.team1Player2 || !match.team2Player1 || !match.team2Player2) {
+    appState.modal.open = false;
+    modal.classList.add('view-hidden');
+    removeModalOpenIfNoOtherModal();
     return;
   }
 
@@ -2158,22 +2332,9 @@ function renderScoreModal() {
     document.body.classList.add('modal-open');
   }, 10);
 
-  const sourceCourts = (appState.modal && appState.modal.isStage1Archive)
-    ? appState.stage1Courts
-    : appState.courts;
-  const court = sourceCourts.find(c => c.courtNumber === appState.modal.courtNumber);
-  const match = court && court.matches ? court.matches[appState.modal.matchIndex] : null;
-
-  if (!court || !match || !match.team1Player1 || !match.team1Player2 || !match.team2Player1 || !match.team2Player2) {
-    appState.modal.open = false;
-    modal.classList.add('view-hidden');
-    document.body.classList.remove('modal-open');
-    return;
-  }
-
   // Resolve custom court/tier label
   let courtLabel = court.courtName || `Court ${court.courtNumber}`;
-  if (appState.currentStage === 2 && !appState.stage2ViewingQualifying) {
+  if (appState.currentStage === 2 && !appState.modal.isStage1Archive) {
     const TIER_NAMES = ["Gold Tier", "Silver Tier", "Bronze Tier", "Copper Tier", "Iron Tier", "Slate Tier"];
     const tierName = (TIER_NAMES[court.courtNumber - 1] || `Tier ${court.courtNumber}`).replace(/\s*tier/gi, '');
     const courtDisplayName = court.courtName || `Court ${court.courtNumber}`;
@@ -2181,14 +2342,15 @@ function renderScoreModal() {
   }
 
   // Set players avatars + names in modal (two stacked lines per team)
+  const modalStage = appState.modal.isStage1Archive ? 1 : appState.currentStage;
   document.getElementById('modal-court-round-badge').textContent = `${courtLabel} • Game ${appState.modal.matchIndex + 1}`;
   const renderModalTeamStack = (p1, p2) => `
     <div class="modal-team-player-line">
-      ${renderPlayerAvatar(p1, 26)}
+      ${renderPlayerAvatar(p1, 26, modalStage)}
       <span class="modal-team-player-name">${escapeHtmlText(formatPlayerName(p1.name))}</span>
     </div>
     <div class="modal-team-player-line">
-      ${renderPlayerAvatar(p2, 26)}
+      ${renderPlayerAvatar(p2, 26, modalStage)}
       <span class="modal-team-player-name">${escapeHtmlText(formatPlayerName(p2.name))}</span>
     </div>
   `;
@@ -2196,6 +2358,12 @@ function renderScoreModal() {
   const team2El = document.getElementById('modal-team2-names');
   if (team1El) team1El.innerHTML = renderModalTeamStack(match.team1Player1, match.team1Player2);
   if (team2El) team2El.innerHTML = renderModalTeamStack(match.team2Player1, match.team2Player2);
+
+  // Show Clear Score button only when editing a completed match
+  const clearScoreBtn = document.getElementById('modal-clear-score-btn');
+  if (clearScoreBtn) {
+    clearScoreBtn.classList.toggle('view-hidden', !match.isCompleted);
+  }
 
   // Steppers Score Badges
   const val1 = document.getElementById('stepper-val-1');
@@ -2232,61 +2400,48 @@ function submitScore(courtNumber, matchIndex, score1, score2) {
   const sourceCourts = (appState.modal && appState.modal.isStage1Archive)
     ? appState.stage1Courts
     : appState.courts;
+  if (!sourceCourts) return;
   const court = sourceCourts.find(c => c.courtNumber === courtNumber);
-  if (!court) return;
+  if (!court || !court.matches) return;
   const match = court.matches[matchIndex];
   if (!match) return;
 
-  // Helper to safely find and update player totalScore by name in court.players
-  const updatePlayerScore = (name, amount) => {
-    const playerObj = court.players.find(p => p.name === name);
-    if (playerObj) {
-      playerObj.totalScore += amount;
-    }
-  };
-
-  // 1. Revert previous score changes if the match was already completed
-  if (match.isCompleted && match.team1Score !== null && match.team2Score !== null) {
-    const oldDiff1 = match.team1Score - match.team2Score;
-    const oldDiff2 = match.team2Score - match.team1Score;
-
-    // Revert on match object player copies
-    match.team1Player1.totalScore -= oldDiff1;
-    match.team1Player2.totalScore -= oldDiff1;
-    match.team2Player1.totalScore -= oldDiff2;
-    match.team2Player2.totalScore -= oldDiff2;
-
-    // Revert on actual court players
-    updatePlayerScore(match.team1Player1.name, -oldDiff1);
-    updatePlayerScore(match.team1Player2.name, -oldDiff1);
-    updatePlayerScore(match.team2Player1.name, -oldDiff2);
-    updatePlayerScore(match.team2Player2.name, -oldDiff2);
-  }
-
-  // 2. Set new score details
+  // Set new score details and recalculate court totals cleanly (prevents aliased double-counting)
   match.team1Score = score1;
   match.team2Score = score2;
   match.isCompleted = true;
 
-  const diff1 = score1 - score2;
-  const diff2 = score2 - score1;
-
-  // Update on match object player copies
-  match.team1Player1.totalScore += diff1;
-  match.team1Player2.totalScore += diff1;
-  match.team2Player1.totalScore += diff2;
-  match.team2Player2.totalScore += diff2;
-
-  // Update on actual court players
-  updatePlayerScore(match.team1Player1.name, diff1);
-  updatePlayerScore(match.team1Player2.name, diff1);
-  updatePlayerScore(match.team2Player1.name, diff2);
-  updatePlayerScore(match.team2Player2.name, diff2);
+  recalculateScoresForCourt(court);
 
   // If the score was input on the court's current active round, auto advance the active round if appropriate
   if (matchIndex + 1 === court.activeRound && court.activeRound < court.matches.length) {
     court.activeRound++;
     appState.viewingRound = court.activeRound;
+  }
+}
+
+function clearMatchScore(courtNumber, matchIndex) {
+  const sourceCourts = (appState.modal && appState.modal.isStage1Archive)
+    ? appState.stage1Courts
+    : appState.courts;
+  if (!sourceCourts) return;
+  const court = sourceCourts.find(c => c.courtNumber === courtNumber);
+  if (!court || !court.matches) return;
+  const match = court.matches[matchIndex];
+  if (!match) return;
+
+  match.team1Score = null;
+  match.team2Score = null;
+  match.isCompleted = false;
+
+  recalculateScoresForCourt(court);
+
+  const firstIncompleteIdx = court.matches.findIndex(m => !m.isCompleted);
+  if (firstIncompleteIdx !== -1) {
+    court.activeRound = firstIncompleteIdx + 1;
+    if (appState.selectedCourtNumber === court.courtNumber) {
+      appState.viewingRound = court.activeRound;
+    }
   }
 }
 
@@ -2359,7 +2514,7 @@ function setupEventListeners() {
       if (!appState.isAdmin) return;
       showCustomConfirm(
         "Go back to Player Entry?",
-        "Returning to Player Entry lets you change players or invitees. Active game scores will be preserved.",
+        "Returning to Player Entry lets you edit player names or inspect rosters. Scores stay intact unless you regenerate pairings.",
         "settings",
         () => {
           navigateTo('player-entry');
@@ -2380,24 +2535,50 @@ function setupEventListeners() {
   const entryGenerateBtn = document.getElementById('entry-generate-btn');
   if (entryGenerateBtn) {
     entryGenerateBtn.addEventListener('click', () => {
-      const activeCourts = appState.courts.filter(c => c.isActive);
+      const runFreshTournamentGeneration = () => {
+        const activeCourts = appState.courts.filter(c => c.isActive);
+        if (activeCourts.length === 0) return;
 
-      // Commit Names & Run Matchmaking Engine for all active courts
-      activeCourts.forEach(court => {
-        const entry = appState.entryState[court.courtNumber];
-        court.players = entry.names
-          .filter(n => n.trim() !== '')
-          .map((n, idx) => new Player(n.trim(), idx));
+        // Always start a clean Round 1 tournament when generating pairings from Player Entry
+        resetToFreshStage1State();
 
-        generatePairingsForCourt(court);
-      });
+        // Clear inactive courts so stale matches/players never linger
+        appState.courts.forEach(c => {
+          if (!c.isActive) {
+            c.players = [];
+            c.matches = [];
+            c.activeRound = 1;
+          }
+        });
 
-      // Default viewing select states for Dashboard
-      appState.selectedCourtNumber = activeCourts[0].courtNumber;
-      appState.viewingRound = activeCourts[0].activeRound;
+        // Commit Names & Run Matchmaking Engine for all active courts
+        activeCourts.forEach(court => {
+          const entry = appState.entryState[court.courtNumber];
+          court.players = entry.names
+            .filter(n => n && n.trim() !== '')
+            .map((n, idx) => new Player(n.trim(), idx));
 
-      navigateTo('admin-success');
-      saveStateToCloud(); // Save automatically to Firestore
+          generatePairingsForCourt(court);
+        });
+
+        // Default viewing select states for Dashboard
+        appState.selectedCourtNumber = activeCourts[0].courtNumber;
+        appState.viewingRound = activeCourts[0].activeRound;
+
+        navigateTo('admin-success');
+        saveStateToCloud(); // Save automatically to Firestore
+      };
+
+      if (appState.currentStage === 2 || hasCompletedMatchesInTournament()) {
+        showCustomConfirm(
+          "Start Fresh Round 1?",
+          "Generating new pairings will start a fresh Round 1 tournament and clear all previous Round 1 and Round 2 scores. Continue?",
+          "warning",
+          runFreshTournamentGeneration
+        );
+      } else {
+        runFreshTournamentGeneration();
+      }
     });
   }
 
@@ -2457,6 +2638,16 @@ function setupEventListeners() {
   });
 
   // Modal Actions
+  const scoreModalEl = document.getElementById('score-modal');
+  if (scoreModalEl) {
+    scoreModalEl.addEventListener('click', (e) => {
+      if (e.target === scoreModalEl) {
+        appState.modal.open = false;
+        render();
+      }
+    });
+  }
+
   const modalCloseBtn = document.getElementById('modal-close-btn');
   if (modalCloseBtn) {
     modalCloseBtn.addEventListener('click', () => {
@@ -2465,30 +2656,74 @@ function setupEventListeners() {
     });
   }
 
+  const modalClearScoreBtn = document.getElementById('modal-clear-score-btn');
+  if (modalClearScoreBtn) {
+    modalClearScoreBtn.addEventListener('click', () => {
+      const courtNum = appState.modal.courtNumber;
+      const matchIdx = appState.modal.matchIndex;
+      showCustomConfirm(
+        "Clear Match Score?",
+        `Reset Game ${matchIdx + 1} back to unplayed? Standings will recalculate immediately.`,
+        "restart_alt",
+        () => {
+          clearMatchScore(courtNum, matchIdx);
+          appState.modal.open = false;
+          render();
+          saveStateToCloud();
+          showPremiumToast(`Cleared score for Game ${matchIdx + 1}.`);
+        }
+      );
+    });
+  }
+
   const modalConfirmBtn = document.getElementById('modal-confirm-btn');
   if (modalConfirmBtn) {
     modalConfirmBtn.addEventListener('click', () => {
-      submitScore(
-        appState.modal.courtNumber,
-        appState.modal.matchIndex,
-        appState.modal.score1,
-        appState.modal.score2
-      );
-      appState.modal.open = false;
+      const executeScoreSubmit = () => {
+        submitScore(
+          appState.modal.courtNumber,
+          appState.modal.matchIndex,
+          appState.modal.score1,
+          appState.modal.score2
+        );
+        appState.modal.open = false;
 
-      // Auto-advancement hook during Group Stage (Stage 1) for both Admins and Players
-      if (appState.currentStage === 1 && checkStage1Completion()) {
-        launchFinalStageAutomatically();
-        saveStateToCloud(); // Save auto-advancement to Cloud!
-        if (appState.isAdmin) {
-          navigateTo('admin-success');
+        // Auto-advancement hook during Group Stage (Stage 1) for both Admins and Players
+        if (appState.currentStage === 1 && checkStage1Completion()) {
+          launchFinalStageAutomatically();
+          saveStateToCloud(); // Save auto-advancement to Cloud!
+          if (appState.isAdmin) {
+            navigateTo('admin-success');
+          } else {
+            navigateTo('dashboard');
+          }
         } else {
-          navigateTo('dashboard');
+          render();
+          saveStateToCloud(); // Save automatically to Firestore
         }
-      } else {
-        render();
-        saveStateToCloud(); // Save automatically to Firestore
+      };
+
+      if (appState.modal.score1 === 0 && appState.modal.score2 === 0) {
+        showCustomConfirm(
+          "Submit 0 - 0 Score?",
+          "Both teams are set to 0. Are you sure you want to record a 0 - 0 score?",
+          "warning",
+          executeScoreSubmit
+        );
+        return;
       }
+
+      if (appState.modal.score1 === appState.modal.score2) {
+        showCustomConfirm(
+          "Submit Tied Score?",
+          `Both teams are tied at ${appState.modal.score1} - ${appState.modal.score2}. Record this tied score anyway?`,
+          "warning",
+          executeScoreSubmit
+        );
+        return;
+      }
+
+      executeScoreSubmit();
     });
   }
 
@@ -2588,7 +2823,7 @@ function setupEventListeners() {
 
       // Switch active court selections to match viewing stage
       const sourceCourts = appState.stage2ViewingQualifying ? appState.stage1Courts : appState.courts;
-      const activeCourts = sourceCourts.filter(c => c.isActive);
+      const activeCourts = Array.isArray(sourceCourts) ? sourceCourts.filter(c => c && c.isActive) : [];
       if (activeCourts.length > 0) {
         appState.selectedCourtNumber = activeCourts[0].courtNumber;
         appState.viewingRound = activeCourts[0].activeRound;
@@ -2748,18 +2983,33 @@ function setupEventListeners() {
   }
 
   // Setup Confirm Modal Handlers
+  const confirmModalEl = document.getElementById('confirm-modal');
   const confirmModalCancel = document.getElementById('confirm-modal-cancel');
   const confirmModalOk = document.getElementById('confirm-modal-ok');
 
+  if (confirmModalEl) {
+    confirmModalEl.addEventListener('click', (e) => {
+      if (e.target === confirmModalEl) {
+        confirmCallback = null;
+        hideCustomConfirm();
+      }
+    });
+  }
+
   if (confirmModalCancel) {
-    confirmModalCancel.addEventListener('click', hideCustomConfirm);
+    confirmModalCancel.addEventListener('click', () => {
+      confirmCallback = null;
+      hideCustomConfirm();
+    });
   }
 
   if (confirmModalOk) {
     confirmModalOk.addEventListener('click', () => {
+      const cb = confirmCallback;
+      confirmCallback = null;
       hideCustomConfirm();
-      if (confirmCallback) {
-        confirmCallback();
+      if (cb) {
+        cb();
       }
     });
   }
@@ -2864,10 +3114,32 @@ function setupEventListeners() {
     });
   }
 
-  // Handle Escape key to close the modal
+  // Handle Escape key to close the topmost open modal
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && profilePictureModal && !profilePictureModal.classList.contains('view-hidden')) {
+    if (e.key !== 'Escape') return;
+    if (profilePictureModal && !profilePictureModal.classList.contains('view-hidden')) {
       hideProfilePictureModal();
+      return;
+    }
+    const confirmModal = document.getElementById('confirm-modal');
+    if (confirmModal && !confirmModal.classList.contains('view-hidden')) {
+      confirmCallback = null;
+      hideCustomConfirm();
+      return;
+    }
+    if (appState.modal && appState.modal.open) {
+      appState.modal.open = false;
+      render();
+      return;
+    }
+    const aiUploadModal = document.getElementById('ai-upload-modal');
+    if (aiUploadModal && !aiUploadModal.classList.contains('view-hidden')) {
+      const aiCloseBtn = document.getElementById('ai-modal-close-btn');
+      if (aiCloseBtn) aiCloseBtn.click();
+      return;
+    }
+    if (helpModal && !helpModal.classList.contains('view-hidden')) {
+      hideHelpModal();
     }
   });
 
@@ -2879,6 +3151,7 @@ function setupEventListeners() {
     const playerName = avatarEl.getAttribute('data-player-name');
     if (!playerName) return;
 
+    const rankStageAttr = avatarEl.getAttribute('data-rank-stage');
     const avatarContainer = document.getElementById('profile-picture-modal-avatar-container');
     const nameEl = document.getElementById('profile-picture-modal-name');
     const rankEl = document.getElementById('profile-picture-modal-rank');
@@ -2920,8 +3193,7 @@ function setupEventListeners() {
 
     const usernameEl = document.getElementById('profile-picture-modal-username');
     if (usernameEl) {
-      const cleanName = getCleanPlayerName(playerName);
-      const prof = cleanName && appState.playerProfiles ? appState.playerProfiles[cleanName] : null;
+      const prof = getPlayerProfile(playerName);
       if (prof && prof.reclubUsername) {
         usernameEl.textContent = `@${prof.reclubUsername}`;
         usernameEl.classList.remove('view-hidden');
@@ -2932,9 +3204,28 @@ function setupEventListeners() {
     }
 
     if (rankEl) {
-      const globalRanks = getGlobalRanksMap();
-      const rank = globalRanks.get(playerName) || '-';
-      rankEl.textContent = `Overall Rank: #${rank}`;
+      let targetCourtsForRank;
+      if (rankStageAttr === '1' && appState.currentStage === 2) {
+        targetCourtsForRank = appState.stage1Courts;
+      } else if (rankStageAttr === '2') {
+        targetCourtsForRank = appState.courts;
+      } else if (appState.currentView === 'overview') {
+        targetCourtsForRank = (appState.overviewViewStage === 1 && appState.currentStage === 2)
+          ? appState.stage1Courts
+          : appState.courts;
+      } else if (appState.currentView === 'global-leaderboard') {
+        targetCourtsForRank = (appState.currentStage === 2 && appState.leaderboardViewMode === 'stage1')
+          ? appState.stage1Courts
+          : appState.courts;
+      } else {
+        targetCourtsForRank = (appState.currentStage === 2 && appState.stage2ViewingQualifying)
+          ? appState.stage1Courts
+          : appState.courts;
+      }
+
+      const globalRanks = getGlobalRanksMap(targetCourtsForRank);
+      const rank = globalRanks.get(playerName);
+      rankEl.textContent = rank != null ? `Overall Rank: #${rank}` : 'Not yet ranked';
     }
 
     if (profilePictureModal) {
@@ -3247,22 +3538,17 @@ function launchFinalStageAutomatically() {
 
   // Gather and seed all players from Stage 1 active courts
   sourceCourtsForSeeding.filter(c => c.isActive).forEach(court => {
-    // Sort this court stably to compute ranks
-    const sorted = [...court.players].sort((a, b) => {
-      if (b.totalScore !== a.totalScore) {
-        return b.totalScore - a.totalScore;
-      }
-      return a.initialIndex - b.initialIndex;
-    });
+    // Sort this court using standardized tiebreakers (totalScore DESC, pointsPlayed DESC, initialIndex ASC)
+    const sorted = [...court.players].sort(comparePlayersByStanding);
 
     sorted.forEach((p, idx) => {
       allPlayers.push({
         name: p.name,
-        stage1Score: p.totalScore,
+        stage1Score: p.totalScore || 0,
         courtNumber: court.courtNumber,
         courtRank: idx + 1,
-        pointsPlayed: p.pointsPlayed,
-        initialIndex: p.initialIndex
+        pointsPlayed: p.pointsPlayed || 0,
+        initialIndex: p.initialIndex ?? 0
       });
     });
   });
@@ -3270,22 +3556,27 @@ function launchFinalStageAutomatically() {
   // Seeding sort order based on selected seedingLogic
   if (appState.seedingLogic === 'rank-based') {
     // 1. Lower court rank first (e.g. all Rank 1s seed higher than Rank 2s)
-    // 2. Higher qualifying score differential breaks ties
+    // 2. Standardized tiebreakers: stage1Score DESC, pointsPlayed DESC, initialIndex ASC
     allPlayers.sort((a, b) => {
       if (a.courtRank !== b.courtRank) {
         return a.courtRank - b.courtRank;
       }
-      return b.stage1Score - a.stage1Score;
+      if (b.stage1Score !== a.stage1Score) {
+        return b.stage1Score - a.stage1Score;
+      }
+      if (b.pointsPlayed !== a.pointsPlayed) {
+        return b.pointsPlayed - a.pointsPlayed;
+      }
+      return a.initialIndex - b.initialIndex;
     });
   } else {
-    // Sort strictly by Round 1 score differential (highest to lowest).
-    // If scores are tied, tie-break by better court rank, then stable index.
+    // Standardized tiebreakers: stage1Score DESC, pointsPlayed DESC, initialIndex ASC
     allPlayers.sort((a, b) => {
       if (b.stage1Score !== a.stage1Score) {
         return b.stage1Score - a.stage1Score;
       }
-      if (a.courtRank !== b.courtRank) {
-        return a.courtRank - b.courtRank;
+      if (b.pointsPlayed !== a.pointsPlayed) {
+        return b.pointsPlayed - a.pointsPlayed;
       }
       return a.initialIndex - b.initialIndex;
     });
@@ -3315,8 +3606,10 @@ function launchFinalStageAutomatically() {
     };
   });
 
-  // Archive Stage 1 courts and scores
-  appState.stage1Courts = JSON.parse(JSON.stringify(appState.courts));
+  // Archive Stage 1 courts and scores ONLY when transitioning from Stage 1 (preserve archive on Stage 2 re-seed)
+  if (appState.currentStage !== 2 || !appState.stage1Courts) {
+    appState.stage1Courts = JSON.parse(JSON.stringify(appState.courts));
+  }
 
   // Deactivate all courts first
   appState.courts.forEach(c => {
@@ -3361,45 +3654,42 @@ function advanceToStage2() {
 
   // Gather and seed all players from Stage 1 active courts
   appState.courts.filter(c => c.isActive).forEach(court => {
-    // Sort this court stably to compute ranks
-    const sorted = [...court.players].sort((a, b) => {
-      if (b.totalScore !== a.totalScore) {
-        return b.totalScore - a.totalScore;
-      }
-      return a.initialIndex - b.initialIndex;
-    });
+    // Sort this court using standardized tiebreakers
+    const sorted = [...court.players].sort(comparePlayersByStanding);
 
     sorted.forEach((p, idx) => {
       allPlayers.push({
         name: p.name,
-        stage1Score: p.totalScore,
+        stage1Score: p.totalScore || 0,
         courtNumber: court.courtNumber,
         courtRank: idx + 1,
-        pointsPlayed: p.pointsPlayed,
-        initialIndex: p.initialIndex
+        pointsPlayed: p.pointsPlayed || 0,
+        initialIndex: p.initialIndex ?? 0
       });
     });
   });
 
   // Seeding sort order based on selected seedingLogic
   if (appState.seedingLogic === 'rank-based') {
-    // 1. Lower court rank first (e.g. all Rank 1s seed higher than Rank 2s)
-    // 2. Higher qualifying score differential breaks ties
     allPlayers.sort((a, b) => {
       if (a.courtRank !== b.courtRank) {
         return a.courtRank - b.courtRank;
       }
-      return b.stage1Score - a.stage1Score;
+      if (b.stage1Score !== a.stage1Score) {
+        return b.stage1Score - a.stage1Score;
+      }
+      if (b.pointsPlayed !== a.pointsPlayed) {
+        return b.pointsPlayed - a.pointsPlayed;
+      }
+      return a.initialIndex - b.initialIndex;
     });
   } else {
-    // Sort strictly by Round 1 score differential (highest to lowest).
-    // If scores are tied, tie-break by better court rank, then stable index.
     allPlayers.sort((a, b) => {
       if (b.stage1Score !== a.stage1Score) {
         return b.stage1Score - a.stage1Score;
       }
-      if (a.courtRank !== b.courtRank) {
-        return a.courtRank - b.courtRank;
+      if (b.pointsPlayed !== a.pointsPlayed) {
+        return b.pointsPlayed - a.pointsPlayed;
       }
       return a.initialIndex - b.initialIndex;
     });
@@ -3472,8 +3762,10 @@ function renderStage2Review() {
 }
 
 function confirmStage2() {
-  // Archive Stage 1 courts and scores
-  appState.stage1Courts = JSON.parse(JSON.stringify(appState.courts));
+  // Archive Stage 1 courts and scores (preserve existing Stage 1 archive if already in Stage 2)
+  if (appState.currentStage !== 2 || !appState.stage1Courts) {
+    appState.stage1Courts = JSON.parse(JSON.stringify(appState.courts));
+  }
 
   // Deactivate all courts first
   appState.courts.forEach(c => {
@@ -3557,15 +3849,12 @@ function renderGlobalLeaderboard(sourceCourts) {
 
     if (btnCumulative) {
       btnCumulative.classList.toggle('active', mode === 'cumulative');
-      btnCumulative.style.color = mode === 'cumulative' ? 'var(--neon)' : 'var(--text-secondary)';
     }
     if (btnStage2) {
       btnStage2.classList.toggle('active', mode === 'stage2');
-      btnStage2.style.color = mode === 'stage2' ? 'var(--neon)' : 'var(--text-secondary)';
     }
     if (btnStage1) {
       btnStage1.classList.toggle('active', mode === 'stage1');
-      btnStage1.style.color = mode === 'stage1' ? 'var(--neon)' : 'var(--text-secondary)';
     }
 
     if (subtitle) {
@@ -3606,16 +3895,18 @@ function renderGlobalLeaderboard(sourceCourts) {
 
   // Aggregate players based on active mode
   if (appState.currentStage === 2 && appState.leaderboardViewMode === 'cumulative') {
-    // 1. Gather all players from Stage 1 archived courts
+    // 1. Gather all players from Stage 1 archived courts (keyed by normalized clean name)
     const stage1Map = new Map();
     if (appState.stage1Courts) {
       appState.stage1Courts.forEach(court => {
         if (court.isActive && court.players) {
           court.players.forEach(p => {
-            stage1Map.set(p.name, {
+            const pKey = normalizePlayerKey(p.name) || p.name;
+            stage1Map.set(pKey, {
               name: p.name,
               totalScore: p.totalScore || 0,
               pointsPlayed: p.pointsPlayed || 0,
+              initialIndex: p.initialIndex ?? 0,
               qualifyingCourt: court.courtNumber,
               avatar: p.avatar
             });
@@ -3629,11 +3920,13 @@ function renderGlobalLeaderboard(sourceCourts) {
       appState.courts.forEach(court => {
         if (court.isActive && court.players) {
           court.players.forEach(p => {
-            const s1 = stage1Map.get(p.name) || { totalScore: 0, pointsPlayed: 0, qualifyingCourt: null, avatar: '' };
+            const pKey = normalizePlayerKey(p.name) || p.name;
+            const s1 = stage1Map.get(pKey) || { totalScore: 0, pointsPlayed: 0, qualifyingCourt: null, avatar: '' };
             allPlayers.push({
               name: p.name,
               totalScore: s1.totalScore + (p.totalScore || 0),
               pointsPlayed: s1.pointsPlayed + (p.pointsPlayed || 0),
+              initialIndex: p.initialIndex ?? 0,
               courtNumber: court.courtNumber, // current Stage 2 court for tier display
               qualifyingCourt: s1.qualifyingCourt,
               isCumulative: true,
@@ -3659,6 +3952,7 @@ function renderGlobalLeaderboard(sourceCourts) {
                 totalScore: p.totalScore || 0,
                 courtNumber: court.courtNumber,
                 pointsPlayed: p.pointsPlayed || 0,
+                initialIndex: p.initialIndex ?? 0,
                 isCumulative: false,
                 avatar: p.avatar
               });
@@ -3669,16 +3963,15 @@ function renderGlobalLeaderboard(sourceCourts) {
     }
   }
 
-  // Sort descending by total score, then by points played (tiebreaker)
-  allPlayers.sort((a, b) => {
-    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
-    return b.pointsPlayed - a.pointsPlayed;
-  });
+  // Standardized tiebreakers: totalScore DESC, pointsPlayed DESC, initialIndex ASC
+  allPlayers.sort(comparePlayersByStanding);
 
   if (allPlayers.length === 0) {
     container.innerHTML = `<div class="empty-state" style="padding: 40px; text-align: center; color: var(--text-secondary); font-size: 14px;">No players found in the system yet.</div>`;
     return;
   }
+
+  const leaderboardRankStage = (appState.currentStage === 2 && appState.leaderboardViewMode === 'stage1') ? 1 : appState.currentStage;
 
   container.innerHTML = allPlayers.map((p, index) => {
     let rankColor = 'var(--text-secondary)';
@@ -3701,24 +3994,26 @@ function renderGlobalLeaderboard(sourceCourts) {
         : getCourtName(p.courtNumber, 1);
     }
 
+    const scoreLabel = p.totalScore > 0 ? `+${p.totalScore}` : `${p.totalScore}`;
+
     return `
       <div class="leaderboard-item" style="display: flex; justify-content: space-between; align-items: center; padding: 16px 12px; border-bottom: 1px solid rgba(255,255,255,0.05);">
         <div style="display: flex; align-items: center; gap: 14px; min-width: 0; flex-grow: 1; padding-right: 12px;">
           <div style="width: 28px; text-align: center; font-weight: 800; color: ${rankColor}; font-size: 16px; flex-shrink: 0;">
             ${index + 1}
           </div>
-          ${renderPlayerAvatar(p, 32)}
+          ${renderPlayerAvatar(p, 32, leaderboardRankStage)}
           <div style="display: flex; flex-direction: column; min-width: 0; flex-grow: 1;">
             <div style="font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-              ${formatPlayerName(p.name)} ${trophyIcon}
+              ${escapeHtmlText(formatPlayerName(p.name))} ${trophyIcon}
             </div>
             <div style="font-size: 11px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-              ${subtitleHtml}
+              ${escapeHtmlText(subtitleHtml)}
             </div>
           </div>
         </div>
         <div style="display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0;">
-          <div style="font-weight: 800; color: var(--neon); font-size: 16px;">${p.totalScore >= 0 ? '+' : ''}${p.totalScore} pts</div>
+          <div style="font-weight: 800; color: var(--neon); font-size: 16px;">${scoreLabel} pts</div>
           <div style="font-size: 10px; color: var(--text-secondary);">${p.pointsPlayed} total pts</div>
         </div>
       </div>
@@ -3747,11 +4042,9 @@ function renderOverview() {
     if (toggleContainer) toggleContainer.style.display = 'flex';
     if (btnOverviewStage1) {
       btnOverviewStage1.classList.toggle('active', viewingStage === 1);
-      btnOverviewStage1.style.color = viewingStage === 1 ? 'var(--neon)' : 'var(--text-secondary)';
     }
     if (btnOverviewStage2) {
       btnOverviewStage2.classList.toggle('active', viewingStage === 2);
-      btnOverviewStage2.style.color = viewingStage === 2 ? 'var(--neon)' : 'var(--text-secondary)';
     }
 
     if (btnOverviewStage1 && !btnOverviewStage1.onclick) {
@@ -3772,7 +4065,13 @@ function renderOverview() {
   }
 
   if (overviewTitle) {
-    overviewTitle.textContent = viewingStage === 2 ? 'Live Courts Summary (Round 2)' : 'Live Courts Summary (Round 1)';
+    if (viewingStage === 2) {
+      overviewTitle.textContent = 'Live Courts Summary (Round 2)';
+    } else if (appState.currentStage === 2) {
+      overviewTitle.textContent = 'Courts Summary (Round 1 • Completed)';
+    } else {
+      overviewTitle.textContent = 'Live Courts Summary (Round 1)';
+    }
   }
 
   const sourceCourts = (viewingStage === 1 && appState.currentStage === 2)
@@ -3787,6 +4086,7 @@ function renderOverview() {
   }
 
   const TIER_NAMES = ["Gold Tier", "Silver Tier", "Bronze Tier", "Copper Tier", "Iron Tier", "Slate Tier"];
+  const globalRanks = getGlobalRanksMap(sourceCourts);
 
   container.innerHTML = '';
 
@@ -3815,11 +4115,13 @@ function renderOverview() {
         } else if (isActive) {
           statusHtml = `<span style="font-size: 10px; font-weight: 700; color: var(--neon); background: var(--neon-glow); padding: 2px 8px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;"><span class="pulse-dot" style="width: 5px; height: 5px;"></span>In Progress</span>`;
         } else {
-          statusHtml = `<span style="font-size: 10px; font-weight: 700; color: var(--text-secondary); background: rgba(255,255,255,0.05); padding: 2px 8px; border-radius: 4px;">Pending</span>`;
+          statusHtml = `<span class="overview-status-pending">Pending</span>`;
         }
 
         const team1Bold = m.isCompleted && (m.team1Score > m.team2Score);
         const team2Bold = m.isCompleted && (m.team2Score > m.team1Score);
+        const team1Label = `${formatPlayerName(m.team1Player1.name)} / ${formatPlayerName(m.team1Player2.name)}`;
+        const team2Label = `${formatPlayerName(m.team2Player1.name)} / ${formatPlayerName(m.team2Player2.name)}`;
 
         matchesHtml += `
           <div class="overview-match-card clickable" data-court-number="${courtNumber}" data-match-index="${idx}">
@@ -3838,11 +4140,11 @@ function renderOverview() {
               <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
                 <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex-grow: 1;">
                   <div style="display: flex; gap: 2px; flex-shrink: 0;">
-                    ${renderPlayerAvatar(m.team1Player1, 18)}
-                    ${renderPlayerAvatar(m.team1Player2, 18)}
+                    ${renderPlayerAvatar(m.team1Player1, 18, viewingStage)}
+                    ${renderPlayerAvatar(m.team1Player2, 18, viewingStage)}
                   </div>
-                  <span style="font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: ${team1Bold ? '800' : '500'}; color: ${team1Bold ? 'var(--text-primary)' : 'var(--text-secondary)'};">
-                    ${formatPlayerName(m.team1Player1.name)} / ${formatPlayerName(m.team1Player2.name)}
+                  <span title="${escapeHtmlText(team1Label)}" style="font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: ${team1Bold ? '800' : '500'}; color: ${team1Bold ? 'var(--text-primary)' : 'var(--text-secondary)'};">
+                    ${escapeHtmlText(team1Label)}
                   </span>
                 </div>
                 ${m.isCompleted ? `<span style="font-size: 13px; font-weight: 800; font-family: monospace; color: ${team1Bold ? 'var(--neon)' : 'var(--text-secondary)'};">${m.team1Score}</span>` : ''}
@@ -3852,11 +4154,11 @@ function renderOverview() {
               <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
                 <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex-grow: 1;">
                   <div style="display: flex; gap: 2px; flex-shrink: 0;">
-                    ${renderPlayerAvatar(m.team2Player1, 18)}
-                    ${renderPlayerAvatar(m.team2Player2, 18)}
+                    ${renderPlayerAvatar(m.team2Player1, 18, viewingStage)}
+                    ${renderPlayerAvatar(m.team2Player2, 18, viewingStage)}
                   </div>
-                  <span style="font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: ${team2Bold ? '800' : '500'}; color: ${team2Bold ? 'var(--text-primary)' : 'var(--text-secondary)'};">
-                    ${formatPlayerName(m.team2Player1.name)} / ${formatPlayerName(m.team2Player2.name)}
+                  <span title="${escapeHtmlText(team2Label)}" style="font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: ${team2Bold ? '800' : '500'}; color: ${team2Bold ? 'var(--text-primary)' : 'var(--text-secondary)'};">
+                    ${escapeHtmlText(team2Label)}
                   </span>
                 </div>
                 ${m.isCompleted ? `<span style="font-size: 13px; font-weight: 800; font-family: monospace; color: ${team2Bold ? 'var(--neon)' : 'var(--text-secondary)'};">${m.team2Score}</span>` : ''}
@@ -3872,29 +4174,21 @@ function renderOverview() {
     // 2. Render Court Standings
     let standingsHtml = '';
     if (court.players && court.players.length > 0) {
-      const sortedPlayers = [...court.players];
-      sortedPlayers.sort((a, b) => {
-        if (b.totalScore !== a.totalScore) {
-          return b.totalScore - a.totalScore;
-        }
-        return a.initialIndex - b.initialIndex;
-      });
-
-      const globalRanks = getGlobalRanksMap();
+      const sortedPlayers = [...court.players].sort(comparePlayersByStanding);
 
       sortedPlayers.forEach((player, idx) => {
         const globalRank = globalRanks.get(player.name) || '-';
         
         // Find matches player played on this court
-        const playerMatches = (court.matches || []).filter(m => 
-          m.team1Player1.name === player.name || 
-          m.team1Player2.name === player.name || 
-          m.team2Player1.name === player.name || 
+        const playerMatches = (court.matches || []).filter(m =>
+          m.team1Player1.name === player.name ||
+          m.team1Player2.name === player.name ||
+          m.team2Player1.name === player.name ||
           m.team2Player2.name === player.name
         );
 
         const diffs = [];
-        const maxGames = 4;
+        const maxGames = playerMatches.length > 0 ? playerMatches.length : 4;
         for (let i = 0; i < maxGames; i++) {
           if (i < playerMatches.length) {
             const match = playerMatches[i];
@@ -3928,25 +4222,31 @@ function renderOverview() {
         });
 
         let totalClass = 'neutral';
-        let totalVal = player.totalScore;
+        let totalVal = '0';
         if (player.totalScore > 0) {
           totalClass = 'positive';
           totalVal = `+${player.totalScore}`;
         } else if (player.totalScore < 0) {
           totalClass = 'negative';
-        } else {
-          totalVal = `+0`;
+          totalVal = `${player.totalScore}`;
         }
+
+        const groupRankHtml = hasPlayedAny
+          ? `<span class="overview-standing-rank">#${groupRank}</span>`
+          : '';
+        const subRankHtml = globalRank !== '-'
+          ? `<span class="overview-standing-subrank">Overall #${globalRank}</span>`
+          : '';
 
         standingsHtml += `
           <div class="overview-standing-card">
             <div class="overview-standing-top">
               <div class="overview-standing-user-info">
-                <span class="overview-standing-rank">#${groupRank}</span>
-                ${renderPlayerAvatar(player, 20)}
+                ${groupRankHtml}
+                ${renderPlayerAvatar(player, 20, viewingStage)}
                 <div class="overview-standing-names">
-                  <span class="overview-standing-name">${formatPlayerName(player.name)}</span>
-                  <span class="overview-standing-subrank">Rank #${globalRank}</span>
+                  <span class="overview-standing-name">${escapeHtmlText(formatPlayerName(player.name))}</span>
+                  ${subRankHtml}
                 </div>
               </div>
               <span class="grid-player-total-badge ${totalClass}" style="font-size: 10px; padding: 2px 6px; border-radius: 6px; white-space: nowrap;">${totalVal} pts</span>
@@ -3968,7 +4268,7 @@ function renderOverview() {
     column.className = 'overview-court-column';
     column.innerHTML = `
       <div class="overview-court-header">
-        <h3 class="overview-court-title">${courtDisplayName}</h3>
+        <h3 class="overview-court-title">${escapeHtmlText(courtDisplayName)}</h3>
         ${subtitleHtml}
       </div>
       
@@ -3992,7 +4292,9 @@ function renderOverview() {
 
   // Attach click listeners to match cards in Overview
   container.querySelectorAll('.overview-match-card.clickable').forEach(card => {
-    card.addEventListener('click', () => {
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('.clickable-avatar')) return;
+
       const cNum = parseInt(card.dataset.courtNumber, 10);
       const mIdx = parseInt(card.dataset.matchIndex, 10);
       const targetCourt = sourceCourts.find(c => c.courtNumber === cNum);
@@ -4048,7 +4350,7 @@ function showPremiumToast(message) {
 
   toast.innerHTML = `
     <span class="material-symbols-outlined" style="color: var(--neon); font-size: 18px;">info</span>
-    <span>${message}</span>
+    <span>${escapeHtmlText(message)}</span>
   `;
 
   // Trigger transition
@@ -4315,7 +4617,7 @@ function extractReclubCodeClient(rawText) {
   if (typeof rawText !== 'string') return null;
   const trimmed = rawText.trim();
   if (!trimmed) return null;
-  const urlMatch = trimmed.match(/(?:https?:\/\/)?(?:www\.)?reclub\.co\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?m\/([A-Za-z0-9_-]{4,24})/i);
+  const urlMatch = trimmed.match(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)*reclub\.co\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?m\/([A-Za-z0-9_-]{4,24})/i);
   if (urlMatch && urlMatch[1]) return urlMatch[1].trim();
   if (/^[A-Za-z0-9_-]{4,24}$/.test(trimmed)) return trimmed;
   return null;
@@ -4346,14 +4648,14 @@ function applyImportedPlayerMetadata(players, { replace = false, reclubMeet = nu
   }
 
   players.forEach((player) => {
-    const cleanName = getCleanPlayerName(player.name);
-    if (!cleanName) return;
-    const avatarUrl = player.avatarUrl || player.avatar || '';
+    const key = normalizePlayerKey(player.name);
+    if (!key) return;
+    const avatarUrl = sanitizeAvatarUrl(player.avatarUrl || player.avatar || '');
     if (avatarUrl) {
-      appState.avatars[cleanName] = avatarUrl;
+      appState.avatars[key] = avatarUrl;
     }
     if (player.reclubUserId != null || player.reclubUsername) {
-      appState.playerProfiles[cleanName] = {
+      appState.playerProfiles[key] = {
         reclubUserId: player.reclubUserId != null ? Number(player.reclubUserId) : null,
         reclubUsername: player.reclubUsername || '',
         avatarUrl: avatarUrl || ''
@@ -4367,6 +4669,8 @@ function applyImportedPlayerMetadata(players, { replace = false, reclubMeet = nu
       name: reclubMeet.name || '',
       url: reclubMeet.url || ''
     };
+  } else if (replace) {
+    appState.reclubMeet = null;
   }
 }
 
@@ -4379,19 +4683,24 @@ async function upsertReclubPlayersDirectory(players) {
     await Promise.all(
       withId.map((p) => {
         const playerRef = doc(db, "reclub_players", String(p.reclubUserId));
-        return setDoc(
-          playerRef,
-          {
-            reclubUserId: Number(p.reclubUserId),
-            name: getCleanPlayerName(p.name),
-            username: p.reclubUsername || '',
-            avatarUrl: p.avatarUrl || '',
-            latestDupr: Number.isFinite(Number(p.dupr)) ? Number(p.dupr) : 2.5,
-            duprSource: p.duprSource || 'default',
-            lastSeenAt: now
-          },
-          { merge: true }
-        );
+        const effectiveSource = p.edited ? 'manual' : (p.duprSource || 'default');
+        const safeAvatar = sanitizeAvatarUrl(p.avatarUrl || p.avatar || '');
+        const payload = {
+          reclubUserId: Number(p.reclubUserId),
+          name: getCleanPlayerName(p.name),
+          username: p.reclubUsername || '',
+          lastSeenAt: now
+        };
+        if (safeAvatar) {
+          payload.avatarUrl = safeAvatar;
+        }
+        // Only write latestDupr/duprSource for verified Reclub or manual edits;
+        // omitting them on 'error'/'default' preserves any existing valid DUPR via { merge: true }
+        if ((effectiveSource === 'reclub' || effectiveSource === 'manual') && Number.isFinite(Number(p.dupr)) && Number(p.dupr) > 0) {
+          payload.latestDupr = Number(p.dupr);
+          payload.duprSource = effectiveSource;
+        }
+        return setDoc(playerRef, payload, { merge: true });
       })
     );
   } catch (err) {
@@ -4408,6 +4717,12 @@ function assignBalancedPlayersToCourts(extractedPlayers, options = {}) {
   // Get active courts
   const activeCourts = appState.courts ? appState.courts.filter(c => c.isActive) : [];
   if (activeCourts.length === 0) return { draftedCount: 0, benchCount: 0 };
+
+  // When drafting a full replacement while Stage 2 is active, cleanly reset back to Stage 1
+  // and clear stale active matches/players so old Stage 1/2 state never mixes with the new roster.
+  if (options.replaceMetadata !== false && appState.currentStage === 2) {
+    resetToFreshStage1State({ clearActiveCourts: true });
+  }
 
   const numCourts = activeCourts.length;
   const maxCourtCapacity = numCourts * 8;
@@ -4535,7 +4850,7 @@ function addNewReclubPlayersToBench(selectedPlayers, reclubMeet) {
     const clean = getCleanPlayerName(rawName || '');
     if (!clean) return;
     existingNamesLower.add(clean.toLowerCase());
-    const prof = appState.playerProfiles && appState.playerProfiles[clean];
+    const prof = getPlayerProfile(clean);
     if (prof && prof.reclubUserId != null) {
       existingReclubIds.add(Number(prof.reclubUserId));
     }
@@ -4551,19 +4866,30 @@ function addNewReclubPlayersToBench(selectedPlayers, reclubMeet) {
     appState.entryState.bench.names.forEach(registerExisting);
   }
 
-  const newPlayers = selectedPlayers.filter((p) => {
-    if (p.reclubUserId != null && existingReclubIds.has(Number(p.reclubUserId))) {
-      return false;
-    }
+  const newPlayers = [];
+  const safeMetadataPlayers = [];
+
+  selectedPlayers.forEach((p) => {
+    const hasMatchingId = p.reclubUserId != null && existingReclubIds.has(Number(p.reclubUserId));
     const clean = getCleanPlayerName(p.name || '');
-    if (clean && existingNamesLower.has(clean.toLowerCase())) {
-      return false;
+    const hasMatchingName = Boolean(clean && existingNamesLower.has(clean.toLowerCase()));
+
+    if (hasMatchingId) {
+      // Same Reclub player already on board: safe to refresh avatar/profile
+      safeMetadataPlayers.push(p);
+    } else if (hasMatchingName) {
+      // Name collision without matching Reclub ID: skip adding and avoid clobbering existing avatar
+    } else {
+      newPlayers.push(p);
+      safeMetadataPlayers.push(p);
     }
-    return true;
   });
 
-  // Refresh avatars & profiles for all selected players (even existing ones)
-  applyImportedPlayerMetadata(selectedPlayers, { replace: false, reclubMeet });
+  // Only set reclubMeet if one isn't already recorded for the current session
+  applyImportedPlayerMetadata(safeMetadataPlayers, {
+    replace: false,
+    reclubMeet: appState.reclubMeet ? null : reclubMeet
+  });
 
   if (!appState.entryState.bench) {
     appState.entryState.bench = { names: [], count: 0 };
@@ -4610,6 +4936,7 @@ function setupMagicAutoFill() {
   const reviewMeetName = document.getElementById('reclub-review-meet-name');
   const reviewSelectedCount = document.getElementById('reclub-review-selected-count');
   const reviewDefaultHint = document.getElementById('reclub-review-default-hint');
+  const courtFitHint = document.getElementById('reclub-court-fit-hint');
   const reviewExistingWarning = document.getElementById('reclub-existing-warning');
   const confirmedCountBadge = document.getElementById('reclub-confirmed-count-badge');
   const selectAllBtn = document.getElementById('reclub-select-all-btn');
@@ -4628,8 +4955,20 @@ function setupMagicAutoFill() {
   let activeMode = 'reclub';
   let currentReclubPayload = null;
   let reviewItems = [];
+  let reclubFetchController = null;
+  let isFetchingReclub = false;
+
+  const abortActiveReclubFetch = () => {
+    if (reclubFetchController) {
+      reclubFetchController.abort();
+      reclubFetchController = null;
+    }
+    isFetchingReclub = false;
+  };
 
   const closeModal = () => {
+    abortActiveReclubFetch();
+    updateDetectedCodePill();
     document.body.classList.remove('modal-open');
     setTimeout(() => {
       aiModal.classList.add('view-hidden');
@@ -4654,6 +4993,9 @@ function setupMagicAutoFill() {
     if (reclubClearBtn) {
       reclubClearBtn.classList.toggle('view-hidden', rawVal.trim().length === 0);
     }
+    if (reclubFetchBtn) {
+      reclubFetchBtn.disabled = !code || isFetchingReclub;
+    }
     if (code) {
       if (reclubDetectedText) reclubDetectedText.textContent = `Detected: ${code}`;
       if (reclubPillIcon) reclubPillIcon.textContent = 'check_circle';
@@ -4675,22 +5017,65 @@ function setupMagicAutoFill() {
   };
 
   const setActiveMode = (mode) => {
+    abortActiveReclubFetch();
     activeMode = mode === 'screenshot' ? 'screenshot' : 'reclub';
     if (tabReclub) tabReclub.classList.toggle('active', activeMode === 'reclub');
     if (tabScreenshot) tabScreenshot.classList.toggle('active', activeMode === 'screenshot');
     setError('');
+    updateDetectedCodePill();
     showStep('input');
   };
 
   const updateReviewSummary = () => {
     const selected = reviewItems.filter(item => item.selected);
-    const defaultCount = selected.filter(item => item.duprSource === 'default' && !item.edited).length;
+    const defaultCount = selected.filter(item => (item.duprSource === 'default' || item.duprSource === 'error') && !item.edited).length;
+    const errorCount = selected.filter(item => item.duprSource === 'error' && !item.edited).length;
 
     if (reviewSelectedCount) {
       reviewSelectedCount.textContent = `${selected.length} selected`;
     }
     if (reviewDefaultHint) {
-      reviewDefaultHint.textContent = defaultCount > 0 ? `${defaultCount} at 2.50 default` : '';
+      if (errorCount > 0 && defaultCount > errorCount) {
+        reviewDefaultHint.textContent = `${defaultCount} at 2.50 (${errorCount} lookup failed)`;
+      } else if (errorCount > 0) {
+        reviewDefaultHint.textContent = `${errorCount} lookup failed (2.50)`;
+      } else if (defaultCount > 0) {
+        reviewDefaultHint.textContent = `${defaultCount} at 2.50 default`;
+      } else {
+        reviewDefaultHint.textContent = '';
+      }
+    }
+    if (courtFitHint) {
+      const activeCourts = appState.courts ? appState.courts.filter(c => c.isActive) : [];
+      const numCourts = activeCourts.length;
+      const count = selected.length;
+      if (numCourts === 0) {
+        courtFitHint.textContent = 'No active courts selected — activate at least 1 court first.';
+        courtFitHint.classList.add('is-warning');
+      } else if (count === 0) {
+        courtFitHint.textContent = `${numCourts} active court${numCourts === 1 ? '' : 's'} ready (min ${numCourts * 4}, max ${numCourts * 8} players)`;
+        courtFitHint.classList.remove('is-warning');
+      } else {
+        const minCap = numCourts * 4;
+        const maxCap = numCourts * 8;
+        const drafted = Math.min(count, maxCap);
+        const overflow = Math.max(0, count - maxCap);
+        const base = Math.floor(drafted / numCourts);
+        const rem = drafted % numCourts;
+        const sizes = Array.from({ length: numCourts }, (_, i) => base + (i < rem ? 1 : 0));
+        const distStr = sizes.join(', ');
+
+        if (count < minCap) {
+          courtFitHint.textContent = `${count} selected -> needs at least ${minCap} players for ${numCourts} court${numCourts === 1 ? '' : 's'} (min 4/court)`;
+          courtFitHint.classList.add('is-warning');
+        } else if (overflow > 0) {
+          courtFitHint.textContent = `${count} selected -> ${drafted} on ${numCourts} court${numCourts === 1 ? '' : 's'} (${distStr}), ${overflow} on Reserves Bench`;
+          courtFitHint.classList.add('is-warning');
+        } else {
+          courtFitHint.textContent = `${count} selected -> ${numCourts} court${numCourts === 1 ? '' : 's'} (${distStr})`;
+          courtFitHint.classList.remove('is-warning');
+        }
+      }
     }
     if (confirmDraftBtn) {
       confirmDraftBtn.disabled = selected.length === 0;
@@ -4711,13 +5096,14 @@ function setupMagicAutoFill() {
 
   const buildReviewRow = (item) => {
     const row = document.createElement('div');
-    const isDefault = item.duprSource === 'default' && !item.edited;
+    const isDefault = (item.duprSource === 'default' || item.duprSource === 'error') && !item.edited;
     row.className = `reclub-player-row${item.selected ? '' : ' is-unchecked'}${isDefault ? ' is-default-dupr' : ''}`;
 
     const initials = getPlayerInitials(item.name);
     const grad = getAvatarGradient(item.name);
-    const avatarHtml = item.avatarUrl
-      ? `<img src="${escapeHtmlText(item.avatarUrl)}" class="reclub-player-avatar${item.isHost ? ' is-host' : ''}" alt="${escapeHtmlText(item.name)}" loading="lazy">`
+    const safeAvatarUrl = sanitizeAvatarUrl(item.avatarUrl);
+    const avatarHtml = safeAvatarUrl
+      ? `<img src="${escapeHtmlText(safeAvatarUrl)}" class="reclub-player-avatar${item.isHost ? ' is-host' : ''}" alt="${escapeHtmlText(item.name)}" data-player-name="${escapeHtmlText(item.name)}" loading="lazy" onerror="window.handleAvatarImgError(this)">`
       : `<div class="reclub-player-avatar-fallback" style="background: ${grad}">${escapeHtmlText(initials)}</div>`;
 
     const subParts = [];
@@ -4725,6 +5111,8 @@ function setupMagicAutoFill() {
     if (item.reclubUserId != null) subParts.push(`ID: ${item.reclubUserId}`);
     if (item.group === 'waitlist' && item.statusLabel) subParts.push(item.statusLabel);
     const subText = subParts.join(' · ') || 'Guest';
+
+    const tagLabel = item.duprSource === 'error' ? 'retry' : 'default';
 
     row.innerHTML = `
       <input type="checkbox" class="reclub-player-check" ${item.selected ? 'checked' : ''} aria-label="Select ${escapeHtmlText(item.name)}">
@@ -4737,8 +5125,8 @@ function setupMagicAutoFill() {
         <div class="reclub-player-sub">${escapeHtmlText(subText)}</div>
       </div>
       <div class="reclub-dupr-wrap">
-        <input type="number" step="0.001" min="1" max="8" class="reclub-dupr-input${isDefault ? ' is-default' : ''}" value="${formatDuprValue(item.dupr)}" aria-label="DUPR for ${escapeHtmlText(item.name)}">
-        ${isDefault ? '<span class="reclub-default-tag">default</span>' : ''}
+        <input type="number" step="0.001" min="1" max="9" class="reclub-dupr-input${isDefault ? ' is-default' : ''}" value="${formatDuprValue(item.dupr)}" aria-label="DUPR for ${escapeHtmlText(item.name)}">
+        ${isDefault ? `<span class="reclub-default-tag">${tagLabel}</span>` : ''}
       </div>
     `;
 
@@ -4754,12 +5142,26 @@ function setupMagicAutoFill() {
       });
     }
 
+    // Clicking anywhere on the row (outside the DUPR input) toggles selection
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('.reclub-dupr-wrap') || e.target.closest('.reclub-dupr-input') || e.target === checkbox) {
+        return;
+      }
+      if (checkbox) {
+        checkbox.checked = !checkbox.checked;
+        item.selected = checkbox.checked;
+        row.classList.toggle('is-unchecked', !item.selected);
+        updateReviewSummary();
+      }
+    });
+
     if (duprInput) {
       duprInput.addEventListener('input', () => {
         const parsed = parseFloat(duprInput.value);
-        if (Number.isFinite(parsed) && parsed > 0 && parsed <= 9) {
+        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 9) {
           item.dupr = parsed;
           item.edited = true;
+          item.duprSource = 'manual';
           duprInput.classList.remove('is-default');
           row.classList.remove('is-default-dupr');
           if (defaultTag) defaultTag.remove();
@@ -4768,7 +5170,7 @@ function setupMagicAutoFill() {
       });
       duprInput.addEventListener('blur', () => {
         const parsed = parseFloat(duprInput.value);
-        if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 9) {
+        if (!Number.isFinite(parsed) || parsed < 1 || parsed > 9) {
           item.dupr = 2.5;
           duprInput.value = '2.50';
         }
@@ -4820,7 +5222,19 @@ function setupMagicAutoFill() {
     }
 
     const boardHasPlayers = hasExistingBoardPlayers();
-    if (reviewExistingWarning) reviewExistingWarning.classList.toggle('view-hidden', !boardHasPlayers);
+    const hasScoredSession = appState.currentStage === 2 || hasCompletedMatchesInTournament();
+    if (reviewExistingWarning) {
+      const shouldShowWarning = boardHasPlayers || hasScoredSession;
+      reviewExistingWarning.classList.toggle('view-hidden', !shouldShowWarning);
+      const warningSpan = reviewExistingWarning.querySelector('span:not(.material-symbols-outlined)');
+      if (warningSpan) {
+        if (hasScoredSession) {
+          warningSpan.innerHTML = 'An active Round 1/2 session has scored matches. <strong>Snake-Draft</strong> resets to a fresh Round 1 and clears previous scores, or use <strong>Add New to Bench</strong> to keep the current roster.';
+        } else {
+          warningSpan.innerHTML = 'Courts already have players. <strong>Snake-Draft</strong> replaces current court lists, or use <strong>Add New to Bench</strong> to keep existing players.';
+        }
+      }
+    }
     if (addBenchBtn) addBenchBtn.classList.toggle('view-hidden', !boardHasPlayers);
 
     updateReviewSummary();
@@ -4845,6 +5259,12 @@ function setupMagicAutoFill() {
     closeBtn.addEventListener('click', closeModal);
   }
 
+  aiModal.addEventListener('click', (e) => {
+    if (e.target === aiModal) {
+      closeModal();
+    }
+  });
+
   if (tabReclub) {
     tabReclub.addEventListener('click', () => setActiveMode('reclub'));
   }
@@ -4857,6 +5277,14 @@ function setupMagicAutoFill() {
     reclubLinkInput.addEventListener('input', () => {
       setError('');
       updateDetectedCodePill();
+    });
+    reclubLinkInput.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        if (reclubFetchBtn && !reclubFetchBtn.disabled) {
+          reclubFetchBtn.click();
+        }
+      }
     });
   }
 
@@ -4926,6 +5354,12 @@ function setupMagicAutoFill() {
         return;
       }
 
+      abortActiveReclubFetch();
+      const controller = new AbortController();
+      reclubFetchController = controller;
+      isFetchingReclub = true;
+      updateDetectedCodePill();
+
       setError('');
       if (processingTitle) processingTitle.textContent = `Fetching Reclub Meet ${code}...`;
       if (processingSubtitle) processingSubtitle.textContent = 'Loading confirmed players, profile photos & Doubles DUPR';
@@ -4935,17 +5369,30 @@ function setupMagicAutoFill() {
         const res = await fetch('/api/reclub', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ input: rawText })
+          body: JSON.stringify({ input: rawText }),
+          signal: controller.signal
         });
         const data = await res.json().catch(() => ({}));
+        if (reclubFetchController !== controller || aiModal.classList.contains('view-hidden')) {
+          return;
+        }
         if (!res.ok) {
           throw new Error(data.error || `Reclub import failed (HTTP ${res.status})`);
         }
         renderReclubReview(data);
       } catch (err) {
+        if (err && err.name === 'AbortError') {
+          return;
+        }
         console.error('Reclub import error:', err);
         showStep('input');
         setError(err.message || 'Could not fetch players from Reclub.');
+      } finally {
+        if (reclubFetchController === controller) {
+          reclubFetchController = null;
+          isFetchingReclub = false;
+          updateDetectedCodePill();
+        }
       }
     });
   }
@@ -4957,7 +5404,7 @@ function setupMagicAutoFill() {
 
       const activeCourts = appState.courts ? appState.courts.filter(c => c.isActive) : [];
       if (activeCourts.length === 0) {
-        alert('Please activate at least one court before drafting players.');
+        showPremiumToast('Please activate at least one court before drafting players.');
         return;
       }
 
@@ -5031,13 +5478,13 @@ function setupMagicAutoFill() {
             navigateTo('player-entry');
           }, 300);
         } else {
-          alert("No players could be extracted from the uploaded images. Please try again with clearer screenshots.");
           showStep('input');
+          showPremiumToast("No players could be extracted from the uploaded images. Try clearer screenshots.");
         }
       } catch (error) {
         console.error("AI Auto-Fill error:", error);
-        alert(`Error during AI extraction: ${error.message}`);
         showStep('input');
+        showPremiumToast(`AI extraction error: ${error.message}`);
       }
     });
   }

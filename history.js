@@ -18,6 +18,15 @@ const historyContainer = document.getElementById('history-list-container');
 const loadMoreContainer = document.getElementById('load-more-container');
 const loadMoreBtn = document.getElementById('load-more-btn');
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 let lastVisible = null;
 let isLoadingMore = false;
 
@@ -81,31 +90,36 @@ async function loadHistory(isLoadMore = false) {
       const activeCourts = data.courts ? data.courts.filter(c => c.isActive).length : 0;
       const stage = data.currentStage === 2 ? 'Round 2' : 'Round 1';
       const title = data.gameName || 'Tournament Snapshot';
+      const safeTitle = escapeHtml(title);
+      const safeDateString = escapeHtml(dateString);
+      const safeActiveCourts = escapeHtml(activeCourts);
+      const safeStage = escapeHtml(stage);
+      const safeId = escapeHtml(id);
       
       const card = document.createElement('div');
       card.className = 'history-card neon-glow';
       
       card.innerHTML = `
         <div class="history-header">
-          <div class="history-title">${title}</div>
-          <div class="history-date">${dateString}</div>
+          <div class="history-title">${safeTitle}</div>
+          <div class="history-date">${safeDateString}</div>
         </div>
         <div class="history-stats">
           <div class="history-stat-item">
             <span class="material-symbols-outlined" style="font-size: 18px; color: var(--neon);">grid_view</span>
-            ${activeCourts} Active Courts
+            ${safeActiveCourts} Active Courts
           </div>
           <div class="history-stat-item">
             <span class="material-symbols-outlined" style="font-size: 18px; color: var(--neon);">emoji_events</span>
-            ${stage}
+            ${safeStage}
           </div>
         </div>
         <div class="history-actions">
-          <button class="btn-primary neon-glow-active load-btn" data-id="${id}" style="flex: 1; display: flex; align-items: center; justify-content: center; white-space: nowrap; height: 44px; border-radius: 12px; font-size: 14px; font-weight: 700; gap: 8px;">
+          <button class="btn-primary neon-glow-active load-btn" data-id="${safeId}" style="flex: 1; display: flex; align-items: center; justify-content: center; white-space: nowrap; height: 44px; border-radius: 12px; font-size: 14px; font-weight: 700; gap: 8px;">
             <span class="material-symbols-outlined" style="font-size: 18px;">open_in_new</span>
             Open Game
           </button>
-          <button class="add-players-btn delete-btn" data-id="${id}" style="display: flex; align-items: center; justify-content: center; height: 44px; width: 64px; padding: 0; border-radius: 12px; border: 1px solid rgba(248, 113, 113, 0.4); color: var(--red); background: transparent; cursor: pointer; transition: all 0.2s ease;">
+          <button class="add-players-btn delete-btn" data-id="${safeId}" style="display: flex; align-items: center; justify-content: center; height: 44px; width: 64px; padding: 0; border-radius: 12px; border: 1px solid rgba(248, 113, 113, 0.4); color: var(--red); background: transparent; cursor: pointer; transition: all 0.2s ease;">
             <span class="material-symbols-outlined" style="font-size: 20px;">delete</span>
           </button>
         </div>
@@ -150,7 +164,7 @@ async function loadGame(id, data, btnElement) {
   btnElement.innerHTML = `<span class="material-symbols-outlined">check_circle</span> Opened!`;
   
   // Open the game in a new tab using standard query parameter to avoid Vercel rewrite issues
-  window.open(`/?game_id=${id}`, '_blank');
+  window.open(`/?game_id=${encodeURIComponent(id)}`, '_blank');
   
   setTimeout(() => {
     btnElement.innerHTML = originalHtml;

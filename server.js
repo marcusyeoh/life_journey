@@ -70,6 +70,7 @@ const MAX_BODY_BYTES = 20 * 1024 * 1024;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 20;
 const extractRateLimits = new Map();
+const reclubRateLimits = new Map();
 
 const ALLOWED_STATIC_FILES = new Set([
   '/index.html',
@@ -265,6 +266,10 @@ function checkRateLimit(rateMap, req, windowMs, maxRequests) {
 
 function isRateLimited(req) {
   return checkRateLimit(extractRateLimits, req, RATE_LIMIT_WINDOW_MS, RATE_LIMIT_MAX_REQUESTS);
+}
+
+function isReclubRateLimited(req) {
+  return checkRateLimit(reclubRateLimits, req, RATE_LIMIT_WINDOW_MS, RATE_LIMIT_MAX_REQUESTS);
 }
 
 function sendJson(res, statusCode, payload, extraHeaders = {}, onFlushed = null) {
@@ -3834,8 +3839,11 @@ const server = http.createServer((req, res) => {
   }
 
   // Handle Reclub meet player import endpoint
-  if (pathname === '/api/reclub' && req.method === 'POST') {
-    if (isRateLimited(req)) {
+  if (pathname === '/api/reclub') {
+    if (req.method !== 'POST') {
+      return sendJson(res, 405, { error: 'Method Not Allowed. Use POST.' }, { Allow: 'POST, OPTIONS' });
+    }
+    if (isReclubRateLimited(req)) {
       return sendJson(res, 429, { error: 'Too many requests. Please try again later.' });
     }
     readJsonBody(req, 32 * 1024)
