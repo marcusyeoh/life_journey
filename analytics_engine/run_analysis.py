@@ -1204,7 +1204,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
             if probe_has_audio(ffmpeg_bin, input_path)
             else []
         )
-        ball_detected_pct = 100.0 * analytics.ball_detected_frames / max(processed_frames, 1)
+        clean_ball_detected_frames = sum(
+            1 for p in ball_analyzer.points if p.image is not None and not p.interpolated
+        )
+        ball_detected_pct = 100.0 * clean_ball_detected_frames / max(processed_frames, 1)
         fused_rallies, fusion_info = fuse_rally_activity(
             rally_events=rally_events,
             duration_sec=actual_duration_sec,

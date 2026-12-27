@@ -199,7 +199,8 @@ class BallTrajectoryAnalyzer:
                 )
             )
 
-        cleaned = self._remove_outliers(raw_points)
+        cleaned = self._remove_static_background_balls(raw_points)
+        cleaned = self._remove_outliers(cleaned)
         interpolated = self._interpolate_short_gaps(cleaned)
         self.points = interpolated
 
@@ -252,6 +253,64 @@ class BallTrajectoryAnalyzer:
             "sides": sides,
             "events": list(self.bounces),
         }
+
+    def _remove_static_background_balls(self, points: List[BallPoint]) -> List[BallPoint]:
+        """Drop motionless background false positives (wall banners, lights, cones)."""
+        cleaned = [BallPoint(**p.__dict__) for p in points]
+        n = len(cleaned)
+        if n < 120:
+            return cleaned
+
+        valid: List[Tuple[int, float, float, float]] = []
+        for idx, p in enumerate(cleaned):
+            if p.image is not None:
+                valid.append((idx, float(p.image[0]), float(p.image[1]), float(p.time_sec)))
+        min_hits = max(35, int(0.05 * n))
+        if len(valid) < min_hits:
+            return cleaned
+
+        cell_pts: Dict[Tuple[int, int], List[Tuple[int, float, float, float]]] = {}
+        for item in valid:
+            cell = (int(item[1] // 16.0), int(item[2] // 16.0))
+            cell_pts.setdefault(cell, []).append(item)
+
+        top_cells = sorted(cell_pts.keys(), key=lambda c: len(cell_pts[c]), reverse=True)[:20]
+        static_centers: List[Tuple[float, float]] = []
+        for gx, gy in top_cells:
+            nb_pts: List[Tuple[int, float, float, float]] = []
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    nb_pts.extend(cell_pts.get((gx + dx, gy + dy), ()))
+            if len(nb_pts) < min_hits:
+                continue
+            mx = float(np.median([p[1] for p in nb_pts]))
+            my = float(np.median([p[2] for p in nb_pts]))
+            if any(math.hypot(mx - sx, my - sy) <= 24.0 for sx, sy in static_centers):
+                continue
+            cluster = [p for p in nb_pts if math.hypot(p[1] - mx, p[2] - my) <= 18.0]
+            if len(cluster) < min_hits:
+                continue
+            ts = [p[3] for p in cluster]
+            if (max(ts) - min(ts)) < 10.0:
+                continue
+            xs = np.asarray([p[1] for p in cluster], dtype=np.float32)
+            ys = np.asarray([p[2] for p in cluster], dtype=np.float32)
+            if float(np.std(xs)) < 7.0 and float(np.std(ys)) < 7.0:
+                static_centers.append((mx, my))
+
+        if static_centers:
+            for p in cleaned:
+                if p.image is None:
+                    continue
+                px, py = float(p.image[0]), float(p.image[1])
+                if any(math.hypot(px - sx, py - sy) <= 24.0 for sx, sy in static_centers):
+                    p.image = None
+                    p.canonical = None
+                    p.court_m = None
+                    p.canvas = None
+                    p.outlier_dropped = True
+
+        return cleaned
 
     def _remove_outliers(self, points: List[BallPoint]) -> List[BallPoint]:
         cleaned = [BallPoint(**p.__dict__) for p in points]

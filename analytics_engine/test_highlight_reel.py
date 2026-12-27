@@ -1458,6 +1458,60 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertEqual(len(fused), 2, f"Far-side overhead volley rally must not be dropped: {fused}")
         self.assertGreaterEqual(fused[1]["end_sec"], 32.8)
 
+    def test_static_background_ball_banner_suppressed_in_trajectory_analyzer(self) -> None:
+        """Static banner false-positive at (930, 5) over >10s is stripped and rallies split cleanly."""
+        from trajectory_analytics import BallTrajectoryAnalyzer, FrameRecord
+        import numpy as np
+
+        fps = 24.0
+        n_frames = 360  # 15.0s
+        records = []
+        for i in range(n_frames):
+            t_v = i / fps
+            if 1.0 <= t_v <= 4.5:
+                # Real rally #1 crossing the court
+                phase = (t_v - 1.0) % 1.4
+                cy = 120.0 + (phase / 0.7) * 640.0 if phase < 0.7 else 760.0 - ((phase - 0.7) / 0.7) * 640.0
+                bbox = [520.0, 260.0 + cy * 0.25, 534.0, 274.0 + cy * 0.25]
+                canon = (200.0, cy)
+            elif 10.5 <= t_v <= 14.0:
+                # Real rally #2 crossing the court
+                phase = (t_v - 10.5) % 1.4
+                cy = 120.0 + (phase / 0.7) * 640.0 if phase < 0.7 else 760.0 - ((phase - 0.7) / 0.7) * 640.0
+                bbox = [540.0, 260.0 + cy * 0.25, 554.0, 274.0 + cy * 0.25]
+                canon = (210.0, cy)
+            else:
+                # Dead time: detector snaps to static wall banner logo at (930, 5)
+                jx = (i % 3) - 1.0
+                bbox = [923.0 + jx, 0.0, 937.0 + jx, 10.0]
+                canon = (220.0, 80.0)
+            records.append(
+                FrameRecord(
+                    raw_idx=i,
+                    processed_idx=i,
+                    time_sec=t_v,
+                    keypoints=None,
+                    canvas_kpts=None,
+                    players=[],
+                    players_canon=[],
+                    ball_bbox=bbox,
+                    ball_canon=canon,
+                )
+            )
+
+        analyzer = BallTrajectoryAnalyzer(processed_fps=fps)
+        res = analyzer.analyze(records, detect_bounces=True)
+        # Banner detections around (930, 5) must be completely stripped
+        banner_remaining = sum(
+            1
+            for p in analyzer.points
+            if p.image is not None and math.hypot(p.image[0] - 930.0, p.image[1] - 5.0) <= 24.0
+        )
+        self.assertEqual(banner_remaining, 0, "Static banner false positives must be stripped")
+        self.assertEqual(len(res["rallies_events"]), 2, f"Expected 2 cleanly separated rallies: {res['rallies_events']}")
+        self.assertLessEqual(res["rallies_events"][0]["end_sec"], 5.0)
+        self.assertGreaterEqual(res["rallies_events"][1]["start_sec"], 10.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

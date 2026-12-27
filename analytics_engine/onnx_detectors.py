@@ -142,6 +142,10 @@ class BallTrackerONNX:
         self.is_cuda: bool = "CUDAExecutionProvider" in self.session.get_providers()
         self.conf = float(conf)
         self.iou = float(iou)
+        self._frame_counter: int = 0
+        self._hotspot_counts: Dict[Tuple[int, int], int] = {}
+        self._hotspot_first_seen: Dict[Tuple[int, int], int] = {}
+        self._static_blacklist: List[Tuple[float, float]] = []
 
     def detect_preprocessed(
         self,
@@ -152,6 +156,7 @@ class BallTrackerONNX:
         H: Optional[np.ndarray] = None,
     ) -> Optional[List[float]]:
         """Run inference on preprocessed blob and return best [x1, y1, x2, y2] or None."""
+        self._frame_counter += 1
         out = self.session.run(None, {self.input_name: blob})[0]
         preds = out[0].T  # (8400, 5)
         scores = preds[:, 4]
@@ -181,6 +186,40 @@ class BallTrackerONNX:
             box = _clip_box((bx, by, bx + bw_, by + bh_), orig_w, orig_h)
             candidates.append((float(scores[i]), box))
         candidates.sort(key=lambda item: item[0], reverse=True)
+
+        # Online static-hotspot suppression: blacklist motionless wall-banner/light fixtures
+        seen_cells_this_frame: set[Tuple[int, int]] = set()
+        for _, box in candidates:
+            cx_b = 0.5 * (box[0] + box[2])
+            cy_b = 0.5 * (box[1] + box[3])
+            cell = (int(cx_b // 12.0), int(cy_b // 12.0))
+            if cell in seen_cells_this_frame:
+                continue
+            seen_cells_this_frame.add(cell)
+            cnt = self._hotspot_counts.get(cell, 0) + 1
+            self._hotspot_counts[cell] = cnt
+            first_f = self._hotspot_first_seen.setdefault(cell, self._frame_counter)
+            elapsed_f = self._frame_counter - first_f + 1
+            if cnt >= 40 and elapsed_f >= 50 and (cnt / float(elapsed_f)) >= 0.45:
+                hx = (cell[0] + 0.5) * 12.0
+                hy = (cell[1] + 0.5) * 12.0
+                if len(self._static_blacklist) < 32 and not any(
+                    float(np.hypot(hx - bx_, hy - by_)) <= 20.0
+                    for bx_, by_ in self._static_blacklist
+                ):
+                    self._static_blacklist.append((hx, hy))
+
+        if self._static_blacklist:
+            candidates = [
+                (sc, b)
+                for (sc, b) in candidates
+                if not any(
+                    float(np.hypot(0.5 * (b[0] + b[2]) - hx, 0.5 * (b[1] + b[3]) - hy)) <= 22.0
+                    for hx, hy in self._static_blacklist
+                )
+            ]
+            if not candidates:
+                return None
 
         if H is not None:
             is_diagonal, img_bounds = self._classify_camera_and_court_bounds(H)
