@@ -5,47 +5,51 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pickle Pass Asia</title>
   <meta name="description" content="Asia’s Play &amp; Stay Club. Weekly club showdowns across five Asian cities with member-rate KLCC stays.">
-  <meta name="theme-color" content="#090d16">
+  <meta name="theme-color" content="#080c12">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='5' fill='%230a2137'/%3E%3Cpolygon points='12,3 21,12 12,21 3,12' stroke='%23ef652e' stroke-width='2'/%3E%3Cline x1='3' y1='12' x2='21' y2='12' stroke='%23f8fafd' stroke-width='1.75'/%3E%3Cline x1='12' y1='7' x2='12' y2='17' stroke='%23f8fafd' stroke-width='1.75'/%3E%3C/svg%3E">
+  <link rel="preload" as="image" href="./assets/hero-court-poster.jpg" fetchpriority="high">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&amp;family=Plus+Jakarta+Sans:wght@400;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&amp;family=Public+Sans:wght@400;600&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <a class="skip-link" href="#main" data-i18n="meta.skipToContent">Skip to content</a>
 
   <header class="site-header">
-    <div class="city-strip" aria-label="Five city hubs">
-      <div class="container city-strip__inner">
-        <ul class="city-strip__list">
-          <li>
-            <a class="city-strip__link city-strip__link--home" href="#passport">
-              <span class="city-strip__code">KL</span>
-              <span class="city-strip__name" data-hub-name="KL">Kuala Lumpur</span>
+    <div class="ticker-strip" id="ticker-strip" aria-label="Five city circuit">
+      <div class="container ticker-strip__inner">
+        <ul class="ticker-strip__list" id="ticker-list">
+          <li class="ticker-strip__item">
+            <a class="ticker-strip__link ticker-strip__link--home" href="#community">
+              <span class="ticker-strip__code">KL</span>
+              <span class="ticker-strip__label">Home Hub</span>
+              <span class="ticker-strip__status">Weekly Thu</span>
             </a>
           </li>
-          <li>
-            <a class="city-strip__link" href="#passport">
-              <span class="city-strip__code">MDN</span>
-              <span class="city-strip__name" data-hub-name="MDN">Medan</span>
+          <li class="ticker-strip__item">
+            <a class="ticker-strip__link ticker-strip__link--next" href="#community">
+              <span class="ticker-strip__code">MDN</span>
+              <span class="ticker-strip__label">Medan</span>
+              <span class="ticker-strip__status">Next</span>
             </a>
           </li>
-          <li>
-            <a class="city-strip__link" href="#passport">
-              <span class="city-strip__code">DPS</span>
-              <span class="city-strip__name" data-hub-name="DPS">Bali</span>
+          <li class="ticker-strip__item">
+            <a class="ticker-strip__link" href="#community">
+              <span class="ticker-strip__code">DPS</span>
+              <span class="ticker-strip__label">Bali</span>
             </a>
           </li>
-          <li>
-            <a class="city-strip__link" href="#passport">
-              <span class="city-strip__code">BKK</span>
-              <span class="city-strip__name" data-hub-name="BKK">Bangkok</span>
+          <li class="ticker-strip__item">
+            <a class="ticker-strip__link" href="#community">
+              <span class="ticker-strip__code">BKK</span>
+              <span class="ticker-strip__label">Bangkok</span>
             </a>
           </li>
-          <li>
-            <a class="city-strip__link" href="#passport">
-              <span class="city-strip__code">CNX</span>
-              <span class="city-strip__name" data-hub-name="CNX">Chiang Mai</span>
+          <li class="ticker-strip__item">
+            <a class="ticker-strip__link" href="#community">
+              <span class="ticker-strip__code">CNX</span>
+              <span class="ticker-strip__label">Chiang Mai</span>
             </a>
           </li>
         </ul>
@@ -56,11 +60,9 @@
       <div class="container nav-bar__inner">
         <a class="wordmark" href="#top" aria-label="Pickle Pass Asia home">
           <svg class="wordmark__mark" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <rect x="2" y="2" width="20" height="20" rx="5" stroke="currentColor" stroke-width="2"></rect>
-            <circle cx="9.5" cy="9.5" r="2" fill="currentColor"></circle>
-            <circle cx="15" cy="9.5" r="1.5" fill="currentColor"></circle>
-            <circle cx="9.5" cy="15" r="1.5" fill="currentColor"></circle>
-            <circle cx="14.5" cy="14.5" r="2" fill="currentColor"></circle>
+            <polygon points="12,2 22,12 12,22 2,12" stroke="currentColor" stroke-width="2"></polygon>
+            <line x1="2" y1="12" x2="22" y2="12" stroke="currentColor" stroke-width="1.75"></line>
+            <line x1="12" y1="6.5" x2="12" y2="17.5" stroke="currentColor" stroke-width="1.75"></line>
           </svg>
           <span class="wordmark__text" data-i18n="nav.brand">Pickle Pass Asia</span>
         </a>
@@ -69,7 +71,7 @@
           <ul class="site-nav__list" id="primary-nav-list">
             <li><a class="site-nav__link" href="#passport" data-nav-id="passport">Passport</a></li>
             <li><a class="site-nav__link" href="#showdowns" data-nav-id="showdowns">Showdowns</a></li>
-            <li><a class="site-nav__link" href="#stay" data-nav-id="stay">Stay</a></li>
+            <li><a class="site-nav__link" href="#stay" data-nav-id="stay">Play &amp; Stay</a></li>
             <li><a class="site-nav__link" href="#partner" data-nav-id="partner">Partner</a></li>
           </ul>
         </nav>
@@ -88,16 +90,19 @@
   <main id="main">
     <section class="hero" id="top" aria-labelledby="hero-title">
       <div class="hero__media">
-        <img
-          class="hero__img"
-          src="./assets/hero-showdown.jpg"
-          alt="Asian pickleball player mid-backhand against a dark court backdrop"
-          width="1920"
-          height="1280"
-          fetchpriority="high"
-          decoding="async"
-          data-i18n-alt="hero.imageAlt"
+        <video
+          class="hero__video"
+          id="hero-video"
+          autoplay
+          muted
+          loop
+          playsinline
+          preload="metadata"
+          poster="./assets/hero-court-poster.jpg"
+          aria-hidden="true"
         >
+          <source src="./assets/hero-court-loop.mp4" type="video/mp4">
+        </video>
         <div class="hero__scrim" aria-hidden="true"></div>
       </div>
 
@@ -107,108 +112,136 @@
           <p class="hero__subtitle" data-i18n="hero.subtitle">Win free play across five cities at weekly club showdowns.</p>
           <div class="hero__actions">
             <button class="btn btn--primary" type="button" data-open-dialog="player" data-i18n="hero.primaryCta">Join a Showdown</button>
-            <button class="btn btn--quiet" type="button" data-open-dialog="partner" data-inquiry-type="Partner Club Hub" data-i18n="hero.secondaryCta">Partner Your Club</button>
+            <button class="btn btn--on-dark" type="button" data-open-dialog="partner" data-inquiry-type="Partner Club Hub" data-i18n="hero.secondaryCta">Partner Your Club</button>
+          </div>
+        </div>
+      </div>
+
+      <button
+        class="video-toggle"
+        id="hero-video-toggle"
+        type="button"
+        aria-pressed="false"
+        aria-controls="hero-video"
+      >
+        <svg class="video-toggle__icon" id="hero-video-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="3" y="2.5" width="3.5" height="11" rx="0.75" fill="currentColor"></rect>
+          <rect x="9.5" y="2.5" width="3.5" height="11" rx="0.75" fill="currentColor"></rect>
+        </svg>
+        <span class="video-toggle__label" id="hero-video-label">Pause video</span>
+      </button>
+    </section>
+
+    <section class="chapter chapter--white" id="passport" aria-labelledby="passport-heading">
+      <div class="container">
+        <div class="chapter-header--centered">
+          <h2 class="section__heading" id="passport-heading" data-i18n="passport.heading">How Winner’s Passport works</h2>
+        </div>
+
+        <figure class="showcase-media">
+          <img
+            class="showcase-media__img"
+            src="./assets/passport-object.jpg"
+            alt="Machined navy titanium Pickle Pass Asia club pass tag with orange lanyard accent beside a carbon-fiber paddle edge and perforated ball on honed stone"
+            width="1600"
+            height="1200"
+            loading="lazy"
+            decoding="async"
+            data-i18n-alt="passport.imageAlt"
+          >
+        </figure>
+
+        <ul class="spec-ledger" id="promises-list">
+          <li class="spec-ledger__item">
+            <h3 class="spec-ledger__title">Weekly Club Showdowns</h3>
+            <p class="spec-ledger__body">AI DUPR seeding for fair Gold, Silver, Bronze brackets.</p>
+          </li>
+          <li class="spec-ledger__item">
+            <h3 class="spec-ledger__title">Win once. Play free in 5 Asian cities.</h3>
+            <p class="spec-ledger__body">Winners earn free guest play across partner hubs.</p>
+          </li>
+          <li class="spec-ledger__item">
+            <h3 class="spec-ledger__title">Partner clubs plus member-rate KLCC stays.</h3>
+            <p class="spec-ledger__body">Booked directly with each venue and partner residence.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="chapter chapter--silver" id="community" aria-labelledby="community-heading">
+      <div class="container">
+        <div class="community-grid">
+          <figure class="editorial-media">
+            <img
+              class="editorial-media__img"
+              src="./assets/club-rally.jpg"
+              alt="Four Southeast Asian players mid-doubles rally on a sunlit cobalt-blue outdoor court framed by palms and a modern glass clubhouse"
+              width="1600"
+              height="1200"
+              loading="lazy"
+              decoding="async"
+              data-i18n-alt="community.imageAlt"
+            >
+          </figure>
+
+          <div class="community-panel">
+            <h2 class="section__heading" id="community-heading" data-i18n="community.heading">Weekly Club Showdowns</h2>
+            <p class="community-panel__body" data-i18n="community.body">KL Home Series: Pickle Pass × Life Journey, every Thursday.</p>
+
+            <ul class="circuit-grid" id="hubs-grid">
+              <li class="circuit-tile circuit-tile--home">
+                <div class="circuit-tile__top">
+                  <span class="circuit-tile__code">KL</span>
+                  <span class="circuit-tile__status">Weekly Thu</span>
+                </div>
+                <p class="circuit-tile__city">Kuala Lumpur</p>
+                <p class="circuit-tile__note">Life Journey home hub</p>
+              </li>
+              <li class="circuit-tile circuit-tile--next">
+                <div class="circuit-tile__top">
+                  <span class="circuit-tile__code">MDN</span>
+                  <span class="circuit-tile__status">Next launch</span>
+                </div>
+                <p class="circuit-tile__city">Medan</p>
+                <p class="circuit-tile__note">Opening soon</p>
+              </li>
+              <li class="circuit-tile circuit-tile--planned">
+                <div class="circuit-tile__top">
+                  <span class="circuit-tile__code">DPS</span>
+                  <span class="circuit-tile__status">Partner hub</span>
+                </div>
+                <p class="circuit-tile__city">Bali</p>
+                <p class="circuit-tile__note">TBA</p>
+              </li>
+              <li class="circuit-tile circuit-tile--planned">
+                <div class="circuit-tile__top">
+                  <span class="circuit-tile__code">BKK</span>
+                  <span class="circuit-tile__status">Partner hub</span>
+                </div>
+                <p class="circuit-tile__city">Bangkok</p>
+                <p class="circuit-tile__note">TBA</p>
+              </li>
+              <li class="circuit-tile circuit-tile--planned">
+                <div class="circuit-tile__top">
+                  <span class="circuit-tile__code">CNX</span>
+                  <span class="circuit-tile__status">Partner hub</span>
+                </div>
+                <p class="circuit-tile__city">Chiang Mai</p>
+                <p class="circuit-tile__note">TBA</p>
+              </li>
+            </ul>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="section section--paper" id="passport" aria-labelledby="passport-heading">
-      <div class="container">
-        <h2 class="section__heading" id="passport-heading" data-i18n="passport.heading">How Winner’s Passport works</h2>
-
-        <ol class="promises" id="promises-list">
-          <li class="promise">
-            <span class="promise__num" aria-hidden="true">01</span>
-            <div class="promise__content">
-              <h3 class="promise__title">Weekly Club Showdowns</h3>
-              <p class="promise__body">AI DUPR seeding for fair Gold, Silver, Bronze brackets.</p>
-            </div>
-          </li>
-          <li class="promise">
-            <span class="promise__num" aria-hidden="true">02</span>
-            <div class="promise__content">
-              <h3 class="promise__title">Win once. Play free in 5 Asian cities.</h3>
-              <p class="promise__body">Winners earn free guest play across partner hubs.</p>
-            </div>
-          </li>
-          <li class="promise">
-            <span class="promise__num" aria-hidden="true">03</span>
-            <div class="promise__content">
-              <h3 class="promise__title">Partner clubs plus member-rate KLCC stays.</h3>
-              <p class="promise__body">Booked directly with each venue and partner residence.</p>
-            </div>
-          </li>
-        </ol>
-
-        <div class="hubs-block">
-          <h3 class="subsection__heading" data-i18n="passport.hubsHeading">Five city hubs</h3>
-          <ul class="hubs-grid" id="hubs-grid">
-            <li class="hub-item hub-item--home">
-              <div class="hub-item__top">
-                <span class="hub-item__code">KL</span>
-                <span class="hub-item__state">Home Hub</span>
-              </div>
-              <p class="hub-item__city">Kuala Lumpur</p>
-              <p class="hub-item__country">Malaysia</p>
-              <p class="hub-item__note">Life Journey weekly play</p>
-            </li>
-            <li class="hub-item hub-item--next">
-              <div class="hub-item__top">
-                <span class="hub-item__code">MDN</span>
-                <span class="hub-item__state">Next Launch</span>
-              </div>
-              <p class="hub-item__city">Medan</p>
-              <p class="hub-item__country">Indonesia</p>
-              <p class="hub-item__note">Opening soon</p>
-            </li>
-            <li class="hub-item hub-item--planned">
-              <div class="hub-item__top">
-                <span class="hub-item__code">DPS</span>
-                <span class="hub-item__state">Partner Hub</span>
-              </div>
-              <p class="hub-item__city">Bali</p>
-              <p class="hub-item__country">Indonesia</p>
-              <p class="hub-item__note">TBA</p>
-            </li>
-            <li class="hub-item hub-item--planned">
-              <div class="hub-item__top">
-                <span class="hub-item__code">BKK</span>
-                <span class="hub-item__state">Partner Hub</span>
-              </div>
-              <p class="hub-item__city">Bangkok</p>
-              <p class="hub-item__country">Thailand</p>
-              <p class="hub-item__note">TBA</p>
-            </li>
-            <li class="hub-item hub-item--planned">
-              <div class="hub-item__top">
-                <span class="hub-item__code">CNX</span>
-                <span class="hub-item__state">Partner Hub</span>
-              </div>
-              <p class="hub-item__city">Chiang Mai</p>
-              <p class="hub-item__country">Thailand</p>
-              <p class="hub-item__note">TBA</p>
-            </li>
-          </ul>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section--canvas" id="showdowns" aria-labelledby="showdowns-heading">
+    <section class="chapter chapter--white" id="showdowns" aria-labelledby="showdowns-heading">
       <div class="container">
         <div class="section-head">
           <h2 class="section__heading" id="showdowns-heading" data-i18n="showdowns.heading">Upcoming showdowns</h2>
-          <a
-            class="btn btn--quiet scoreboard-link"
-            href="/"
-            target="_blank"
-            rel="noopener noreferrer"
-            data-scoreboard-link
-          >
+          <a class="btn btn--quiet scoreboard-link" href="/" data-scoreboard-link>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M14 5h5v5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
-              <path d="M10 14L19 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
-              <path d="M19 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+              <path d="M14 5h5v5M10 14L19 5M19 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path>
             </svg>
             <span data-i18n="showdowns.appLinkLabel">Open Live Scoreboard</span>
           </a>
@@ -230,7 +263,7 @@
                 <td class="schedule-cell--city" data-label="City">Kuala Lumpur</td>
                 <td class="schedule-cell--session" data-label="Session">Pickle Pass × Life Journey</td>
                 <td data-label="Format">Gold, Silver, Bronze brackets</td>
-                <td data-label="Status"><span class="status-tag status-tag--live">Weekly live</span></td>
+                <td data-label="Status"><span class="status-tag status-tag--live">Weekly Thu</span></td>
                 <td class="schedule-cell--action" data-label="Action">
                   <button class="btn btn--quiet btn--sm" type="button" data-open-dialog="player" data-city="Kuala Lumpur">Reserve Spot</button>
                 </td>
@@ -259,16 +292,16 @@
       </div>
     </section>
 
-    <section class="section section--surface" id="stay" aria-labelledby="stay-heading">
+    <section class="chapter chapter--silver" id="stay" aria-labelledby="stay-heading">
       <div class="container">
         <div class="stay-grid">
-          <figure class="stay-media">
+          <figure class="editorial-media">
             <img
-              class="stay-media__img"
-              src="./assets/klcc-skypool.jpg"
-              alt="Petronas Twin Towers and Kuala Lumpur City Centre skyline at dusk"
-              width="1920"
-              height="1109"
+              class="editorial-media__img"
+              src="./assets/klcc-infinity-stay.jpg"
+              alt="Golden-hour rooftop infinity sky-pool overlooking the Kuala Lumpur twin skyscrapers and dusk skyline"
+              width="1600"
+              height="1200"
               loading="lazy"
               decoding="async"
               data-i18n-alt="stay.imageAlt"
@@ -277,40 +310,38 @@
 
           <div class="stay-copy">
             <h2 class="section__heading" id="stay-heading" data-i18n="stay.heading">Member-rate Play &amp; Stay</h2>
-            <p class="stay-copy__lede" data-i18n="stay.body">Members access direct preferred rates at KLCC sky-pool suites and partner hotels.</p>
+            <p class="stay-copy__lede" data-i18n="stay.body">Direct preferred rates at KLCC sky-pool suites and partner hotels.</p>
 
             <ul class="stay-highlights" id="stay-highlights">
               <li class="stay-highlight">
                 <h3 class="stay-highlight__title">KLCC sky-pool 3BR suites</h3>
-                <p class="stay-highlight__body">Private suite stays for visiting squads and weekend groups.</p>
+                <p class="stay-highlight__body">Private suites for visiting squads.</p>
               </li>
               <li class="stay-highlight">
                 <h3 class="stay-highlight__title">Partner city hotels</h3>
-                <p class="stay-highlight__body">Direct member rates arranged separately at each city hub.</p>
+                <p class="stay-highlight__body">Member rates at each hub.</p>
               </li>
               <li class="stay-highlight">
                 <h3 class="stay-highlight__title">Split-Checkout policy</h3>
-                <p class="stay-highlight__body">Court entry and accommodation are booked and paid separately.</p>
+                <p class="stay-highlight__body">Play and stay billed separately.</p>
               </li>
             </ul>
 
-            <p class="stay-compliance" data-i18n="stay.complianceNote">Pickle Pass Asia operates as a sports club community. Accommodation is booked directly with independent hospitality partners.</p>
+            <p class="stay-compliance" data-i18n="stay.complianceNote">Sports club community. Lodging booked directly with independent partners.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="section section--canvas partner-band" id="partner" aria-labelledby="partner-heading">
-      <div class="container">
-        <div class="partner-band__inner">
-          <div class="partner-band__copy">
-            <h2 class="section__heading" id="partner-heading" data-i18n="partner.heading">Host a city hub or corporate cup</h2>
-            <p class="partner-band__body" data-i18n="partner.body">Connect your venue to the five-city circuit or run a team cup in Kuala Lumpur.</p>
-          </div>
-          <div class="partner-band__actions">
-            <button class="btn btn--primary" type="button" data-open-dialog="partner" data-inquiry-type="Partner Club Hub" data-i18n="partner.primaryCta">Partner Your Club</button>
-            <button class="btn btn--quiet" type="button" data-open-dialog="partner" data-inquiry-type="Corporate Cup" data-i18n="partner.secondaryCta">Corporate Cup Inquiry</button>
-          </div>
+    <section class="partner-band" id="partner" aria-labelledby="partner-heading">
+      <div class="container partner-band__inner">
+        <div class="partner-band__copy">
+          <h2 class="section__heading partner-band__heading" id="partner-heading" data-i18n="partner.heading">Host a city hub or corporate cup</h2>
+          <p class="partner-band__body" data-i18n="partner.body">Connect your venue to the five-city circuit or run a team cup in Kuala Lumpur.</p>
+        </div>
+        <div class="partner-band__actions">
+          <button class="btn btn--primary" type="button" data-open-dialog="partner" data-inquiry-type="Partner Club Hub" data-i18n="partner.primaryCta">Partner Your Club</button>
+          <button class="btn btn--on-dark" type="button" data-open-dialog="partner" data-inquiry-type="Corporate Cup" data-i18n="partner.secondaryCta">Corporate Cup Inquiry</button>
         </div>
       </div>
     </section>
@@ -329,12 +360,12 @@
           <ul class="footer-nav__list" id="footer-nav-list">
             <li><a class="footer-nav__link" href="#passport">Passport</a></li>
             <li><a class="footer-nav__link" href="#showdowns">Showdowns</a></li>
-            <li><a class="footer-nav__link" href="#stay">Stay</a></li>
+            <li><a class="footer-nav__link" href="#stay">Play &amp; Stay</a></li>
             <li><a class="footer-nav__link" href="#partner">Partner</a></li>
           </ul>
-          <ul class="footer-nav__list footer-nav__list--utility">
+          <ul class="footer-nav__list">
             <li>
-              <a class="footer-nav__link" href="/" target="_blank" rel="noopener noreferrer" data-scoreboard-link data-i18n="footer.scoreboardLabel">Live Scoreboard</a>
+              <a class="footer-nav__link" href="/" data-scoreboard-link data-i18n="footer.scoreboardLabel">Live Scoreboard</a>
             </li>
             <li>
               <button class="footer-nav__button" type="button" data-open-dialog="player" data-i18n="footer.contactLabel">WhatsApp Desk</button>
@@ -345,22 +376,22 @@
 
       <div class="footer-bottom">
         <p class="footer-legal" data-i18n="footer.legal">Split-Checkout applies to all club sessions and partner stays.</p>
-        <p class="footer-credit" data-i18n="footer.photoCredit">Photographs: EasonChou0621 and Walkerssk (CC0, Wikimedia Commons)</p>
+        <p class="footer-credit" data-i18n="footer.credit">Original visuals produced for Pickle Pass Asia.</p>
       </div>
     </div>
   </footer>
 
   <dialog class="inquiry-dialog" id="inquiry-dialog" closedby="any" aria-labelledby="dialog-title">
-    <div class="inquiry-dialog__surface">
-      <div class="inquiry-dialog__header">
-        <h2 class="inquiry-dialog__title" id="dialog-title" data-i18n="modal.player.title">Join a Showdown</h2>
-        <button class="dialog-close" type="button" data-close-dialog aria-label="Close">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
-          </svg>
-        </button>
-      </div>
+    <div class="inquiry-dialog__header">
+      <h2 class="inquiry-dialog__title" id="dialog-title" data-i18n="modal.player.title">Join a Showdown</h2>
+      <button class="dialog-close" type="button" data-close-dialog aria-label="Close">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+        </svg>
+      </button>
+    </div>
 
+    <div class="inquiry-dialog__body">
       <div class="dialog-tabs" role="tablist" aria-label="Inquiry type">
         <button
           class="dialog-tabs__btn"

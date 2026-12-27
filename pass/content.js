@@ -1,7 +1,8 @@
 /**
  * Pickle Pass Asia bilingual content store (EN + ZH).
- * Locked to Al Ries 10-second positioning, MOTAC Act 482 split-checkout wording,
- * strict public privacy (no property name before checkout), and Hallmark Floor rules.
+ * Direction: Apple Watch Ultra Hybrid Keynote.
+ * Locked to Al Ries positioning, split-checkout club compliance,
+ * strict public privacy, and original bespoke visual assets.
  */
 
 export const SITE_CONFIG = {
@@ -17,8 +18,11 @@ export const SITE_CONFIG = {
   defaultLang: 'en',
   supportedLangs: ['en', 'zh'],
   assets: {
-    hero: './assets/hero-showdown.jpg',
-    stay: './assets/klcc-skypool.jpg',
+    heroPoster: './assets/hero-court-poster.jpg',
+    heroVideo: './assets/hero-court-loop.mp4',
+    passportObject: './assets/passport-object.jpg',
+    clubRally: './assets/club-rally.jpg',
+    klccStay: './assets/klcc-infinity-stay.jpg',
   },
 };
 
@@ -29,12 +33,22 @@ export const CONTENT = {
       description: 'Asia’s Play & Stay Club. Weekly club showdowns across five Asian cities with member-rate KLCC stays.',
       skipToContent: 'Skip to content',
     },
+    ticker: {
+      ariaLabel: 'Five city circuit',
+      items: [
+        { code: 'KL', label: 'Home Hub', status: 'Weekly Thu', href: '#community', tone: 'home' },
+        { code: 'MDN', label: 'Medan', status: 'Next', href: '#community', tone: 'next' },
+        { code: 'DPS', label: 'Bali', status: '', href: '#community', tone: 'planned' },
+        { code: 'BKK', label: 'Bangkok', status: '', href: '#community', tone: 'planned' },
+        { code: 'CNX', label: 'Chiang Mai', status: '', href: '#community', tone: 'planned' },
+      ],
+    },
     nav: {
       brand: 'Pickle Pass Asia',
       links: [
         { id: 'passport', label: 'Passport', href: '#passport' },
         { id: 'showdowns', label: 'Showdowns', href: '#showdowns' },
-        { id: 'stay', label: 'Stay', href: '#stay' },
+        { id: 'stay', label: 'Play & Stay', href: '#stay' },
         { id: 'partner', label: 'Partner', href: '#partner' },
       ],
       langToggle: {
@@ -49,43 +63,49 @@ export const CONTENT = {
       subtitle: 'Win free play across five cities at weekly club showdowns.',
       primaryCta: 'Join a Showdown',
       secondaryCta: 'Partner Your Club',
-      imageAlt: 'Asian pickleball player mid-backhand against a dark court backdrop',
+      videoControls: {
+        pause: 'Pause video',
+        play: 'Play video',
+      },
     },
     passport: {
       id: 'passport',
       heading: 'How Winner’s Passport works',
+      imageAlt: 'Machined navy titanium Pickle Pass Asia club pass tag with orange lanyard accent beside a carbon-fiber paddle edge and perforated ball on honed stone',
       promises: [
         {
-          number: '01',
           title: 'Weekly Club Showdowns',
           body: 'AI DUPR seeding for fair Gold, Silver, Bronze brackets.',
         },
         {
-          number: '02',
           title: 'Win once. Play free in 5 Asian cities.',
           body: 'Winners earn free guest play across partner hubs.',
         },
         {
-          number: '03',
           title: 'Partner clubs plus member-rate KLCC stays.',
           body: 'Booked directly with each venue and partner residence.',
         },
       ],
-      hubsHeading: 'Five city hubs',
+    },
+    community: {
+      id: 'community',
+      heading: 'Weekly Club Showdowns',
+      body: 'KL Home Series: Pickle Pass × Life Journey, every Thursday.',
+      imageAlt: 'Four Southeast Asian players mid-doubles rally on a sunlit cobalt-blue outdoor court framed by palms and a modern glass clubhouse',
       hubs: [
         {
           code: 'KL',
           city: 'Kuala Lumpur',
           country: 'Malaysia',
-          status: 'Home Hub',
-          note: 'Life Journey weekly play',
+          status: 'Weekly Thu',
+          note: 'Life Journey home hub',
           state: 'home',
         },
         {
           code: 'MDN',
           city: 'Medan',
           country: 'Indonesia',
-          status: 'Next Launch',
+          status: 'Next launch',
           note: 'Opening soon',
           state: 'next',
         },
@@ -93,7 +113,7 @@ export const CONTENT = {
           code: 'DPS',
           city: 'Bali',
           country: 'Indonesia',
-          status: 'Partner Hub',
+          status: 'Partner hub',
           note: 'TBA',
           state: 'planned',
         },
@@ -101,7 +121,7 @@ export const CONTENT = {
           code: 'BKK',
           city: 'Bangkok',
           country: 'Thailand',
-          status: 'Partner Hub',
+          status: 'Partner hub',
           note: 'TBA',
           state: 'planned',
         },
@@ -109,7 +129,7 @@ export const CONTENT = {
           code: 'CNX',
           city: 'Chiang Mai',
           country: 'Thailand',
-          status: 'Partner Hub',
+          status: 'Partner hub',
           note: 'TBA',
           state: 'planned',
         },
@@ -133,7 +153,7 @@ export const CONTENT = {
           city: 'Kuala Lumpur',
           session: 'Pickle Pass × Life Journey',
           format: 'Gold, Silver, Bronze brackets',
-          status: 'Weekly live',
+          status: 'Weekly Thu',
           actionLabel: 'Reserve Spot',
           mode: 'player',
         },
@@ -160,23 +180,23 @@ export const CONTENT = {
     stay: {
       id: 'stay',
       heading: 'Member-rate Play & Stay',
-      body: 'Members access direct preferred rates at KLCC sky-pool suites and partner hotels.',
-      imageAlt: 'Petronas Twin Towers and Kuala Lumpur City Centre skyline at dusk',
+      body: 'Direct preferred rates at KLCC sky-pool suites and partner hotels.',
+      imageAlt: 'Golden-hour rooftop infinity sky-pool overlooking the Kuala Lumpur twin skyscrapers and dusk skyline',
       highlights: [
         {
           title: 'KLCC sky-pool 3BR suites',
-          body: 'Private suite stays for visiting squads and weekend groups.',
+          body: 'Private suites for visiting squads.',
         },
         {
           title: 'Partner city hotels',
-          body: 'Direct member rates arranged separately at each city hub.',
+          body: 'Member rates at each hub.',
         },
         {
           title: 'Split-Checkout policy',
-          body: 'Court entry and accommodation are booked and paid separately.',
+          body: 'Play and stay billed separately.',
         },
       ],
-      complianceNote: 'Pickle Pass Asia operates as a sports club community. Accommodation is booked directly with independent hospitality partners.',
+      complianceNote: 'Sports club community. Lodging booked directly with independent partners.',
     },
     partner: {
       id: 'partner',
@@ -194,11 +214,11 @@ export const CONTENT = {
       links: [
         { label: 'Passport', href: '#passport' },
         { label: 'Showdowns', href: '#showdowns' },
-        { label: 'Stay', href: '#stay' },
+        { label: 'Play & Stay', href: '#stay' },
         { label: 'Partner', href: '#partner' },
       ],
       legal: 'Split-Checkout applies to all club sessions and partner stays.',
-      photoCredit: 'Photographs: EasonChou0621 and Walkerssk (CC0, Wikimedia Commons)',
+      credit: 'Original visuals produced for Pickle Pass Asia.',
     },
     modal: {
       closeLabel: 'Close',
@@ -259,12 +279,22 @@ export const CONTENT = {
       description: '每周金银铜公平赛制，赢一场免费踢馆亚洲五大城市，另有会员价 KLCC 天际泳池套房。',
       skipToContent: '跳至正文',
     },
+    ticker: {
+      ariaLabel: '五大城市巡回站点',
+      items: [
+        { code: 'KL', label: '主站点', status: '每周四', href: '#community', tone: 'home' },
+        { code: 'MDN', label: '棉兰', status: '下一站', href: '#community', tone: 'next' },
+        { code: 'DPS', label: '巴厘岛', status: '', href: '#community', tone: 'planned' },
+        { code: 'BKK', label: '曼谷', status: '', href: '#community', tone: 'planned' },
+        { code: 'CNX', label: '清迈', status: '', href: '#community', tone: 'planned' },
+      ],
+    },
     nav: {
       brand: 'Pickle Pass Asia',
       links: [
         { id: 'passport', label: '通行证', href: '#passport' },
         { id: 'showdowns', label: '周赛', href: '#showdowns' },
-        { id: 'stay', label: '住宿', href: '#stay' },
+        { id: 'stay', label: '打球与住宿', href: '#stay' },
         { id: 'partner', label: '合作', href: '#partner' },
       ],
       langToggle: {
@@ -279,36 +309,42 @@ export const CONTENT = {
       subtitle: '每周公平分组赛，赢一场即可免费踢馆五大城市。',
       primaryCta: '报名周赛',
       secondaryCta: '俱乐部合作',
-      imageAlt: '亚洲匹克球选手在深色球场背景前反手挥拍瞬间',
+      videoControls: {
+        pause: '暂停视频',
+        play: '播放视频',
+      },
     },
     passport: {
       id: 'passport',
       heading: '冠军通行证玩法',
+      imageAlt: '精密加工的深海蓝钛金属 Pickle Pass Asia 俱乐部通行牌，橙色挂绳细节，旁置碳纤维球拍与匹克球',
       promises: [
         {
-          number: '01',
           title: '每周俱乐部对抗赛',
-          body: 'AI DUPR 智能分级，匹配公平金、银、铜组别。',
+          body: 'AI DUPR 分级，匹配公平的金、银、铜组别。',
         },
         {
-          number: '02',
           title: '赢一场，免费踢馆亚洲五大城市。',
-          body: '冠军获免费踢馆合作站点资格。',
+          body: '冠军可获合作站点免费踢馆资格。',
         },
         {
-          number: '03',
           title: '合作俱乐部加会员价 KLCC 住宿。',
-          body: '球局与住宿分别向各场馆及合作方直付。',
+          body: '球局与住宿向各合作方分别直付。',
         },
       ],
-      hubsHeading: '五大城市站点',
+    },
+    community: {
+      id: 'community',
+      heading: '每周俱乐部对抗赛',
+      body: '吉隆坡主站：Pickle Pass × Life Journey，每周四开打。',
+      imageAlt: '四位东南亚球手在阳光下的蓝色户外球场进行双打对决，背后是棕榈树与现代玻璃会所',
       hubs: [
         {
           code: 'KL',
           city: '吉隆坡',
           country: '马来西亚',
-          status: '主站点',
-          note: 'Life Journey 每周开打',
+          status: '每周四',
+          note: 'Life Journey 主站点',
           state: 'home',
         },
         {
@@ -363,7 +399,7 @@ export const CONTENT = {
           city: '吉隆坡',
           session: 'Pickle Pass × Life Journey',
           format: '金、银、铜实力分组',
-          status: '每周开打',
+          status: '每周四开打',
           actionLabel: '预约席位',
           mode: 'player',
         },
@@ -390,23 +426,23 @@ export const CONTENT = {
     stay: {
       id: 'stay',
       heading: '会员价打球与住宿',
-      body: '会员可单独获取 KLCC 天际泳池套房及合作酒店优选价格。',
-      imageAlt: '黄昏时分的吉隆坡双子塔与 KLCC 城市天际线',
+      body: 'KLCC 天际泳池套房及合作酒店直享会员优选价。',
+      imageAlt: '黄昏金色时刻的高空无边际天际泳池，俯瞰吉隆坡双子塔城市天际线',
       highlights: [
         {
           title: 'KLCC 天际泳池三房套房',
-          body: '适合跨城战队与周末球友结伴入住。',
+          body: '适合跨城战队结伴入住。',
         },
         {
           title: '合作城市酒店',
-          body: '各城市站点直接对接会员专属房价。',
+          body: '各城市站点直享会员房价。',
         },
         {
           title: '分开结账原则',
-          body: '赛事费用与住宿费用分别向对应场馆与合作方直付。',
+          body: '球局与住宿费用分开直付。',
         },
       ],
-      complianceNote: 'Pickle Pass Asia 为纯体育俱乐部社群。住宿须由会员与独立酒店或公寓合作方直接预订。',
+      complianceNote: '纯体育俱乐部社群，住宿由会员向独立合作方直接预订。',
     },
     partner: {
       id: 'partner',
@@ -424,11 +460,11 @@ export const CONTENT = {
       links: [
         { label: '通行证', href: '#passport' },
         { label: '周赛', href: '#showdowns' },
-        { label: '住宿', href: '#stay' },
+        { label: '打球与住宿', href: '#stay' },
         { label: '合作', href: '#partner' },
       ],
       legal: '所有球局报名与合作住宿均采用分开预订与直付。',
-      photoCredit: '摄影：EasonChou0621 与 Walkerssk（CC0，Wikimedia Commons）',
+      credit: 'Pickle Pass Asia 原创定制视觉素材。',
     },
     modal: {
       closeLabel: '关闭',
