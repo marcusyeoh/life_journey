@@ -182,6 +182,8 @@
     videoTabComposite: document.getElementById('video-tab-composite'),
     videoTabHighlights: document.getElementById('video-tab-highlights'),
     highlightsSavingsPill: document.getElementById('highlights-savings-pill'),
+    resultQualityTip: document.getElementById('result-quality-tip'),
+    resultQualityTipText: document.getElementById('result-quality-tip-text'),
     resultVideo: document.getElementById('result-video'),
 
     scoreboardCard: document.getElementById('scoreboard-card'),
@@ -4322,6 +4324,29 @@
     }
 
     switchVideoViewTab('composite', job);
+
+    if (el.resultQualityTip && el.resultQualityTipText) {
+      const tips = [];
+      const ballPct = Number(dq.ball_detected_pct);
+      const courtPct = Number(dq.court_lock_pct);
+      const audioMuted = (s.audio_preserved === false) || (s.highlights && Number(s.highlights.audio_hits_detected) === 0);
+      if (Number.isFinite(ballPct) && ballPct < 15) {
+        tips.push(`Low ball visibility (${Math.round(ballPct)}%) — original phone footage (not WhatsApp-compressed) or brighter lighting improves rally cuts.`);
+      }
+      if (Number.isFinite(courtPct) && courtPct < 90) {
+        tips.push(`Court lock was ${Math.round(courtPct)}% — use Re-pin Court to lock all 4 outer court corners.`);
+      }
+      if (audioMuted) {
+        tips.push('No match audio detected — keeping original court sound helps separate live rallies from dead pauses.');
+      }
+      if (tips.length > 0) {
+        el.resultQualityTipText.textContent = tips.join(' ');
+        el.resultQualityTip.classList.remove('view-hidden');
+      } else {
+        el.resultQualityTipText.textContent = '';
+        el.resultQualityTip.classList.add('view-hidden');
+      }
+    }
 
     // Match Scoreboard (Rally 15 Serve-to-Win + Next-Server Logic)
     renderScoreboard(s.scoreboard);

@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "description": "Local golden-clip regression benchmarks for highlight reel cutting. Videos are NOT committed to git; place them in --videos-dir (default: ~/Downloads).",
+  "defaults": {
+    "preset": "balanced",
+    "pre_pad": 1.0,
+    "post_pad": 1.3,
+    "merge_gap": 1.4,
+    "min_rally_coverage_pct": 85.0,
+    "max_dead_gap_kept_pct": 20.0,
+    "min_court_lock_pct": 95.0
+  },
+  "cases": [
+    {
+      "id": "ppa_johor_10926",
+      "filename": "WhatsApp Video 2026-12-21 at 1.09.26 PM.mp4",
+      "notes": "PPA Asia Johor Championships (98.4s, VFR 39.9fps, dark court). Tests dead-ball toss-back / double-bounce tail trim in Rally 3 (~54-62.5s) and deep lob retreat preservation in Rally 4/5 (84-88s).",
+      "court_corners": [
+        [0.4128, 0.24203],
+        [0.59548, 0.24298],
+        [0.84948, 0.80774],
+        [0.16453, 0.80065]
+      ],
+      "expected_rallies": [
+        [18.7, 23.5],
+        [33.5, 38.0],
+        [49.5, 53.0],
+        [63.2, 72.0],
+        [78.7, 94.0]
+      ],
+      "expected_dead_gaps": [
+        [0.0, 16.5],
+        [25.5, 31.5],
+        [40.0, 47.5],
+        [55.0, 61.5],
+        [74.0, 77.0]
+      ],
+      "min_time_saved_pct": 45.0,
+      "max_time_saved_pct": 62.0,
+      "min_ball_detected_pct": 22.0
+    },
+    {
+      "id": "ppa_johor_11238",
+      "filename": "WhatsApp Video 2026-12-21 at 1.12.38 PM.mp4",
+      "notes": "PPA Asia Johor Championships (91.1s, VFR 39.9fps, same fixed camera). Regression guard for PR #31 VFR sync, far-side overhead volleys, and serve-prep splitting.",
+      "court_corners": [
+        [0.4128, 0.24203],
+        [0.59548, 0.24298],
+        [0.84948, 0.80774],
+        [0.16453, 0.80065]
+      ],
+      "expected_rallies": [
+        [11.5, 16.3],
+        [26.3, 30.8],
+        [42.2, 46.0],
+        [56.0, 64.8],
+        [71.5, 86.8]
+      ],
+      "expected_dead_gaps": [
+        [0.0, 9.0],
+        [18.5, 24.0],
+        [34.5, 39.8],
+        [48.5, 54.0],
+        [67.5, 69.5]
+      ],
+      "min_time_saved_pct": 35.0,
+      "max_time_saved_pct": 55.0,
+      "min_ball_detected_pct": 22.0
+    }
+  ]
+}
