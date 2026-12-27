@@ -118,7 +118,9 @@ def _run_full_analysis(
     if corners:
         cmd.extend(["--court-corners", json.dumps(corners)])
 
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    env = dict(os.environ)
+    env["ANALYTICS_SAVE_POSE_TIMELINE"] = "1"
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-8:]
         return False, " | ".join(tail) or f"run_analysis exited {proc.returncode}"

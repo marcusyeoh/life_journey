@@ -774,7 +774,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
     pose_tracker = create_pose_tracker(MODELS_DIR, conf=0.30, iou=0.50)
 
     court_interval = max(1, int(round(float(preset_cfg["court_interval_sec"]) * processed_fps)))
-    pose_interval = max(player_interval, max(1, int(round(processed_fps / 6.0))))
+    pose_target_fps = 12.0 if (pose_tracker is not None and pose_tracker.is_cuda) else 6.0
+    pose_interval = max(1, int(round(processed_fps / pose_target_fps)))
+    if pose_tracker is None or not pose_tracker.is_cuda:
+        pose_interval = max(player_interval, pose_interval)
     pose_timeline: List[Dict[str, Any]] = []
     pose_prev_wrists: Dict[str, Any] = {}
 
@@ -1343,6 +1346,9 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
     with open(os.path.join(output_dir, "detections_cache.json"), "w", encoding="utf-8") as f:
         json.dump(detections_cache, f, separators=(",", ":"))
+    if os.environ.get("ANALYTICS_SAVE_POSE_TIMELINE") == "1" and pose_timeline:
+        with open(os.path.join(output_dir, "pose_timeline.json"), "w", encoding="utf-8") as f:
+            json.dump(pose_timeline, f, separators=(",", ":"))
 
     with open(telemetry_path, "w", encoding="utf-8") as f:
         json.dump(telemetry_payload, f, indent=2)
