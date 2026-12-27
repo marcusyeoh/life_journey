@@ -94,7 +94,7 @@ DEFAULT_FILTERS: Dict[str, bool] = {
     "highlight_reel": True,
 }
 
-MAX_DURATION_SEC = 305.0
+MAX_DURATION_SEC = float(os.environ.get("ANALYTICS_MAX_DURATION_SEC", "915.0"))
 
 FAR_COLOR_BGR = (245, 210, 60)   # Cyan
 NEAR_COLOR_BGR = (55, 185, 255)  # Amber
@@ -691,7 +691,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
     )
     if duration_sec > MAX_DURATION_SEC:
         cap.release()
-        emit({"type": "error", "message": "Video exceeds 5 minute maximum duration."})
+        emit({"type": "error", "message": "Video exceeds 15 minute maximum duration."})
         return 1
 
     ball_tracker = create_ball_tracker(MODELS_DIR, conf=0.15)
@@ -823,7 +823,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
             if frame_pts_sec > MAX_DURATION_SEC:
                 cap.release()
-                emit({"type": "error", "message": "Video exceeds 5 minute maximum duration."})
+                emit({"type": "error", "message": "Video exceeds 15 minute maximum duration."})
                 return 1
 
             ok_ret, frame = cap.retrieve()
