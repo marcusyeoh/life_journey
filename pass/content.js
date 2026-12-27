@@ -53,6 +53,7 @@ export const CONTENT = {
       subtitle: 'Win free play across five cities at weekly club showdowns.',
       primaryCta: 'Join a Showdown',
       secondaryCta: 'Partner Your Club',
+      imageAlt: 'Single athletic pickleball player slicing a crisp kitchen volley on a blue outdoor court framed by shaded tropical foliage and dark architectural concrete in morning light',
       videoControls: {
         pause: 'Pause background video',
         play: 'Play background video',
@@ -62,7 +63,7 @@ export const CONTENT = {
       id: 'passport',
       heading: 'Winner’s Passport',
       lead: 'Win once. Play free across five Asian cities.',
-      imageAlt: 'Machined navy titanium Pickle Pass Asia club pass tag with orange lanyard accent beside a carbon-fiber paddle edge and perforated ball on honed stone',
+      imageAlt: 'Slim brushed dark-titanium club pass card with thin international-orange woven nylon cord loop resting beside a lightly used raw carbon-fiber paddle and scuffed white perforated ball on raw honed travertine',
       promises: [
         {
           title: 'Weekly club showdowns',
@@ -82,7 +83,7 @@ export const CONTENT = {
       id: 'community',
       heading: 'Weekly Club Showdowns',
       body: 'KL Home Series: Pickle Pass × Life Journey, every Thursday.',
-      imageAlt: 'Four Southeast Asian players mid-doubles rally on a sunlit cobalt-blue outdoor court framed by palms and a modern glass clubhouse',
+      imageAlt: 'Two Southeast Asian pickleball players sharing a candid laugh walking beside the net after a point on a sunlit blue outdoor court with timber louvers and tropical palms',
       hubs: [
         {
           code: 'KL',
@@ -163,7 +164,7 @@ export const CONTENT = {
       id: 'stay',
       heading: 'Member-rate Play & Stay',
       body: 'Direct preferred rates at KLCC sky-pool suites and partner hotels.',
-      imageAlt: 'Golden-hour rooftop infinity sky-pool overlooking the Kuala Lumpur twin skyscrapers and dusk skyline',
+      imageAlt: 'Serene overcast high-rise rooftop infinity pool with wind-rippled water, honed basalt coping, and weathered teak daybed overlooking the Petronas Twin Towers skyline in soft tropical haze',
       highlights: [
         {
           title: 'KLCC sky-pool 3BR suites',
@@ -281,6 +282,7 @@ export const CONTENT = {
       subtitle: '每周公平分组赛，赢一场即可免费踢馆五大城市。',
       primaryCta: '报名周赛',
       secondaryCta: '俱乐部合作',
+      imageAlt: '清晨自然光下，一位匹克球选手在蓝色户外球场切球截击，背景为深色热带绿植与清水混凝土墙面',
       videoControls: {
         pause: '暂停背景视频',
         play: '播放背景视频',
@@ -290,7 +292,7 @@ export const CONTENT = {
       id: 'passport',
       heading: '冠军通行证',
       lead: '赢一场，免费踢馆亚洲五大城市。',
-      imageAlt: '精密加工的深海蓝钛金属 Pickle Pass Asia 俱乐部通行牌，橙色挂绳细节，旁置碳纤维球拍与匹克球',
+      imageAlt: '纤薄拉丝深钛色俱乐部通行卡搭配国际橙编织挂绳，静置于微瑕碳纤维球拍与白色匹克球旁的洞石台面',
       promises: [
         {
           title: '每周俱乐部对抗赛',
@@ -310,7 +312,7 @@ export const CONTENT = {
       id: 'community',
       heading: '每周俱乐部对抗赛',
       body: '吉隆坡主站：Pickle Pass × Life Journey，每周四开打。',
-      imageAlt: '四位东南亚球手在阳光下的蓝色户外球场进行双打对决，背后是棕榈树与现代玻璃会所',
+      imageAlt: '两位东南亚球手在阳光下的蓝色户外球场球网旁自然微笑同行，背后是柚木格栅与热带棕榈',
       hubs: [
         {
           code: 'KL',
@@ -391,7 +393,7 @@ export const CONTENT = {
       id: 'stay',
       heading: '会员价打球与住宿',
       body: 'KLCC 天际泳池套房及合作酒店直享会员优选价。',
-      imageAlt: '黄昏金色时刻的高空无边际天际泳池，俯瞰吉隆坡双子塔城市天际线',
+      imageAlt: '柔和薄雾与微风涟漪下的高空无边际泳池，玄武岩池边与柚木躺椅远眺吉隆坡双子塔天际线',
       highlights: [
         {
           title: 'KLCC 天际泳池三房套房',
