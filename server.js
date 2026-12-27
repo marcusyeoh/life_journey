@@ -86,7 +86,14 @@ const ALLOWED_STATIC_FILES = new Set([
   '/market_insights.html',
   '/market_insights.css',
   '/market_insights.js',
-  '/market_insights_data.json'
+  '/market_insights_data.json',
+  '/pass/index.html',
+  '/pass/styles.css',
+  '/pass/tokens.css',
+  '/pass/content.js',
+  '/pass/app.js',
+  '/pass/assets/hero-showdown.jpg',
+  '/pass/assets/klcc-skypool.jpg'
 ]);
 const ALLOWED_ROOT_MEDIA_RE = /^\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|svg|ico|woff|woff2|ttf)$/i;
 const ROOT_DIR = path.resolve(__dirname);
@@ -3843,6 +3850,12 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (pathname === '/pass') {
+    res.writeHead(301, { Location: `/pass/${parsedUrl.search || ''}` });
+    res.end();
+    return;
+  }
+
   // Handle static file serving
   handleStaticFiles(pathname, res);
 });
@@ -3867,6 +3880,8 @@ function handleStaticFiles(pathname, res) {
     filePath = '/market_insights.html';
   } else if (filePath === '/analytics' || filePath === '/analytics/') {
     filePath = '/analytics.html';
+  } else if (filePath === '/pass/') {
+    filePath = '/pass/index.html';
   } else if (/^\/\d+\/?$/.test(filePath)) {
     filePath = '/index.html';
   }

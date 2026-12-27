@@ -1,0 +1,123 @@
+/* Pickle Pass Asia Design Tokens
+ * Direction: MLP Pro-League Dark Broadcast
+ * Max 2 Google Font families: 'Barlow Condensed' (700) + 'Plus Jakarta Sans' (400, 600)
+ * Google Fonts link for index.html:
+ * https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&family=Plus+Jakarta+Sans:wght@400;600&display=swap
+ *
+ * Notice: No rules outside :root live in this file.
+ * styles.css imports this file after its Hallmark stamp block.
+ */
+
+:root {
+  /* Core surfaces (matte obsidian / deep navy broadcast ramp) */
+  --color-canvas: #090d16;
+  --color-paper: #111827;
+  --color-surface: #161f30;
+  --color-surface-2: #1d283d;
+
+  /* Ink ramp (all body pairings exceed 4.5:1 WCAG AA on canvas, paper, and surface) */
+  --color-ink: #f4f6fa;
+  --color-ink-2: #c9d2e3;
+  --color-muted: #9aa6bd;
+
+  /* Signals (solid broadcast accents; never cyan-on-dark gradients) */
+  --color-accent: #d4ff00;
+  --color-accent-hover: #e2ff4d;
+  --color-accent-ink: #090d16;
+  --color-secondary: #38bdf8;
+  --color-secondary-ink: #090d16;
+
+  /* Subtle semantic tints and hairlines */
+  --color-accent-tint: rgba(212, 255, 0, 0.12);
+  --color-secondary-tint: rgba(56, 189, 248, 0.12);
+  --color-rule: rgba(244, 246, 250, 0.14);
+  --color-rule-strong: rgba(244, 246, 250, 0.30);
+  --color-ink-outline: rgba(244, 246, 250, 0.08);
+
+  /* Focus and status */
+  --color-focus: #d4ff00;
+  --color-error: #ff6b6b;
+  --color-success: #4ade80;
+  --color-warning: #fbbf24;
+
+  /* Overlays, scrims, and neutral elevation shadow (no colored glow) */
+  --color-backdrop: rgba(9, 13, 22, 0.82);
+  --color-scrim-soft: rgba(9, 13, 22, 0.56);
+  --color-scrim-strong: rgba(9, 13, 22, 0.90);
+  --color-shadow: rgba(4, 7, 13, 0.56);
+  --shadow-panel: 0 18px 40px -12px var(--color-shadow);
+  --shadow-dialog: 0 28px 64px -16px var(--color-shadow);
+
+  /* Typography (2 families max, 3 weights total: 400, 600, 700) */
+  --font-display: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --weight-regular: 400;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* Type scale */
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-md: 1.125rem;
+  --text-lg: 1.25rem;
+  --text-title: clamp(1.375rem, 1.8vw, 1.75rem);
+  --text-section: clamp(2.5rem, 4.5vw, 3.75rem);
+  --text-hero: clamp(3.25rem, 6.6vw, 5.5rem);
+
+  /* Leading, measure, tracking */
+  --leading-display: 1.04;
+  --leading-tight: 1.15;
+  --leading-body: 1.55;
+  --measure-prose: 62ch;
+  --measure-lede: 46ch;
+  --tracking-display: -0.01em;
+  --tracking-none: 0;
+
+  /* Spacing scale */
+  --space-3xs: 0.25rem;
+  --space-2xs: 0.5rem;
+  --space-xs: 0.75rem;
+  --space-sm: 1rem;
+  --space-md: 1.5rem;
+  --space-lg: 2rem;
+  --space-xl: 3rem;
+  --space-2xl: 4.5rem;
+  --space-3xl: 6rem;
+  --space-4xl: 8rem;
+
+  /* Layout, container cap, and chrome heights */
+  --container-max: 1400px;
+  --gutter: clamp(1rem, 3.5vw, 3rem);
+  --gap-columns: clamp(1.25rem, 2.5vw, 2rem);
+  --strip-height: 2.25rem;
+  --nav-height: 4.5rem;
+  --banner-height: calc(var(--strip-height) + var(--nav-height));
+  --control-height: 3rem;
+  --control-height-sm: 2.75rem;
+
+  /* Radii (consistent per nesting level) */
+  --radius-none: 0;
+  --radius-sm: 0.25rem;
+  --radius-input: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.875rem;
+  --radius-pill: 9999px;
+
+  /* Focus ring */
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+
+  /* Motion */
+  --dur-micro: 120ms;
+  --dur-short: 200ms;
+  --dur-long: 380ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Z-index layers */
+  --z-base: 1;
+  --z-sticky: 20;
+  --z-sticky-nav: 40;
+  --z-overlay: 60;
+  --z-toast: 80;
+}
