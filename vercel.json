@@ -1,5 +1,8 @@
 {
   "cleanUrls": true,
+  "redirects": [
+    { "source": "/pass", "destination": "/pass/", "permanent": false }
+  ],
   "rewrites": [
     { "source": "/history", "destination": "/history.html" },
     { "source": "/admin", "destination": "/admin/index.html" },
@@ -7,6 +10,7 @@
     { "source": "/market_insights/", "destination": "/market_insights.html" },
     { "source": "/analytics", "destination": "/analytics.html" },
     { "source": "/analystic", "destination": "/analytics.html" },
+    { "source": "/pass/", "destination": "/pass/index.html" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
