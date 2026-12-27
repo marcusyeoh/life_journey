@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -146,6 +147,94 @@ class BallTrackerONNX:
         self._hotspot_counts: Dict[Tuple[int, int], int] = {}
         self._hotspot_first_seen: Dict[Tuple[int, int], int] = {}
         self._static_blacklist: List[Tuple[float, float]] = []
+        self._last_ball_xy: Optional[Tuple[float, float]] = None
+        self._last_ball_frame: int = -999
+        self._last_ball_vel: Tuple[float, float] = (0.0, 0.0)
+
+    @staticmethod
+    def _compute_court_roi(
+        H: Optional[np.ndarray], orig_w: int, orig_h: int
+    ) -> Optional[Tuple[int, int, int, int]]:
+        """Project court + generous airborne lob headroom to pixel ROI (x1, y1, x2, y2)."""
+        if H is None or orig_w <= 0 or orig_h <= 0:
+            return None
+        try:
+            H_inv = np.linalg.inv(H).astype(np.float32)
+        except np.linalg.LinAlgError:
+            return None
+        dst_pts = np.array(
+            [[[0.0, 0.0], [400.0, 0.0], [400.0, 880.0], [0.0, 880.0]]],
+            dtype=np.float32,
+        )
+        img_pts = cv2.perspectiveTransform(dst_pts, H_inv)[0]
+        if not np.all(np.isfinite(img_pts)):
+            return None
+        xs = np.clip(img_pts[:, 0], 0.0, float(orig_w))
+        ys = np.clip(img_pts[:, 1], 0.0, float(orig_h))
+        min_x = float(np.min(xs))
+        max_x = float(np.max(xs))
+        min_y = float(np.min(ys))
+        max_y = float(np.max(ys))
+        court_w = max(1.0, max_x - min_x)
+        court_h = max(1.0, max_y - min_y)
+        rx1 = int(max(0, math.floor(min_x - 0.14 * court_w)))
+        rx2 = int(min(orig_w, math.ceil(max_x + 0.14 * court_w)))
+        ry1 = int(max(0, math.floor(min_y - max(0.55 * court_h, 0.25 * orig_h))))
+        ry2 = int(min(orig_h, math.ceil(max_y + 0.16 * court_h)))
+        if (rx2 - rx1) < 160 or (ry2 - ry1) < 120:
+            return None
+        return (rx1, ry1, rx2, ry2)
+
+    def _select_best_candidate(
+        self, valid_cands: Sequence[Tuple[float, List[float]]]
+    ) -> List[float]:
+        """Rank corridor-valid candidates by confidence + temporal trajectory continuity."""
+        if len(valid_cands) == 1:
+            return valid_cands[0][1]
+        dt_f = self._frame_counter - self._last_ball_frame
+        if self._last_ball_xy is None or not (1 <= dt_f <= 4):
+            return valid_cands[0][1]
+        lx, ly = self._last_ball_xy
+        vx, vy = self._last_ball_vel
+        pred_x = lx + vx * dt_f
+        pred_y = ly + vy * dt_f
+        speed = float(np.hypot(vx, vy))
+        allow_r = max(48.0, 28.0 * dt_f + 0.8 * speed * dt_f)
+        best_box = valid_cands[0][1]
+        best_score = -1e9
+        for conf_s, box in valid_cands:
+            cx = 0.5 * (box[0] + box[2])
+            cy = 0.5 * (box[1] + box[3])
+            dist = float(np.hypot(cx - pred_x, cy - pred_y))
+            if dist <= allow_r:
+                bonus = 0.25 * (1.0 - dist / (allow_r * 1.25))
+            elif dist > allow_r * 2.5:
+                bonus = -0.10
+            else:
+                bonus = 0.0
+            score = conf_s + bonus
+            if score > best_score:
+                best_score = score
+                best_box = box
+        return best_box
+
+    def _record_ball_track(self, box: List[float]) -> List[float]:
+        cx = 0.5 * (box[0] + box[2])
+        cy = 0.5 * (box[1] + box[3])
+        dt_f = self._frame_counter - self._last_ball_frame
+        if self._last_ball_xy is not None and 1 <= dt_f <= 3:
+            raw_vx = (cx - self._last_ball_xy[0]) / float(dt_f)
+            raw_vy = (cy - self._last_ball_xy[1]) / float(dt_f)
+            if float(np.hypot(raw_vx, raw_vy)) <= 160.0:
+                pvx, pvy = self._last_ball_vel
+                self._last_ball_vel = (0.65 * raw_vx + 0.35 * pvx, 0.65 * raw_vy + 0.35 * pvy)
+            else:
+                self._last_ball_vel = (0.0, 0.0)
+        else:
+            self._last_ball_vel = (0.0, 0.0)
+        self._last_ball_xy = (cx, cy)
+        self._last_ball_frame = self._frame_counter
+        return box
 
     def detect_preprocessed(
         self,
@@ -154,6 +243,8 @@ class BallTrackerONNX:
         pad: Tuple[float, float],
         orig_size: Tuple[int, int],
         H: Optional[np.ndarray] = None,
+        roi_offset: Tuple[float, float] = (0.0, 0.0),
+        full_size: Optional[Tuple[int, int]] = None,
     ) -> Optional[List[float]]:
         """Run inference on preprocessed blob and return best [x1, y1, x2, y2] or None."""
         self._frame_counter += 1
@@ -178,12 +269,13 @@ class BallTrackerONNX:
         if len(idxs) == 0:
             return None
 
-        orig_w, orig_h = orig_size
+        ox, oy = float(roi_offset[0]), float(roi_offset[1])
+        orig_w, orig_h = full_size if full_size is not None else orig_size
         candidates: List[Tuple[float, List[float]]] = []
         for idx in np.asarray(idxs).flatten():
             i = int(idx)
             bx, by, bw_, bh_ = boxes_xywh[i]
-            box = _clip_box((bx, by, bx + bw_, by + bh_), orig_w, orig_h)
+            box = _clip_box((bx + ox, by + oy, bx + bw_ + ox, by + bh_ + oy), orig_w, orig_h)
             candidates.append((float(scores[i]), box))
         candidates.sort(key=lambda item: item[0], reverse=True)
 
@@ -223,35 +315,58 @@ class BallTrackerONNX:
 
         if H is not None:
             is_diagonal, img_bounds = self._classify_camera_and_court_bounds(H)
-            # Pass 1: prefer highest-confidence ball strictly on or just around our court
-            for _, box in candidates:
+            # Pass 1: prefer ball strictly on or just around our court (ranked with trajectory continuity)
+            pass1: List[Tuple[float, List[float]]] = []
+            for sc, box in candidates:
                 proj = self.project_ball(box, H)
                 if proj is not None and -85.0 <= proj[0] <= 485.0 and -160.0 <= proj[1] <= 1040.0:
-                    return box
+                    pass1.append((sc, box))
+            if pass1:
+                return self._record_ball_track(self._select_best_candidate(pass1))
             # Pass 2: allow elevated airborne balls / high lobs using camera-angle-aware corridor
+            pass2: List[Tuple[float, List[float]]] = []
             if not is_diagonal:
-                for _, box in candidates:
+                for sc, box in candidates:
                     proj = self.project_ball(box, H)
                     if proj is not None and -110.0 <= proj[0] <= 510.0 and -550.0 <= proj[1] <= 1120.0:
-                        return box
+                        pass2.append((sc, box))
             elif img_bounds is not None:
                 min_x, max_x, max_y = img_bounds
                 pad_x = 0.08 * float(orig_w)
                 pad_y = 0.08 * float(orig_h)
-                for _, box in candidates:
+                for sc, box in candidates:
                     cx = (box[0] + box[2]) * 0.5
                     cy = (box[1] + box[3]) * 0.5
                     if (min_x - pad_x) <= cx <= (max_x + pad_x) and cy <= (max_y + pad_y):
-                        return box
+                        pass2.append((sc, box))
+            if pass2:
+                return self._record_ball_track(self._select_best_candidate(pass2))
             # All detections lie outside our court's valid corridor — ignore them
             return None
 
-        return candidates[0][1]
+        return self._record_ball_track(self._select_best_candidate(candidates))
 
     def detect_frame(
         self, frame: np.ndarray, H: Optional[np.ndarray] = None
     ) -> Optional[List[float]]:
-        """Detect highest-confidence ball bbox [x1, y1, x2, y2] in BGR frame."""
+        """Detect highest-confidence ball bbox [x1, y1, x2, y2] in BGR frame (with Court-ROI zoom)."""
+        orig_h, orig_w = frame.shape[:2]
+        roi = self._compute_court_roi(H, orig_w, orig_h) if H is not None else None
+        if roi is not None:
+            rx1, ry1, rx2, ry2 = roi
+            rw, rh = rx2 - rx1, ry2 - ry1
+            if (rw * rh) < 0.78 * float(orig_w * orig_h):
+                crop = frame[ry1:ry2, rx1:rx2]
+                blob, scale, pad, crop_size = prepare_blob(crop, new_shape=self.input_size)
+                return self.detect_preprocessed(
+                    blob,
+                    scale,
+                    pad,
+                    crop_size,
+                    H=H,
+                    roi_offset=(float(rx1), float(ry1)),
+                    full_size=(orig_w, orig_h),
+                )
         blob, scale, pad, orig_size = prepare_blob(frame, new_shape=self.input_size)
         return self.detect_preprocessed(blob, scale, pad, orig_size, H=H)
 
@@ -307,7 +422,14 @@ class BallTrackerONNX:
     ) -> Tuple[Optional[List[float]], Optional[Tuple[float, float]]]:
         """Detect ball and project center into bird's-eye space."""
         expected_hw = (self.input_size[1], self.input_size[0])
-        if preprocessed is not None and preprocessed[0].shape[2:] == expected_hw:
+        use_roi = False
+        if H is not None and frame is not None and frame.ndim >= 2:
+            oh, ow = frame.shape[:2]
+            roi = self._compute_court_roi(H, ow, oh)
+            if roi is not None:
+                rw, rh = roi[2] - roi[0], roi[3] - roi[1]
+                use_roi = (rw * rh) < 0.78 * float(ow * oh)
+        if not use_roi and preprocessed is not None and preprocessed[0].shape[2:] == expected_hw:
             blob, scale, pad, orig_size = preprocessed
             bbox = self.detect_preprocessed(blob, scale, pad, orig_size, H=H)
         else:
@@ -559,9 +681,12 @@ class PlayerPoseTrackerONNX:
         n_players = 0
         n_athletic = 0
         n_upright = 0
+        n_turned_away = 0
         min_knee_all = 180.0
         max_wvel_all = 0.0
 
+        # Filter to our court (+/-0.85m sideline) and cap at 2 players closest to court center per side
+        side_cands: Dict[str, List[Tuple[float, float, float, Dict[str, Any]]]] = {"far": [], "near": []}
         for det in dets:
             kps = np.asarray(det["kps"], dtype=np.float32)
             box = det["box"]
@@ -580,8 +705,25 @@ class PlayerPoseTrackerONNX:
                 continue
             xm = float(proj[0]) * (cls.COURT_WIDTH_M / 400.0)
             ym = float(proj[1]) * (cls.COURT_LENGTH_M / 880.0)
-            if not (-1.0 <= xm <= cls.COURT_WIDTH_M + 1.0 and -1.8 <= ym <= cls.COURT_LENGTH_M + 1.8):
+            if not (-0.85 <= xm <= cls.COURT_WIDTH_M + 0.85 and -1.8 <= ym <= cls.COURT_LENGTH_M + 2.2):
                 continue
+            side_k = "far" if ym < 6.7056 else "near"
+            side_cands[side_k].append((abs(xm - cls.COURT_WIDTH_M * 0.5), xm, ym, det))
+
+        kept_dets: List[Tuple[float, float, Dict[str, Any]]] = []
+        for side_k in ("far", "near"):
+            c_list = side_cands[side_k]
+            if len(c_list) > 2:
+                c_list.sort(key=lambda item: item[0])
+                c_list = c_list[:2]
+            for _, xm, ym, det in c_list:
+                kept_dets.append((xm, ym, det))
+
+        for xm, ym, det in kept_dets:
+            kps = np.asarray(det["kps"], dtype=np.float32)
+            box = det["box"]
+            la, ra = kps[15], kps[16]
+            fx = float(0.5 * (la[0] + ra[0])) if (la[2] >= 0.35 and ra[2] >= 0.35) else float(0.5 * (box[0] + box[2]))
 
             ls, rs = kps[5], kps[6]
             lh, rh = kps[11], kps[12]
@@ -673,11 +815,24 @@ class PlayerPoseTrackerONNX:
             )
             is_upright = has_knee and (min_knee >= 160.0) and (stance_r < 0.55) and (w_vel < 1.4)
 
+            # Near-side player turned away from net (facing camera walking back to baseline)
+            nose = kps[0]
+            is_turned_away = (
+                (ym > 6.7056)
+                and (nose[2] >= 0.45)
+                and (ls[2] >= 0.30 and rs[2] >= 0.30)
+                and (float(ls[0] - rs[0]) >= 0.14 * torso_len)
+                and (w_vel < 1.6)
+                and (min_knee >= 150.0)
+            )
+
             n_players += 1
             if is_athletic:
                 n_athletic += 1
             if is_upright:
                 n_upright += 1
+            if is_turned_away:
+                n_turned_away += 1
             if min_knee < min_knee_all:
                 min_knee_all = min_knee
             if w_vel > max_wvel_all:
@@ -689,9 +844,11 @@ class PlayerPoseTrackerONNX:
                 "n_players": int(n_players),
                 "n_athletic": int(n_athletic),
                 "n_upright": int(n_upright),
+                "n_turned_away": int(n_turned_away),
                 "min_knee_deg": round(float(min_knee_all), 1),
                 "max_wrist_vel": round(float(max_wvel_all), 2),
                 "pose_dead": bool(n_players > 0 and n_upright == n_players),
+                "pose_turned_away": bool(n_turned_away >= 1 and n_athletic == 0),
             },
             new_wrists,
         )

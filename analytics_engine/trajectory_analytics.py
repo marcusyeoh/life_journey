@@ -1102,8 +1102,8 @@ class MultiPlayerMovementTracker:
                 if meter_pt is None:
                     continue
                 xm, ym = meter_pt
-                # Filter out off-court spectators
-                if not (-2.2 <= xm <= COURT_WIDTH_M + 2.2 and -3.5 <= ym <= COURT_LENGTH_M + 4.0):
+                # Filter out off-court spectators and adjacent-court players
+                if not (-1.15 <= xm <= COURT_WIDTH_M + 1.15 and -2.5 <= ym <= COURT_LENGTH_M + 3.5):
                     continue
                 side = "far" if ym < NET_Y_M else "near"
                 bbox = rec.players[det_idx] if det_idx < len(rec.players) else None
@@ -1123,9 +1123,14 @@ class MultiPlayerMovementTracker:
                 dets = candidates_by_side[side]
                 if not dets:
                     continue
-                # Keep at most 2 detections closest to court center X per side
+                # Keep at most 2 detections per side, strictly preferring in-court players over sideline candidates
                 if len(dets) > 2:
-                    dets.sort(key=lambda d: abs(d["meter"][0] - COURT_WIDTH_M * 0.5))
+                    dets.sort(
+                        key=lambda d: (
+                            0 if (-0.25 <= d["meter"][0] <= COURT_WIDTH_M + 0.25) else 1,
+                            abs(d["meter"][0] - COURT_WIDTH_M * 0.5),
+                        )
+                    )
                     dets = dets[:2]
 
                 assignments = self._assign_side(side, slot_names, dets, frame_idx, time_sec)

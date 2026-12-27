@@ -1634,6 +1634,32 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertEqual(len(fused), 1)
         self.assertGreaterEqual(fused[0]["end_sec"], 92.8)
 
+    def test_player_movement_tracker_rejects_adjacent_court_players_at_1_5m_outside(self) -> None:
+        """Adjacent-court players standing 1.5m outside sideline must be rejected."""
+        from trajectory_analytics import FrameRecord, MultiPlayerMovementTracker, meters_to_canonical
+
+        adj_canon = meters_to_canonical((-1.5, 4.0))
+        in_canon = meters_to_canonical((2.8, 4.0))
+        recs = [
+            FrameRecord(
+                raw_idx=i,
+                processed_idx=i,
+                time_sec=i / 15.0,
+                keypoints=None,
+                canvas_kpts=None,
+                players=[[10, 10, 40, 90], [200, 10, 240, 90]],
+                players_canon=[adj_canon, in_canon],
+                ball_bbox=None,
+                ball_canon=None,
+            )
+            for i in range(5)
+        ]
+        tracker = MultiPlayerMovementTracker(processed_fps=15.0)
+        tracker.track(recs)
+        for plist in tracker.frame_assignments.values():
+            self.assertEqual(len(plist), 1, f"Adjacent-court player at xm=-1.5m must be filtered: {plist}")
+            self.assertGreaterEqual(plist[0]["court_m"][0], -1.15)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
