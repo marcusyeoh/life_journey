@@ -1,77 +1,94 @@
 /* Pickle Pass Asia Design Tokens
- * Direction: MLP Pro-League Dark Broadcast
- * Max 2 Google Font families: 'Barlow Condensed' (700) + 'Plus Jakarta Sans' (400, 600)
+ * Direction: MLP Sports Broadcast + Racquet Club Daylight
+ * Max 2 Google Font families: 'Barlow Condensed' (700) + 'Public Sans' (400, 600)
  * Google Fonts link for index.html:
- * https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&family=Plus+Jakarta+Sans:wght@400;600&display=swap
+ * https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&family=Public+Sans:wght@400;600&display=swap
  *
- * Notice: No rules outside :root live in this file.
- * styles.css imports this file after its Hallmark stamp block.
+ * Pure :root token block. styles.css imports this file after its Hallmark stamp.
  */
 
 :root {
-  /* Core surfaces (matte obsidian / deep navy broadcast ramp) */
-  --color-canvas: #090d16;
-  --color-paper: #111827;
-  --color-surface: #161f30;
-  --color-surface-2: #1d283d;
+  /* Core daylight grounds and court-navy structural anchors (subtly navy-tinted) */
+  --color-white: #fcfdfe;
+  --color-chalk: #f2f5f9;
+  --color-navy: #0a2137;
+  --color-navy-hover: #122e4a;
 
-  /* Ink ramp (all body pairings exceed 4.5:1 WCAG AA on canvas, paper, and surface) */
-  --color-ink: #f4f6fa;
-  --color-ink-2: #c9d2e3;
-  --color-muted: #9aa6bd;
+  /* Light-surface ink ramp (mixed toward court navy; all >= 7:1 on white and chalk) */
+  --color-ink: #0c1828;
+  --color-ink-2: #2d3e53;
+  --color-muted: #46576c;
 
-  /* Signals (solid broadcast accents; never cyan-on-dark gradients) */
-  --color-accent: #d4ff00;
-  --color-accent-hover: #e2ff4d;
-  --color-accent-ink: #090d16;
-  --color-secondary: #38bdf8;
-  --color-secondary-ink: #090d16;
+  /* Navy-surface ink ramp (hue-tinted, never gray) */
+  --color-navy-ink: #f8fafd;
+  --color-navy-ink-2: #d6e2ee;
+  --color-navy-muted: #c9d8e6;
 
-  /* Subtle semantic tints and hairlines */
-  --color-accent-tint: rgba(212, 255, 0, 0.12);
-  --color-secondary-tint: rgba(56, 189, 248, 0.12);
-  --color-rule: rgba(244, 246, 250, 0.14);
-  --color-rule-strong: rgba(244, 246, 250, 0.30);
-  --color-ink-outline: rgba(244, 246, 250, 0.08);
+  /* Court-orange primary signal and athletic cobalt secondary */
+  --color-accent: #ef652e;
+  --color-accent-hover: #f77f4f;
+  --color-accent-ink: #0a2137;
+  --color-accent-text: #b84214;
+  --color-accent-on-dark: #ff8a5b;
+  --color-accent-tint: #fdeee7;
 
-  /* Focus and status */
-  --color-focus: #d4ff00;
-  --color-error: #ff6b6b;
-  --color-success: #4ade80;
-  --color-warning: #fbbf24;
+  --color-cobalt: #1d5fd6;
+  --color-cobalt-ink: #134a9e;
+  --color-cobalt-tint: #eaf1fd;
+  --color-neutral-tint: #edf1f6;
 
-  /* Overlays, scrims, and neutral elevation shadow (no colored glow) */
-  --color-backdrop: rgba(9, 13, 22, 0.82);
-  --color-scrim-soft: rgba(9, 13, 22, 0.56);
-  --color-scrim-strong: rgba(9, 13, 22, 0.90);
-  --color-shadow: rgba(4, 7, 13, 0.56);
-  --shadow-panel: 0 18px 40px -12px var(--color-shadow);
-  --shadow-dialog: 0 28px 64px -16px var(--color-shadow);
+  /* Validation and feedback */
+  --color-error: #b91c1c;
+  --color-success-ink: #15803d;
+  --color-success-tint: #eaf8ee;
+
+  /* Hairlines and rules */
+  --color-rule: rgba(15, 23, 42, 0.12);
+  --color-rule-strong: rgba(15, 23, 42, 0.26);
+  --color-navy-rule: rgba(255, 255, 255, 0.16);
+  --color-navy-rule-strong: rgba(255, 255, 255, 0.34);
+
+  /* Hero directional scrim (all < 0.85 alpha to keep daylight court vivid) */
+  --color-hero-scrim-start: rgba(10, 33, 55, 0.80);
+  --color-hero-scrim-mid: rgba(10, 33, 55, 0.34);
+  --color-hero-scrim-end: rgba(10, 33, 55, 0.10);
+  --color-backdrop: rgba(10, 33, 55, 0.68);
+
+  /* Focus rings (high contrast on light and dark grounds) */
+  --color-focus: #1d5fd6;
+  --color-focus-dark: #ff8a5b;
+
+  /* Neutral offset shadows (reserved for floating Matchday Card and dialog only) */
+  --color-shadow: rgba(10, 33, 55, 0.18);
+  --shadow-hero-card: 0 24px 48px -14px var(--color-shadow);
+  --shadow-dialog: 0 28px 64px -16px rgba(10, 33, 55, 0.32);
 
   /* Typography (2 families max, 3 weights total: 400, 600, 700) */
-  --font-display: 'Barlow Condensed', 'Arial Narrow', sans-serif;
-  --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-display: 'Barlow Condensed', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-body: 'Public Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --weight-regular: 400;
   --weight-semibold: 600;
   --weight-bold: 700;
 
-  /* Type scale */
+  /* Type scale (display capped below 6rem; body >= 16px) */
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-base: 1rem;
   --text-md: 1.125rem;
   --text-lg: 1.25rem;
   --text-title: clamp(1.375rem, 1.8vw, 1.75rem);
-  --text-section: clamp(2.5rem, 4.5vw, 3.75rem);
-  --text-hero: clamp(3.25rem, 6.6vw, 5.5rem);
+  --text-section: clamp(2.5rem, 4.4vw, 3.5rem);
+  --text-hero: clamp(3rem, 6vw, 5.25rem);
 
   /* Leading, measure, tracking */
+  --leading-hero: 1.02;
   --leading-display: 1.04;
-  --leading-tight: 1.15;
+  --leading-tight: 1.18;
   --leading-body: 1.55;
   --measure-prose: 62ch;
   --measure-lede: 46ch;
-  --tracking-display: -0.01em;
+  --tracking-hero: -0.02em;
+  --tracking-display: -0.015em;
   --tracking-none: 0;
 
   /* Spacing scale */
@@ -84,37 +101,36 @@
   --space-xl: 3rem;
   --space-2xl: 4.5rem;
   --space-3xl: 6rem;
-  --space-4xl: 8rem;
+  --space-4xl: 7.5rem;
 
-  /* Layout, container cap, and chrome heights */
+  /* Layout and chrome heights */
   --container-max: 1400px;
   --gutter: clamp(1rem, 3.5vw, 3rem);
-  --gap-columns: clamp(1.25rem, 2.5vw, 2rem);
-  --strip-height: 2.25rem;
+  --gap-columns: 2rem;
+  --strip-height: 2.375rem;
   --nav-height: 4.5rem;
   --banner-height: calc(var(--strip-height) + var(--nav-height));
   --control-height: 3rem;
   --control-height-sm: 2.75rem;
 
-  /* Radii (consistent per nesting level) */
+  /* Radii (strictly one radius per nesting role) */
   --radius-none: 0;
-  --radius-sm: 0.25rem;
+  --radius-tile: 0.25rem;
   --radius-input: 0.375rem;
-  --radius-md: 0.5rem;
-  --radius-lg: 0.875rem;
+  --radius-card: 0.75rem;
   --radius-pill: 9999px;
 
-  /* Focus ring */
+  /* Focus geometry */
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
 
-  /* Motion */
+  /* Motion (single exponential ease-out) */
   --dur-micro: 120ms;
-  --dur-short: 200ms;
-  --dur-long: 380ms;
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-short: 220ms;
+  --dur-long: 420ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 
-  /* Z-index layers */
+  /* Stacking layers */
   --z-base: 1;
   --z-sticky: 20;
   --z-sticky-nav: 40;

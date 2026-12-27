@@ -2,6 +2,7 @@ import { SITE_CONFIG, CONTENT } from './content.js';
 
 const STORAGE_KEY = 'picklepass-lang';
 const VALID_LANGS = new Set(SITE_CONFIG.supportedLangs);
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 let currentLang = getInitialLang();
 let activeTab = 'player';
@@ -27,6 +28,88 @@ function buildWhatsAppUrl(message) {
   const digits = String(SITE_CONFIG.whatsappNumber || '').replace(/\D/g, '');
   const base = digits ? `https://wa.me/${digits}` : 'https://wa.me/';
   return `${base}?text=${encodeURIComponent(message)}`;
+}
+
+function createLedgerIcon(kind) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '22');
+  svg.setAttribute('height', '22');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+
+  if (kind === 'brackets') {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M4 6h6v4H4M4 14h6v4H4M10 8h4v8h-4M14 12h6');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.75');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path);
+  } else if (kind === 'passport') {
+    const circle = document.createElementNS(SVG_NS, 'circle');
+    circle.setAttribute('cx', '12');
+    circle.setAttribute('cy', '12');
+    circle.setAttribute('r', '9');
+    circle.setAttribute('stroke', 'currentColor');
+    circle.setAttribute('stroke-width', '1.75');
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.75');
+    svg.append(circle, path);
+  } else {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M4 20V6l8-3 8 3v14M2 20h20M9 20v-5h6v5M9 9h2M13 9h2');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.75');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path);
+  }
+
+  return svg;
+}
+
+function renderTicker(copy) {
+  const strip = document.getElementById('ticker-strip');
+  if (strip && copy.ticker?.ariaLabel) {
+    strip.setAttribute('aria-label', copy.ticker.ariaLabel);
+  }
+
+  const list = document.getElementById('ticker-list');
+  if (!list || !copy.ticker?.items) return;
+  list.innerHTML = '';
+
+  copy.ticker.items.forEach((item) => {
+    const li = document.createElement('li');
+    li.className = 'ticker-strip__item';
+
+    const a = document.createElement('a');
+    a.className = 'ticker-strip__link';
+    if (item.tone === 'home') a.classList.add('ticker-strip__link--home');
+    if (item.tone === 'next') a.classList.add('ticker-strip__link--next');
+    a.href = item.href;
+
+    const code = document.createElement('span');
+    code.className = 'ticker-strip__code';
+    code.textContent = item.code;
+
+    const label = document.createElement('span');
+    label.className = 'ticker-strip__label';
+    label.textContent = item.label;
+
+    a.append(code, label);
+
+    if (item.status) {
+      const status = document.createElement('span');
+      status.className = 'ticker-strip__status';
+      status.textContent = item.status;
+      a.appendChild(status);
+    }
+
+    li.appendChild(a);
+    list.appendChild(li);
+  });
 }
 
 function renderNav(copy) {
@@ -63,13 +146,32 @@ function renderNav(copy) {
   }
 }
 
-function renderCityStrip(copy) {
-  copy.passport.hubs.forEach((hub) => {
-    const nameEl = document.querySelector(`[data-hub-name="${hub.code}"]`);
-    if (nameEl) {
-      nameEl.textContent = hub.city;
-    }
-  });
+function renderMatchdayCard(copy) {
+  const card = copy.hero.matchday;
+  const list = document.getElementById('matchday-list');
+  if (list && card?.rows) {
+    list.innerHTML = '';
+    card.rows.forEach((row) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'matchday-card__row';
+
+      const dt = document.createElement('dt');
+      dt.className = 'matchday-card__term';
+      dt.textContent = row.label;
+
+      const dd = document.createElement('dd');
+      dd.className = 'matchday-card__value';
+      dd.textContent = row.value;
+
+      wrap.append(dt, dd);
+      list.appendChild(wrap);
+    });
+  }
+
+  const cta = document.getElementById('matchday-cta');
+  if (cta && card?.presetCity) {
+    cta.setAttribute('data-city', card.presetCity);
+  }
 }
 
 function renderPromises(copy) {
@@ -79,26 +181,26 @@ function renderPromises(copy) {
 
   copy.passport.promises.forEach((item) => {
     const li = document.createElement('li');
-    li.className = 'promise';
+    li.className = 'ledger__item';
 
-    const num = document.createElement('span');
-    num.className = 'promise__num';
-    num.setAttribute('aria-hidden', 'true');
-    num.textContent = item.number;
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'ledger__icon';
+    iconWrap.setAttribute('aria-hidden', 'true');
+    iconWrap.appendChild(createLedgerIcon(item.icon));
 
     const content = document.createElement('div');
-    content.className = 'promise__content';
+    content.className = 'ledger__content';
 
     const h3 = document.createElement('h3');
-    h3.className = 'promise__title';
+    h3.className = 'ledger__title';
     h3.textContent = item.title;
 
     const p = document.createElement('p');
-    p.className = 'promise__body';
+    p.className = 'ledger__body';
     p.textContent = item.body;
 
     content.append(h3, p);
-    li.append(num, content);
+    li.append(iconWrap, content);
     list.appendChild(li);
   });
 }
@@ -110,31 +212,31 @@ function renderHubs(copy) {
 
   copy.passport.hubs.forEach((hub) => {
     const li = document.createElement('li');
-    li.className = `hub-item hub-item--${hub.state}`;
+    li.className = `circuit-tile circuit-tile--${hub.state}`;
 
     const top = document.createElement('div');
-    top.className = 'hub-item__top';
+    top.className = 'circuit-tile__top';
 
     const code = document.createElement('span');
-    code.className = 'hub-item__code';
+    code.className = 'circuit-tile__code';
     code.textContent = hub.code;
 
-    const state = document.createElement('span');
-    state.className = 'hub-item__state';
-    state.textContent = hub.status;
+    const status = document.createElement('span');
+    status.className = 'circuit-tile__status';
+    status.textContent = hub.status;
 
-    top.append(code, state);
+    top.append(code, status);
 
     const city = document.createElement('p');
-    city.className = 'hub-item__city';
+    city.className = 'circuit-tile__city';
     city.textContent = hub.city;
 
     const country = document.createElement('p');
-    country.className = 'hub-item__country';
+    country.className = 'circuit-tile__country';
     country.textContent = hub.country;
 
     const note = document.createElement('p');
-    note.className = 'hub-item__note';
+    note.className = 'circuit-tile__note';
     note.textContent = hub.note;
 
     li.append(top, city, country, note);
@@ -230,6 +332,35 @@ function renderStayHighlights(copy) {
     li.append(h3, p);
     list.appendChild(li);
   });
+}
+
+function renderPhotoCredits(copy) {
+  const container = document.getElementById('footer-credit');
+  const credit = copy.footer?.photoCredit;
+  if (!container || !credit) return;
+
+  container.textContent = `${credit.prefix} `;
+
+  credit.links.forEach((item, idx) => {
+    const a = document.createElement('a');
+    a.href = item.href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = item.label;
+    container.appendChild(a);
+    if (idx < credit.links.length - 1) {
+      container.appendChild(document.createTextNode(', '));
+    }
+  });
+
+  container.appendChild(document.createTextNode(' ('));
+  const license = document.createElement('a');
+  license.href = credit.licenseUrl;
+  license.target = '_blank';
+  license.rel = 'noopener noreferrer';
+  license.textContent = credit.licenseLabel;
+  container.appendChild(license);
+  container.appendChild(document.createTextNode(')'));
 }
 
 function renderModalCopy(copy) {
@@ -329,12 +460,14 @@ function applyLanguage(lang) {
     }
   });
 
+  renderTicker(copy);
   renderNav(copy);
-  renderCityStrip(copy);
+  renderMatchdayCard(copy);
   renderPromises(copy);
   renderHubs(copy);
   renderShowdowns(copy);
   renderStayHighlights(copy);
+  renderPhotoCredits(copy);
   renderModalCopy(copy);
 
   try {
@@ -432,7 +565,6 @@ function initDialog() {
   });
 
   dialog.addEventListener('close', () => {
-    // Read and reset returnValue per Modern Web Guidance.
     const _returnValue = dialog.returnValue;
     dialog.returnValue = '';
     if (lastTrigger && typeof lastTrigger.focus === 'function') {

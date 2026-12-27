@@ -92,8 +92,9 @@ const ALLOWED_STATIC_FILES = new Set([
   '/pass/tokens.css',
   '/pass/content.js',
   '/pass/app.js',
-  '/pass/assets/hero-showdown.jpg',
-  '/pass/assets/klcc-skypool.jpg'
+  '/pass/assets/hero-court-daylight.jpg',
+  '/pass/assets/doubles-club-rally.jpg',
+  '/pass/assets/klcc-stay-pool.jpg'
 ]);
 const ALLOWED_ROOT_MEDIA_RE = /^\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|svg|ico|woff|woff2|ttf)$/i;
 const ROOT_DIR = path.resolve(__dirname);
