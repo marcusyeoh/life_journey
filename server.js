@@ -92,8 +92,11 @@ const ALLOWED_STATIC_FILES = new Set([
   '/pass/tokens.css',
   '/pass/content.js',
   '/pass/app.js',
-  '/pass/assets/hero-showdown.jpg',
-  '/pass/assets/klcc-skypool.jpg'
+  '/pass/assets/hero-court-loop.mp4',
+  '/pass/assets/hero-court-poster.jpg',
+  '/pass/assets/passport-object.jpg',
+  '/pass/assets/club-rally.jpg',
+  '/pass/assets/klcc-infinity-stay.jpg'
 ]);
 const ALLOWED_ROOT_MEDIA_RE = /^\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|svg|ico|woff|woff2|ttf)$/i;
 const ROOT_DIR = path.resolve(__dirname);
@@ -1476,7 +1479,7 @@ function buildSafeDownloadBase(filename) {
   return baseName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'pickleball';
 }
 
-function streamLocalVideoFile(req, res, filePath, { contentType, downloadFilename = null, notFoundMessage = 'Video file not found.' }) {
+function streamLocalVideoFile(req, res, filePath, { contentType, downloadFilename = null, notFoundMessage = 'Video file not found.', cacheControl = 'no-store' }) {
   fs.stat(filePath, (err, stats) => {
     if (err || !stats.isFile()) {
       return sendJson(res, 404, { error: notFoundMessage });
@@ -1486,7 +1489,7 @@ function streamLocalVideoFile(req, res, filePath, { contentType, downloadFilenam
     const headers = {
       'Content-Type': contentType,
       'Accept-Ranges': 'bytes',
-      'Cache-Control': 'no-store'
+      'Cache-Control': cacheControl
     };
 
     if (downloadFilename) {
@@ -3857,10 +3860,10 @@ const server = http.createServer((req, res) => {
   }
 
   // Handle static file serving
-  handleStaticFiles(pathname, res);
+  handleStaticFiles(req, pathname, res);
 });
 
-function handleStaticFiles(pathname, res) {
+function handleStaticFiles(req, pathname, res) {
   let decodedPath;
   try {
     decodedPath = decodeURIComponent(pathname);
@@ -3921,14 +3924,29 @@ function handleStaticFiles(pathname, res) {
 
     const ext = path.extname(absolutePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    const isPassAsset = normalizedPosix.startsWith('/pass/assets/');
 
-    // Disable caching for local development to ensure modified app.js is always loaded instantly
-    res.writeHead(200, { 
-      'Content-Type': contentType,
-      'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-      'Pragma': 'no-cache',
-      'Expires': '0'
-    });
+    if (isPassAsset && (ext === '.mp4' || ext === '.webm')) {
+      return streamLocalVideoFile(req, res, absolutePath, {
+        contentType,
+        cacheControl: 'public, max-age=86400',
+        notFoundMessage: '404 Not Found',
+      });
+    }
+
+    const headers = isPassAsset
+      ? {
+          'Content-Type': contentType,
+          'Cache-Control': 'public, max-age=86400',
+        }
+      : {
+          'Content-Type': contentType,
+          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+          'Pragma': 'no-cache',
+          'Expires': '0',
+        };
+
+    res.writeHead(200, headers);
     const stream = fs.createReadStream(absolutePath);
     stream.pipe(res);
   });

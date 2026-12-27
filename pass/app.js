@@ -2,10 +2,16 @@ import { SITE_CONFIG, CONTENT } from './content.js';
 
 const STORAGE_KEY = 'picklepass-lang';
 const VALID_LANGS = new Set(SITE_CONFIG.supportedLangs);
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 let currentLang = getInitialLang();
 let activeTab = 'player';
 let lastTrigger = null;
+
+// Hero background video state
+let videoUserPaused = false;
+let videoReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let videoInView = true;
 
 function getInitialLang() {
   try {
@@ -27,6 +33,104 @@ function buildWhatsAppUrl(message) {
   const digits = String(SITE_CONFIG.whatsappNumber || '').replace(/\D/g, '');
   const base = digits ? `https://wa.me/${digits}` : 'https://wa.me/';
   return `${base}?text=${encodeURIComponent(message)}`;
+}
+
+function renderVideoButtonState() {
+  const toggleBtn = document.getElementById('hero-video-toggle');
+  const iconSvg = document.getElementById('hero-video-icon');
+  const copy = CONTENT[currentLang]?.hero?.videoControls;
+  if (!toggleBtn || !iconSvg || !copy) return;
+
+  const isPaused = videoUserPaused || videoReducedMotion;
+  toggleBtn.setAttribute('aria-pressed', String(isPaused));
+  toggleBtn.setAttribute('aria-label', isPaused ? copy.play : copy.pause);
+
+  iconSvg.innerHTML = '';
+  if (isPaused) {
+    const tri = document.createElementNS(SVG_NS, 'path');
+    tri.setAttribute('d', 'M4.5 2.75L12.75 8L4.5 13.25V2.75Z');
+    tri.setAttribute('fill', 'currentColor');
+    iconSvg.appendChild(tri);
+  } else {
+    const r1 = document.createElementNS(SVG_NS, 'rect');
+    r1.setAttribute('x', '3');
+    r1.setAttribute('y', '2.5');
+    r1.setAttribute('width', '3.5');
+    r1.setAttribute('height', '11');
+    r1.setAttribute('rx', '0.75');
+    r1.setAttribute('fill', 'currentColor');
+    const r2 = document.createElementNS(SVG_NS, 'rect');
+    r2.setAttribute('x', '9.5');
+    r2.setAttribute('y', '2.5');
+    r2.setAttribute('width', '3.5');
+    r2.setAttribute('height', '11');
+    r2.setAttribute('rx', '0.75');
+    r2.setAttribute('fill', 'currentColor');
+    iconSvg.append(r1, r2);
+  }
+}
+
+function syncHeroVideoPlayback() {
+  const video = document.getElementById('hero-video');
+  if (!video) return;
+
+  const shouldPlay = !videoUserPaused && !videoReducedMotion && videoInView;
+  if (shouldPlay) {
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // Autoplay blocked silently; crisp poster remains visible.
+      });
+    }
+  } else {
+    video.pause();
+  }
+  renderVideoButtonState();
+}
+
+function initHeroVideo() {
+  const video = document.getElementById('hero-video');
+  const toggleBtn = document.getElementById('hero-video-toggle');
+  const hero = document.getElementById('top');
+  if (!video || !toggleBtn) return;
+
+  if (videoReducedMotion) {
+    video.pause();
+  }
+
+  toggleBtn.addEventListener('click', () => {
+    const currentlyPaused = videoUserPaused || videoReducedMotion;
+    if (currentlyPaused) {
+      videoUserPaused = false;
+      videoReducedMotion = false;
+    } else {
+      videoUserPaused = true;
+    }
+    syncHeroVideoPlayback();
+  });
+
+  const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  if (typeof motionQuery.addEventListener === 'function') {
+    motionQuery.addEventListener('change', (event) => {
+      videoReducedMotion = event.matches;
+      syncHeroVideoPlayback();
+    });
+  }
+
+  if (hero && 'IntersectionObserver' in window) {
+    const io = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          videoInView = entry.isIntersecting;
+          syncHeroVideoPlayback();
+        });
+      },
+      { threshold: 0.05 }
+    );
+    io.observe(hero);
+  }
+
+  syncHeroVideoPlayback();
 }
 
 function renderNav(copy) {
@@ -63,15 +167,6 @@ function renderNav(copy) {
   }
 }
 
-function renderCityStrip(copy) {
-  copy.passport.hubs.forEach((hub) => {
-    const nameEl = document.querySelector(`[data-hub-name="${hub.code}"]`);
-    if (nameEl) {
-      nameEl.textContent = hub.city;
-    }
-  });
-}
-
 function renderPromises(copy) {
   const list = document.getElementById('promises-list');
   if (!list) return;
@@ -79,26 +174,17 @@ function renderPromises(copy) {
 
   copy.passport.promises.forEach((item) => {
     const li = document.createElement('li');
-    li.className = 'promise';
-
-    const num = document.createElement('span');
-    num.className = 'promise__num';
-    num.setAttribute('aria-hidden', 'true');
-    num.textContent = item.number;
-
-    const content = document.createElement('div');
-    content.className = 'promise__content';
+    li.className = 'spec-trio__item';
 
     const h3 = document.createElement('h3');
-    h3.className = 'promise__title';
+    h3.className = 'spec-trio__title';
     h3.textContent = item.title;
 
     const p = document.createElement('p');
-    p.className = 'promise__body';
+    p.className = 'spec-trio__body';
     p.textContent = item.body;
 
-    content.append(h3, p);
-    li.append(num, content);
+    li.append(h3, p);
     list.appendChild(li);
   });
 }
@@ -108,105 +194,108 @@ function renderHubs(copy) {
   if (!grid) return;
   grid.innerHTML = '';
 
-  copy.passport.hubs.forEach((hub) => {
+  copy.community.hubs.forEach((hub, idx) => {
+    const enCity = CONTENT.en.community.hubs[idx]?.city || hub.city;
     const li = document.createElement('li');
-    li.className = `hub-item hub-item--${hub.state}`;
 
-    const top = document.createElement('div');
-    top.className = 'hub-item__top';
+    const btn = document.createElement('button');
+    btn.className = `circuit-tile circuit-tile--${hub.state}`;
+    btn.type = 'button';
+    btn.setAttribute('data-open-dialog', 'player');
+    btn.setAttribute('data-city', enCity);
+
+    const cue = document.createElementNS(SVG_NS, 'svg');
+    cue.setAttribute('class', 'circuit-tile__cue');
+    cue.setAttribute('width', '12');
+    cue.setAttribute('height', '12');
+    cue.setAttribute('viewBox', '0 0 16 16');
+    cue.setAttribute('fill', 'none');
+    cue.setAttribute('aria-hidden', 'true');
+    const cuePath = document.createElementNS(SVG_NS, 'path');
+    cuePath.setAttribute('d', 'M5 3.5h7.5V11M12.5 3.5L3.5 12.5');
+    cuePath.setAttribute('stroke', 'currentColor');
+    cuePath.setAttribute('stroke-width', '1.75');
+    cuePath.setAttribute('stroke-linecap', 'round');
+    cuePath.setAttribute('stroke-linejoin', 'round');
+    cue.appendChild(cuePath);
 
     const code = document.createElement('span');
-    code.className = 'hub-item__code';
+    code.className = 'circuit-tile__code';
     code.textContent = hub.code;
 
-    const state = document.createElement('span');
-    state.className = 'hub-item__state';
-    state.textContent = hub.status;
-
-    top.append(code, state);
-
-    const city = document.createElement('p');
-    city.className = 'hub-item__city';
+    const city = document.createElement('span');
+    city.className = 'circuit-tile__city';
     city.textContent = hub.city;
 
-    const country = document.createElement('p');
-    country.className = 'hub-item__country';
-    country.textContent = hub.country;
+    const status = document.createElement('span');
+    status.className = 'circuit-tile__status';
+    status.textContent = hub.status;
 
-    const note = document.createElement('p');
-    note.className = 'hub-item__note';
+    const note = document.createElement('span');
+    note.className = 'circuit-tile__note';
     note.textContent = hub.note;
 
-    li.append(top, city, country, note);
+    btn.append(cue, code, city, status, note);
+    li.appendChild(btn);
     grid.appendChild(li);
   });
 }
 
 function renderShowdowns(copy) {
-  const cols = copy.showdowns.columns;
-  Object.entries(cols).forEach(([key, label]) => {
-    const th = document.querySelector(`[data-col="${key}"]`);
-    if (th) th.textContent = label;
-  });
-
   document.querySelectorAll('[data-scoreboard-link]').forEach((a) => {
     a.setAttribute('href', copy.showdowns.appUrl || SITE_CONFIG.scoreboardUrl);
   });
 
-  const tbody = document.getElementById('showdowns-tbody');
-  if (!tbody) return;
-  tbody.innerHTML = '';
-
-  const rowCityDefaults = {
-    'kl-weekly': 'Kuala Lumpur',
-    'mdn-launch': 'Medan',
-    'sea-open': 'Bali',
-  };
+  const list = document.getElementById('showdowns-list');
+  if (!list) return;
+  list.innerHTML = '';
 
   const statusClasses = {
-    'kl-weekly': 'status-tag--live',
-    'mdn-launch': 'status-tag--next',
-    'sea-open': 'status-tag--planned',
+    'kl-weekly': 'status-pill--live',
+    'mdn-launch': 'status-pill--next',
+    'sea-open': 'status-pill--planned',
   };
 
   copy.showdowns.rows.forEach((row) => {
-    const tr = document.createElement('tr');
-    tr.setAttribute('data-row-id', row.id);
+    const li = document.createElement('li');
+    li.className = 'event-row';
 
-    const tdCity = document.createElement('td');
-    tdCity.className = 'schedule-cell--city';
-    tdCity.setAttribute('data-label', cols.city);
-    tdCity.textContent = row.city;
+    const main = document.createElement('div');
+    main.className = 'event-row__main';
 
-    const tdSession = document.createElement('td');
-    tdSession.className = 'schedule-cell--session';
-    tdSession.setAttribute('data-label', cols.session);
-    tdSession.textContent = row.session;
+    const city = document.createElement('p');
+    city.className = 'event-row__city';
+    city.textContent = row.city;
 
-    const tdFormat = document.createElement('td');
-    tdFormat.setAttribute('data-label', cols.format);
-    tdFormat.textContent = row.format;
+    const session = document.createElement('p');
+    session.className = 'event-row__session';
+    session.textContent = row.session;
 
-    const tdStatus = document.createElement('td');
-    tdStatus.setAttribute('data-label', cols.status);
+    main.append(city, session);
+
+    const format = document.createElement('p');
+    format.className = 'event-row__format';
+    format.textContent = row.format;
+
+    const statusWrap = document.createElement('div');
+    statusWrap.className = 'event-row__status';
     const badge = document.createElement('span');
-    badge.className = `status-tag ${statusClasses[row.id] || 'status-tag--planned'}`;
+    badge.className = `status-pill ${statusClasses[row.id] || 'status-pill--planned'}`;
     badge.textContent = row.status;
-    tdStatus.appendChild(badge);
+    statusWrap.appendChild(badge);
 
-    const tdAction = document.createElement('td');
-    tdAction.className = 'schedule-cell--action';
-    tdAction.setAttribute('data-label', cols.action);
+    const actionWrap = document.createElement('div');
+    actionWrap.className = 'event-row__action';
     const btn = document.createElement('button');
-    btn.className = 'btn btn--quiet btn--sm';
+    btn.className = 'btn btn--secondary btn--sm';
     btn.type = 'button';
     btn.setAttribute('data-open-dialog', row.mode || 'player');
-    btn.setAttribute('data-city', rowCityDefaults[row.id] || 'Kuala Lumpur');
+    btn.setAttribute('data-city', row.presetCity || 'Kuala Lumpur');
     btn.textContent = row.actionLabel;
-    tdAction.appendChild(btn);
+    actionWrap.appendChild(btn);
 
-    tr.append(tdCity, tdSession, tdFormat, tdStatus, tdAction);
-    tbody.appendChild(tr);
+    li.append(main, format, statusWrap, actionWrap);
+    list.appendChild(li);
   });
 }
 
@@ -217,14 +306,14 @@ function renderStayHighlights(copy) {
 
   copy.stay.highlights.forEach((item) => {
     const li = document.createElement('li');
-    li.className = 'stay-highlight';
+    li.className = 'spec-trio__item';
 
     const h3 = document.createElement('h3');
-    h3.className = 'stay-highlight__title';
+    h3.className = 'spec-trio__title';
     h3.textContent = item.title;
 
     const p = document.createElement('p');
-    p.className = 'stay-highlight__body';
+    p.className = 'spec-trio__body';
     p.textContent = item.body;
 
     li.append(h3, p);
@@ -250,9 +339,9 @@ function renderModalCopy(copy) {
   if (playerCity) {
     const selectedValue = playerCity.value;
     playerCity.innerHTML = '';
-    copy.passport.hubs.forEach((hub, idx) => {
+    copy.community.hubs.forEach((hub, idx) => {
       const opt = document.createElement('option');
-      const enCity = CONTENT.en.passport.hubs[idx]?.city || hub.city;
+      const enCity = CONTENT.en.community.hubs[idx]?.city || hub.city;
       opt.value = enCity;
       opt.textContent = hub.city;
       if (enCity === selectedValue) opt.selected = true;
@@ -270,7 +359,7 @@ function renderModalCopy(copy) {
 
   const partnerCity = document.getElementById('partner-city');
   if (partnerCity && partnerCity.dataset.dirty !== 'true') {
-    partnerCity.value = copy.passport.hubs[0]?.city || CONTENT.en.passport.hubs[0].city;
+    partnerCity.value = copy.community.hubs[0]?.city || CONTENT.en.community.hubs[0].city;
   }
 
   const partnerSelect = document.getElementById('partner-type');
@@ -330,12 +419,12 @@ function applyLanguage(lang) {
   });
 
   renderNav(copy);
-  renderCityStrip(copy);
   renderPromises(copy);
   renderHubs(copy);
   renderShowdowns(copy);
   renderStayHighlights(copy);
   renderModalCopy(copy);
+  renderVideoButtonState();
 
   try {
     window.localStorage.setItem(STORAGE_KEY, currentLang);
@@ -375,7 +464,7 @@ function clearFormMessages(formId) {
   const help = form.querySelector('[aria-live]');
   if (help) {
     help.textContent = '';
-    help.classList.remove('dialog-form__help--ok');
+    help.classList.remove('sheet-form__help--ok');
   }
 }
 
@@ -432,7 +521,6 @@ function initDialog() {
   });
 
   dialog.addEventListener('close', () => {
-    // Read and reset returnValue per Modern Web Guidance.
     const _returnValue = dialog.returnValue;
     dialog.returnValue = '';
     if (lastTrigger && typeof lastTrigger.focus === 'function') {
@@ -467,7 +555,7 @@ function initDialog() {
     });
   }
 
-  // Accessible tab switching with arrow keys.
+  // Accessible segmented tab switching with arrow keys.
   const tabList = dialog.querySelector('[role="tablist"]');
   if (tabList) {
     const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
@@ -529,7 +617,7 @@ function initDialog() {
       const name = nameInput.value.trim();
       if (!name) {
         nameInput.setAttribute('aria-invalid', 'true');
-        help.classList.remove('dialog-form__help--ok');
+        help.classList.remove('sheet-form__help--ok');
         help.textContent = copy.modal.validationError;
         nameInput.focus();
         return;
@@ -543,7 +631,7 @@ function initDialog() {
         wantsStay: stayInput.checked,
       });
       const url = buildWhatsAppUrl(message);
-      help.classList.add('dialog-form__help--ok');
+      help.classList.add('sheet-form__help--ok');
       help.textContent = copy.modal.fallbackNotice;
       showFallbackLink('player-fallback', url);
       window.open(url, '_blank', 'noopener,noreferrer');
@@ -580,7 +668,7 @@ function initDialog() {
       });
 
       if (firstInvalid) {
-        help.classList.remove('dialog-form__help--ok');
+        help.classList.remove('sheet-form__help--ok');
         help.textContent = copy.modal.validationError;
         firstInvalid.focus();
         return;
@@ -593,7 +681,7 @@ function initDialog() {
         inquiryType: typeInput.value,
       });
       const url = buildWhatsAppUrl(message);
-      help.classList.add('dialog-form__help--ok');
+      help.classList.add('sheet-form__help--ok');
       help.textContent = copy.modal.fallbackNotice;
       showFallbackLink('partner-fallback', url);
       window.open(url, '_blank', 'noopener,noreferrer');
@@ -617,4 +705,5 @@ function initLanguageToggle() {
 
 applyLanguage(currentLang);
 initLanguageToggle();
+initHeroVideo();
 initDialog();
