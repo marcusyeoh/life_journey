@@ -1,5 +1,5 @@
 /**
- * Pickle Pass Asia bilingual content store (EN + ZH).
+ * Pickle Pass Asia content store (English).
  * Direction: Apple.com Marcom Interactive.
  * Locked to Al Ries positioning, split-checkout club compliance,
  * strict public privacy, and original bespoke visual assets.
@@ -15,8 +15,7 @@ export const SITE_CONFIG = {
    * With empty string, https://wa.me/?text=... opens WhatsApp pre-filled so the sender selects the recipient.
    */
   whatsappNumber: '',
-  defaultLang: 'en',
-  supportedLangs: ['en', 'zh'],
+  lang: 'en',
   assets: {
     heroPoster: './assets/hero-court-poster.jpg',
     heroVideo: './assets/hero-court-loop.mp4',
@@ -41,11 +40,6 @@ export const CONTENT = {
         { id: 'stay', label: 'Play & Stay', href: '#stay' },
         { id: 'partner', label: 'Partner', href: '#partner' },
       ],
-      langToggle: {
-        enLabel: 'EN',
-        zhLabel: '中文',
-        ariaLabel: 'Switch language',
-      },
       cta: 'Join a Showdown',
     },
     hero: {
@@ -254,235 +248,6 @@ export const CONTENT = {
       },
       validationError: 'Please fill in the required fields before opening WhatsApp.',
       fallbackNotice: 'WhatsApp opens with your pre-filled message ready to send.',
-    },
-  },
-  zh: {
-    meta: {
-      title: 'Pickle Pass Asia 亚洲跨城匹克球旅居俱乐部',
-      description: '每周金银铜公平赛制，赢一场免费踢馆亚洲五大城市，另有会员价 KLCC 天际泳池套房。',
-      skipToContent: '跳至正文',
-    },
-    nav: {
-      brand: 'Pickle Pass Asia',
-      links: [
-        { id: 'passport', label: '通行证', href: '#passport' },
-        { id: 'showdowns', label: '周赛', href: '#showdowns' },
-        { id: 'stay', label: '打球与住宿', href: '#stay' },
-        { id: 'partner', label: '合作', href: '#partner' },
-      ],
-      langToggle: {
-        enLabel: 'EN',
-        zhLabel: '中文',
-        ariaLabel: '切换语言',
-      },
-      cta: '报名周赛',
-    },
-    hero: {
-      headline: '亚洲跨城\n匹克球旅居俱乐部',
-      subtitle: '每周公平分组赛，赢一场即可免费踢馆五大城市。',
-      primaryCta: '报名周赛',
-      secondaryCta: '俱乐部合作',
-      imageAlt: '东南亚匹克球选手手持哑光碳纤球拍在蓝灰色户外球场专注准备接球，背景为清水混凝土、柚木格栅与深色热带绿植',
-      videoControls: {
-        pause: '暂停背景视频',
-        play: '播放背景视频',
-      },
-    },
-    passport: {
-      id: 'passport',
-      heading: '冠军通行证',
-      lead: '赢一场，免费踢馆亚洲五大城市。',
-      imageAlt: '纤薄拉丝深钛色俱乐部通行卡搭配国际橙编织挂绳，静置于微瑕碳纤维球拍与白色匹克球旁的洞石台面',
-      promises: [
-        {
-          title: '每周俱乐部对抗赛',
-          body: 'AI DUPR 分级，匹配公平的金、银、铜组别。',
-        },
-        {
-          title: '免费踢馆五大城市',
-          body: '冠军可获合作站点免费踢馆资格。',
-        },
-        {
-          title: '会员价 KLCC 住宿',
-          body: '球局与住宿向各合作方分别直付。',
-        },
-      ],
-    },
-    community: {
-      id: 'community',
-      heading: '每周俱乐部对抗赛',
-      body: '吉隆坡主站：Pickle Pass × Life Journey，每周四开打。',
-      imageAlt: '两位东南亚球手在阳光下的蓝色户外球场球网旁自然微笑同行，背后是柚木格栅与热带棕榈',
-      hubs: [
-        {
-          code: 'KL',
-          city: '吉隆坡',
-          status: '每周四',
-          note: 'Life Journey',
-          state: 'home',
-        },
-        {
-          code: 'MDN',
-          city: '棉兰',
-          status: '下一站上线',
-          note: '即将开放',
-          state: 'next',
-        },
-        {
-          code: 'DPS',
-          city: '巴厘岛',
-          status: '合作站点',
-          note: '待公布',
-          state: 'planned',
-        },
-        {
-          code: 'BKK',
-          city: '曼谷',
-          status: '合作站点',
-          note: '待公布',
-          state: 'planned',
-        },
-        {
-          code: 'CNX',
-          city: '清迈',
-          status: '合作站点',
-          note: '待公布',
-          state: 'planned',
-        },
-      ],
-    },
-    showdowns: {
-      id: 'showdowns',
-      heading: '近期俱乐部周赛',
-      appLinkLabel: '实时计分板',
-      appUrl: '/',
-      rows: [
-        {
-          id: 'kl-weekly',
-          city: '吉隆坡',
-          presetCity: 'Kuala Lumpur',
-          session: 'Pickle Pass × Life Journey',
-          format: '金、银、铜实力分组',
-          status: '每周四',
-          actionLabel: '预约席位',
-          mode: 'player',
-        },
-        {
-          id: 'mdn-launch',
-          city: '棉兰',
-          presetCity: 'Medan',
-          session: '棉兰俱乐部对抗赛',
-          format: '混双循环赛',
-          status: '下一站上线',
-          actionLabel: '加入候补',
-          mode: 'player',
-        },
-        {
-          id: 'sea-open',
-          city: '巴厘岛、曼谷、清迈',
-          presetCity: 'Bali',
-          session: '合作俱乐部交流赛',
-          format: '冠军通行证免费踢馆',
-          status: '排期待公布',
-          actionLabel: '登记意向',
-          mode: 'player',
-        },
-      ],
-    },
-    stay: {
-      id: 'stay',
-      heading: '会员价打球与住宿',
-      body: 'KLCC 天际泳池套房及合作酒店直享会员优选价。',
-      imageAlt: '柔和薄雾与微风涟漪下的高空无边际泳池，玄武岩池边与柚木躺椅远眺吉隆坡双子塔天际线',
-      highlights: [
-        {
-          title: 'KLCC 天际泳池三房套房',
-          body: '适合跨城战队结伴入住。',
-        },
-        {
-          title: '合作城市酒店',
-          body: '各城市站点直享会员房价。',
-        },
-        {
-          title: '分开结账原则',
-          body: '球局与住宿费用分开直付。',
-        },
-      ],
-      complianceNote: '纯体育俱乐部社群，住宿由会员向独立合作方直接预订。',
-    },
-    partner: {
-      id: 'partner',
-      heading: '申请合作站点或企业杯',
-      body: '加入五大城市俱乐部联盟，或在吉隆坡定制企业匹克球杯赛。',
-      primaryCta: '俱乐部合作',
-      secondaryCta: '企业杯咨询',
-    },
-    footer: {
-      brand: 'Pickle Pass Asia',
-      category: '亚洲跨城匹克球旅居俱乐部',
-      homeSeries: '吉隆坡主站：Pickle Pass × Life Journey',
-      scoreboardLabel: '实时计分板',
-      contactLabel: 'WhatsApp 联络处',
-      links: [
-        { label: '通行证', href: '#passport' },
-        { label: '周赛', href: '#showdowns' },
-        { label: '打球与住宿', href: '#stay' },
-        { label: '合作', href: '#partner' },
-      ],
-      legal: '所有球局报名与合作住宿均采用分开预订与直付。',
-      credit: 'Pickle Pass Asia 原创定制视觉素材。',
-    },
-    modal: {
-      closeLabel: '关闭',
-      tabs: {
-        player: '报名周赛',
-        partner: '俱乐部合作或企业杯',
-      },
-      player: {
-        title: '预约席位',
-        intro: '通过 WhatsApp 发送您的信息以确认分组席位。',
-        nameLabel: '姓名',
-        namePlaceholder: '请输入姓名',
-        cityLabel: '意向城市站点',
-        duprLabel: '水平或 DUPR',
-        duprPlaceholder: '例：3.5 或银组',
-        stayLabel: '同时咨询会员价 KLCC 住宿（分开预订）',
-        submitLabel: '打开 WhatsApp 发送',
-        messageTemplate: ({ name, city, dupr, wantsStay }) =>
-          [
-            '您好 Pickle Pass Asia，我想报名每周俱乐部对抗赛。',
-            `姓名：${name}`,
-            `意向站点：${city}`,
-            `水平 / DUPR：${dupr || '待确认'}`,
-            `咨询会员价 KLCC 套房（分开预订）：${wantsStay ? '是' : '否'}`,
-          ].join('\n'),
-      },
-      partner: {
-        title: '商务合作',
-        intro: '请填写您的俱乐部、酒店或企业活动信息。',
-        nameLabel: '联系人',
-        namePlaceholder: '请输入姓名',
-        orgLabel: '俱乐部、酒店或公司',
-        orgPlaceholder: '请输入名称',
-        cityLabel: '所在城市',
-        inquiryTypeLabel: '合作类型',
-        inquiryTypes: [
-          '合作俱乐部站点',
-          '企业杯赛事',
-          '合作酒店住宿',
-        ],
-        submitLabel: '打开 WhatsApp 发送',
-        messageTemplate: ({ name, org, city, inquiryType }) =>
-          [
-            '您好 Pickle Pass Asia，我想洽谈合作。',
-            `联系人：${name}`,
-            `单位：${org}`,
-            `城市：${city}`,
-            `类型：${inquiryType}`,
-          ].join('\n'),
-      },
-      validationError: '请先填写必填项后再打开 WhatsApp。',
-      fallbackNotice: '点击后将打开 WhatsApp 并预填咨询内容。',
     },
   },
 };
