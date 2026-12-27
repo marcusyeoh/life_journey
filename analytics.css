@@ -1452,6 +1452,194 @@ header.app-bar {
   font-variant-numeric: tabular-nums;
 }
 
+/* Best Recording Tips Disclosure */
+.recording-tips-disclosure {
+  display: block;
+  margin: -6px 0 18px;
+}
+
+.recording-tips-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 9px 14px;
+  border-radius: 14px;
+  background: var(--surface-high);
+  border: 1px solid var(--border-gloss);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.recording-tips-summary::-webkit-details-marker,
+.recording-tips-summary::marker {
+  display: none;
+  content: '';
+}
+
+.recording-tips-summary:hover {
+  border-color: var(--border-gloss-hover);
+}
+
+.recording-tips-summary-left,
+.recording-tips-summary-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.recording-tips-summary-left .material-symbols-outlined {
+  font-size: 18px;
+  color: var(--neon);
+}
+
+.recording-tips-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.recording-tips-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.recording-tips-chevron {
+  font-size: 20px;
+  color: var(--text-secondary);
+  transition: rotate 0.2s ease;
+}
+
+.recording-tips-disclosure[open] .recording-tips-chevron {
+  rotate: 180deg;
+}
+
+.recording-tips-disclosure::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.recording-tips-disclosure:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .recording-tips-disclosure::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.25s;
+    transition-timing-function: ease-in-out;
+    transition-behavior: allow-discrete;
+  }
+}
+
+.recording-tips-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.recording-tip-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  background: var(--surface-high);
+  border: 1px solid var(--border-gloss);
+}
+
+.recording-tip-item .material-symbols-outlined {
+  font-size: 19px;
+  color: var(--neon);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.recording-tip-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+
+.recording-tip-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+[data-theme="light"] .recording-tips-summary,
+[data-theme="light"] .recording-tip-item {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.10);
+}
+
+[data-theme="light"] .recording-tips-summary:hover {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.20);
+}
+
+[data-theme="light"] .recording-tips-pill {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.10);
+  color: #475569;
+}
+
+/* Post-analysis Quality Tip Bar */
+.result-quality-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.result-quality-tip .material-symbols-outlined {
+  color: #f59e0b;
+  font-size: 19px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.result-quality-tip-text {
+  color: var(--text-secondary);
+}
+
+[data-theme="light"] .result-quality-tip {
+  background: rgba(245, 158, 11, 0.09);
+  border-color: rgba(217, 119, 6, 0.28);
+}
+
+[data-theme="light"] .result-quality-tip .material-symbols-outlined {
+  color: #b45309;
+}
+
+[data-theme="light"] .result-quality-tip-text {
+  color: #78350f;
+}
+
+@media (max-width: 680px) {
+  .recording-tips-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 [data-theme="light"] .highlights-savings-pill {
   background: rgba(5, 150, 105, 0.10);
   border-color: rgba(5, 150, 105, 0.30);
