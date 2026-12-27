@@ -57,7 +57,7 @@ export const CONTENT = {
       id: 'passport',
       heading: 'Winner’s Passport',
       lead: 'Win once. Play free across five Asian cities.',
-      imageAlt: 'Slim brushed dark-titanium club pass card with thin international-orange woven nylon cord loop resting beside a lightly used raw carbon-fiber paddle and scuffed white perforated ball on raw honed travertine',
+      imageAlt: 'Deep-navy pebble-leather passport sleeve with debossed diamond-court emblem and brushed dark-titanium pass card accented in international orange, resting beside a matte carbon-fiber paddle edge and optic-yellow perforated pickleball on honed limestone',
       promises: [
         {
           title: 'Weekly club showdowns',
