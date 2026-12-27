@@ -53,7 +53,7 @@ export const CONTENT = {
       subtitle: 'Win free play across five cities at weekly club showdowns.',
       primaryCta: 'Join a Showdown',
       secondaryCta: 'Partner Your Club',
-      imageAlt: 'Single athletic pickleball player slicing a crisp kitchen volley on a blue outdoor court framed by shaded tropical foliage and dark architectural concrete in morning light',
+      imageAlt: 'Southeast Asian pickleball player poised in a focused receiving ready stance with a matte carbon paddle on a weathered blue outdoor court framed by concrete, teak louvers, and dark tropical foliage',
       videoControls: {
         pause: 'Pause background video',
         play: 'Play background video',
@@ -282,7 +282,7 @@ export const CONTENT = {
       subtitle: '每周公平分组赛，赢一场即可免费踢馆五大城市。',
       primaryCta: '报名周赛',
       secondaryCta: '俱乐部合作',
-      imageAlt: '清晨自然光下，一位匹克球选手在蓝色户外球场切球截击，背景为深色热带绿植与清水混凝土墙面',
+      imageAlt: '东南亚匹克球选手手持哑光碳纤球拍在蓝灰色户外球场专注准备接球，背景为清水混凝土、柚木格栅与深色热带绿植',
       videoControls: {
         pause: '暂停背景视频',
         play: '播放背景视频',
