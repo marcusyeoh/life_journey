@@ -38,13 +38,12 @@ function buildWhatsAppUrl(message) {
 function renderVideoButtonState() {
   const toggleBtn = document.getElementById('hero-video-toggle');
   const iconSvg = document.getElementById('hero-video-icon');
-  const labelEl = document.getElementById('hero-video-label');
   const copy = CONTENT[currentLang]?.hero?.videoControls;
-  if (!toggleBtn || !iconSvg || !labelEl || !copy) return;
+  if (!toggleBtn || !iconSvg || !copy) return;
 
   const isPaused = videoUserPaused || videoReducedMotion;
   toggleBtn.setAttribute('aria-pressed', String(isPaused));
-  labelEl.textContent = isPaused ? copy.play : copy.pause;
+  toggleBtn.setAttribute('aria-label', isPaused ? copy.play : copy.pause);
 
   iconSvg.innerHTML = '';
   if (isPaused) {
@@ -134,48 +133,6 @@ function initHeroVideo() {
   syncHeroVideoPlayback();
 }
 
-function renderTicker(copy) {
-  const strip = document.getElementById('ticker-strip');
-  if (strip && copy.ticker?.ariaLabel) {
-    strip.setAttribute('aria-label', copy.ticker.ariaLabel);
-  }
-
-  const list = document.getElementById('ticker-list');
-  if (!list || !copy.ticker?.items) return;
-  list.innerHTML = '';
-
-  copy.ticker.items.forEach((item) => {
-    const li = document.createElement('li');
-    li.className = 'ticker-strip__item';
-
-    const a = document.createElement('a');
-    a.className = 'ticker-strip__link';
-    if (item.tone === 'home') a.classList.add('ticker-strip__link--home');
-    if (item.tone === 'next') a.classList.add('ticker-strip__link--next');
-    a.href = item.href;
-
-    const code = document.createElement('span');
-    code.className = 'ticker-strip__code';
-    code.textContent = item.code;
-
-    const label = document.createElement('span');
-    label.className = 'ticker-strip__label';
-    label.textContent = item.label;
-
-    a.append(code, label);
-
-    if (item.status) {
-      const status = document.createElement('span');
-      status.className = 'ticker-strip__status';
-      status.textContent = item.status;
-      a.appendChild(status);
-    }
-
-    li.appendChild(a);
-    list.appendChild(li);
-  });
-}
-
 function renderNav(copy) {
   copy.nav.links.forEach((link) => {
     const navAnchor = document.querySelector(`[data-nav-id="${link.id}"]`);
@@ -217,14 +174,14 @@ function renderPromises(copy) {
 
   copy.passport.promises.forEach((item) => {
     const li = document.createElement('li');
-    li.className = 'spec-ledger__item';
+    li.className = 'spec-trio__item';
 
     const h3 = document.createElement('h3');
-    h3.className = 'spec-ledger__title';
+    h3.className = 'spec-trio__title';
     h3.textContent = item.title;
 
     const p = document.createElement('p');
-    p.className = 'spec-ledger__body';
+    p.className = 'spec-trio__body';
     p.textContent = item.body;
 
     li.append(h3, p);
@@ -237,101 +194,108 @@ function renderHubs(copy) {
   if (!grid) return;
   grid.innerHTML = '';
 
-  copy.community.hubs.forEach((hub) => {
+  copy.community.hubs.forEach((hub, idx) => {
+    const enCity = CONTENT.en.community.hubs[idx]?.city || hub.city;
     const li = document.createElement('li');
-    li.className = `circuit-tile circuit-tile--${hub.state}`;
 
-    const top = document.createElement('div');
-    top.className = 'circuit-tile__top';
+    const btn = document.createElement('button');
+    btn.className = `circuit-tile circuit-tile--${hub.state}`;
+    btn.type = 'button';
+    btn.setAttribute('data-open-dialog', 'player');
+    btn.setAttribute('data-city', enCity);
+
+    const cue = document.createElementNS(SVG_NS, 'svg');
+    cue.setAttribute('class', 'circuit-tile__cue');
+    cue.setAttribute('width', '12');
+    cue.setAttribute('height', '12');
+    cue.setAttribute('viewBox', '0 0 16 16');
+    cue.setAttribute('fill', 'none');
+    cue.setAttribute('aria-hidden', 'true');
+    const cuePath = document.createElementNS(SVG_NS, 'path');
+    cuePath.setAttribute('d', 'M5 3.5h7.5V11M12.5 3.5L3.5 12.5');
+    cuePath.setAttribute('stroke', 'currentColor');
+    cuePath.setAttribute('stroke-width', '1.75');
+    cuePath.setAttribute('stroke-linecap', 'round');
+    cuePath.setAttribute('stroke-linejoin', 'round');
+    cue.appendChild(cuePath);
 
     const code = document.createElement('span');
     code.className = 'circuit-tile__code';
     code.textContent = hub.code;
 
+    const city = document.createElement('span');
+    city.className = 'circuit-tile__city';
+    city.textContent = hub.city;
+
     const status = document.createElement('span');
     status.className = 'circuit-tile__status';
     status.textContent = hub.status;
 
-    top.append(code, status);
-
-    const city = document.createElement('p');
-    city.className = 'circuit-tile__city';
-    city.textContent = hub.city;
-
-    const note = document.createElement('p');
+    const note = document.createElement('span');
     note.className = 'circuit-tile__note';
     note.textContent = hub.note;
 
-    li.append(top, city, note);
+    btn.append(cue, code, city, status, note);
+    li.appendChild(btn);
     grid.appendChild(li);
   });
 }
 
 function renderShowdowns(copy) {
-  const cols = copy.showdowns.columns;
-  Object.entries(cols).forEach(([key, label]) => {
-    const th = document.querySelector(`[data-col="${key}"]`);
-    if (th) th.textContent = label;
-  });
-
   document.querySelectorAll('[data-scoreboard-link]').forEach((a) => {
     a.setAttribute('href', copy.showdowns.appUrl || SITE_CONFIG.scoreboardUrl);
   });
 
-  const tbody = document.getElementById('showdowns-tbody');
-  if (!tbody) return;
-  tbody.innerHTML = '';
-
-  const rowCityDefaults = {
-    'kl-weekly': 'Kuala Lumpur',
-    'mdn-launch': 'Medan',
-    'sea-open': 'Bali',
-  };
+  const list = document.getElementById('showdowns-list');
+  if (!list) return;
+  list.innerHTML = '';
 
   const statusClasses = {
-    'kl-weekly': 'status-tag--live',
-    'mdn-launch': 'status-tag--next',
-    'sea-open': 'status-tag--planned',
+    'kl-weekly': 'status-pill--live',
+    'mdn-launch': 'status-pill--next',
+    'sea-open': 'status-pill--planned',
   };
 
   copy.showdowns.rows.forEach((row) => {
-    const tr = document.createElement('tr');
-    tr.setAttribute('data-row-id', row.id);
+    const li = document.createElement('li');
+    li.className = 'event-row';
 
-    const tdCity = document.createElement('td');
-    tdCity.className = 'schedule-cell--city';
-    tdCity.setAttribute('data-label', cols.city);
-    tdCity.textContent = row.city;
+    const main = document.createElement('div');
+    main.className = 'event-row__main';
 
-    const tdSession = document.createElement('td');
-    tdSession.className = 'schedule-cell--session';
-    tdSession.setAttribute('data-label', cols.session);
-    tdSession.textContent = row.session;
+    const city = document.createElement('p');
+    city.className = 'event-row__city';
+    city.textContent = row.city;
 
-    const tdFormat = document.createElement('td');
-    tdFormat.setAttribute('data-label', cols.format);
-    tdFormat.textContent = row.format;
+    const session = document.createElement('p');
+    session.className = 'event-row__session';
+    session.textContent = row.session;
 
-    const tdStatus = document.createElement('td');
-    tdStatus.setAttribute('data-label', cols.status);
+    main.append(city, session);
+
+    const format = document.createElement('p');
+    format.className = 'event-row__format';
+    format.textContent = row.format;
+
+    const statusWrap = document.createElement('div');
+    statusWrap.className = 'event-row__status';
     const badge = document.createElement('span');
-    badge.className = `status-tag ${statusClasses[row.id] || 'status-tag--planned'}`;
+    badge.className = `status-pill ${statusClasses[row.id] || 'status-pill--planned'}`;
     badge.textContent = row.status;
-    tdStatus.appendChild(badge);
+    statusWrap.appendChild(badge);
 
-    const tdAction = document.createElement('td');
-    tdAction.className = 'schedule-cell--action';
-    tdAction.setAttribute('data-label', cols.action);
+    const actionWrap = document.createElement('div');
+    actionWrap.className = 'event-row__action';
     const btn = document.createElement('button');
-    btn.className = 'btn btn--quiet btn--sm';
+    btn.className = 'btn btn--secondary btn--sm';
     btn.type = 'button';
     btn.setAttribute('data-open-dialog', row.mode || 'player');
-    btn.setAttribute('data-city', rowCityDefaults[row.id] || 'Kuala Lumpur');
+    btn.setAttribute('data-city', row.presetCity || 'Kuala Lumpur');
     btn.textContent = row.actionLabel;
-    tdAction.appendChild(btn);
+    actionWrap.appendChild(btn);
 
-    tr.append(tdCity, tdSession, tdFormat, tdStatus, tdAction);
-    tbody.appendChild(tr);
+    li.append(main, format, statusWrap, actionWrap);
+    list.appendChild(li);
   });
 }
 
@@ -342,14 +306,14 @@ function renderStayHighlights(copy) {
 
   copy.stay.highlights.forEach((item) => {
     const li = document.createElement('li');
-    li.className = 'stay-highlight';
+    li.className = 'spec-trio__item';
 
     const h3 = document.createElement('h3');
-    h3.className = 'stay-highlight__title';
+    h3.className = 'spec-trio__title';
     h3.textContent = item.title;
 
     const p = document.createElement('p');
-    p.className = 'stay-highlight__body';
+    p.className = 'spec-trio__body';
     p.textContent = item.body;
 
     li.append(h3, p);
@@ -454,7 +418,6 @@ function applyLanguage(lang) {
     }
   });
 
-  renderTicker(copy);
   renderNav(copy);
   renderPromises(copy);
   renderHubs(copy);
@@ -501,7 +464,7 @@ function clearFormMessages(formId) {
   const help = form.querySelector('[aria-live]');
   if (help) {
     help.textContent = '';
-    help.classList.remove('dialog-form__help--ok');
+    help.classList.remove('sheet-form__help--ok');
   }
 }
 
@@ -592,7 +555,7 @@ function initDialog() {
     });
   }
 
-  // Accessible tab switching with arrow keys.
+  // Accessible segmented tab switching with arrow keys.
   const tabList = dialog.querySelector('[role="tablist"]');
   if (tabList) {
     const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
@@ -654,7 +617,7 @@ function initDialog() {
       const name = nameInput.value.trim();
       if (!name) {
         nameInput.setAttribute('aria-invalid', 'true');
-        help.classList.remove('dialog-form__help--ok');
+        help.classList.remove('sheet-form__help--ok');
         help.textContent = copy.modal.validationError;
         nameInput.focus();
         return;
@@ -668,7 +631,7 @@ function initDialog() {
         wantsStay: stayInput.checked,
       });
       const url = buildWhatsAppUrl(message);
-      help.classList.add('dialog-form__help--ok');
+      help.classList.add('sheet-form__help--ok');
       help.textContent = copy.modal.fallbackNotice;
       showFallbackLink('player-fallback', url);
       window.open(url, '_blank', 'noopener,noreferrer');
@@ -705,7 +668,7 @@ function initDialog() {
       });
 
       if (firstInvalid) {
-        help.classList.remove('dialog-form__help--ok');
+        help.classList.remove('sheet-form__help--ok');
         help.textContent = copy.modal.validationError;
         firstInvalid.focus();
         return;
@@ -718,7 +681,7 @@ function initDialog() {
         inquiryType: typeInput.value,
       });
       const url = buildWhatsAppUrl(message);
-      help.classList.add('dialog-form__help--ok');
+      help.classList.add('sheet-form__help--ok');
       help.textContent = copy.modal.fallbackNotice;
       showFallbackLink('partner-fallback', url);
       window.open(url, '_blank', 'noopener,noreferrer');

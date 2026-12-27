@@ -1,6 +1,6 @@
 /**
  * Pickle Pass Asia bilingual content store (EN + ZH).
- * Direction: Apple Watch Ultra Hybrid Keynote.
+ * Direction: Apple.com Marcom Interactive.
  * Locked to Al Ries positioning, split-checkout club compliance,
  * strict public privacy, and original bespoke visual assets.
  */
@@ -33,16 +33,6 @@ export const CONTENT = {
       description: 'Asia’s Play & Stay Club. Weekly club showdowns across five Asian cities with member-rate KLCC stays.',
       skipToContent: 'Skip to content',
     },
-    ticker: {
-      ariaLabel: 'Five city circuit',
-      items: [
-        { code: 'KL', label: 'Home Hub', status: 'Weekly Thu', href: '#community', tone: 'home' },
-        { code: 'MDN', label: 'Medan', status: 'Next', href: '#community', tone: 'next' },
-        { code: 'DPS', label: 'Bali', status: '', href: '#community', tone: 'planned' },
-        { code: 'BKK', label: 'Bangkok', status: '', href: '#community', tone: 'planned' },
-        { code: 'CNX', label: 'Chiang Mai', status: '', href: '#community', tone: 'planned' },
-      ],
-    },
     nav: {
       brand: 'Pickle Pass Asia',
       links: [
@@ -59,31 +49,32 @@ export const CONTENT = {
       cta: 'Join a Showdown',
     },
     hero: {
-      headline: 'Asia’s Play & Stay Club',
+      headline: 'Asia’s Play\u00A0&\u00A0Stay Club',
       subtitle: 'Win free play across five cities at weekly club showdowns.',
       primaryCta: 'Join a Showdown',
       secondaryCta: 'Partner Your Club',
       videoControls: {
-        pause: 'Pause video',
-        play: 'Play video',
+        pause: 'Pause background video',
+        play: 'Play background video',
       },
     },
     passport: {
       id: 'passport',
-      heading: 'How Winner’s Passport works',
+      heading: 'Winner’s Passport',
+      lead: 'Win once. Play free across five Asian cities.',
       imageAlt: 'Machined navy titanium Pickle Pass Asia club pass tag with orange lanyard accent beside a carbon-fiber paddle edge and perforated ball on honed stone',
       promises: [
         {
-          title: 'Weekly Club Showdowns',
+          title: 'Weekly club showdowns',
           body: 'AI DUPR seeding for fair Gold, Silver, Bronze brackets.',
         },
         {
-          title: 'Win once. Play free in 5 Asian cities.',
+          title: 'Free play in five cities',
           body: 'Winners earn free guest play across partner hubs.',
         },
         {
-          title: 'Partner clubs plus member-rate KLCC stays.',
-          body: 'Booked directly with each venue and partner residence.',
+          title: 'Member-rate KLCC stays',
+          body: 'Direct preferred rates booked with partner residences.',
         },
       ],
     },
@@ -96,15 +87,13 @@ export const CONTENT = {
         {
           code: 'KL',
           city: 'Kuala Lumpur',
-          country: 'Malaysia',
           status: 'Weekly Thu',
-          note: 'Life Journey home hub',
+          note: 'Life Journey',
           state: 'home',
         },
         {
           code: 'MDN',
           city: 'Medan',
-          country: 'Indonesia',
           status: 'Next launch',
           note: 'Opening soon',
           state: 'next',
@@ -112,7 +101,6 @@ export const CONTENT = {
         {
           code: 'DPS',
           city: 'Bali',
-          country: 'Indonesia',
           status: 'Partner hub',
           note: 'TBA',
           state: 'planned',
@@ -120,7 +108,6 @@ export const CONTENT = {
         {
           code: 'BKK',
           city: 'Bangkok',
-          country: 'Thailand',
           status: 'Partner hub',
           note: 'TBA',
           state: 'planned',
@@ -128,7 +115,6 @@ export const CONTENT = {
         {
           code: 'CNX',
           city: 'Chiang Mai',
-          country: 'Thailand',
           status: 'Partner hub',
           note: 'TBA',
           state: 'planned',
@@ -137,20 +123,14 @@ export const CONTENT = {
     },
     showdowns: {
       id: 'showdowns',
-      heading: 'Upcoming showdowns',
-      appLinkLabel: 'Open Live Scoreboard',
+      heading: 'Upcoming Showdowns',
+      appLinkLabel: 'Live Scoreboard',
       appUrl: '/',
-      columns: {
-        city: 'City',
-        session: 'Session',
-        format: 'Format',
-        status: 'Status',
-        action: 'Action',
-      },
       rows: [
         {
           id: 'kl-weekly',
           city: 'Kuala Lumpur',
+          presetCity: 'Kuala Lumpur',
           session: 'Pickle Pass × Life Journey',
           format: 'Gold, Silver, Bronze brackets',
           status: 'Weekly Thu',
@@ -160,6 +140,7 @@ export const CONTENT = {
         {
           id: 'mdn-launch',
           city: 'Medan',
+          presetCity: 'Medan',
           session: 'Medan Club Showdown',
           format: 'Mixed doubles mixer',
           status: 'Next launch',
@@ -169,6 +150,7 @@ export const CONTENT = {
         {
           id: 'sea-open',
           city: 'Bali, Bangkok, Chiang Mai',
+          presetCity: 'Bali',
           session: 'Partner Club Exchange',
           format: 'Winner’s Passport guest entry',
           status: 'Schedule pending',
@@ -227,7 +209,7 @@ export const CONTENT = {
         partner: 'Partner or Corporate Cup',
       },
       player: {
-        title: 'Join a Showdown',
+        title: 'Reserve a spot',
         intro: 'Send your details via WhatsApp to confirm your bracket slot.',
         nameLabel: 'Full name',
         namePlaceholder: 'Your name',
@@ -246,7 +228,7 @@ export const CONTENT = {
           ].join('\n'),
       },
       partner: {
-        title: 'Partner Your Club / Corporate Cup',
+        title: 'Club partnerships',
         intro: 'Tell us about your club, hotel, or corporate event team.',
         nameLabel: 'Contact name',
         namePlaceholder: 'Your name',
@@ -279,16 +261,6 @@ export const CONTENT = {
       description: '每周金银铜公平赛制，赢一场免费踢馆亚洲五大城市，另有会员价 KLCC 天际泳池套房。',
       skipToContent: '跳至正文',
     },
-    ticker: {
-      ariaLabel: '五大城市巡回站点',
-      items: [
-        { code: 'KL', label: '主站点', status: '每周四', href: '#community', tone: 'home' },
-        { code: 'MDN', label: '棉兰', status: '下一站', href: '#community', tone: 'next' },
-        { code: 'DPS', label: '巴厘岛', status: '', href: '#community', tone: 'planned' },
-        { code: 'BKK', label: '曼谷', status: '', href: '#community', tone: 'planned' },
-        { code: 'CNX', label: '清迈', status: '', href: '#community', tone: 'planned' },
-      ],
-    },
     nav: {
       brand: 'Pickle Pass Asia',
       links: [
@@ -305,18 +277,19 @@ export const CONTENT = {
       cta: '报名周赛',
     },
     hero: {
-      headline: '亚洲跨城匹克球旅居俱乐部',
+      headline: '亚洲跨城\n匹克球旅居俱乐部',
       subtitle: '每周公平分组赛，赢一场即可免费踢馆五大城市。',
       primaryCta: '报名周赛',
       secondaryCta: '俱乐部合作',
       videoControls: {
-        pause: '暂停视频',
-        play: '播放视频',
+        pause: '暂停背景视频',
+        play: '播放背景视频',
       },
     },
     passport: {
       id: 'passport',
-      heading: '冠军通行证玩法',
+      heading: '冠军通行证',
+      lead: '赢一场，免费踢馆亚洲五大城市。',
       imageAlt: '精密加工的深海蓝钛金属 Pickle Pass Asia 俱乐部通行牌，橙色挂绳细节，旁置碳纤维球拍与匹克球',
       promises: [
         {
@@ -324,11 +297,11 @@ export const CONTENT = {
           body: 'AI DUPR 分级，匹配公平的金、银、铜组别。',
         },
         {
-          title: '赢一场，免费踢馆亚洲五大城市。',
+          title: '免费踢馆五大城市',
           body: '冠军可获合作站点免费踢馆资格。',
         },
         {
-          title: '合作俱乐部加会员价 KLCC 住宿。',
+          title: '会员价 KLCC 住宿',
           body: '球局与住宿向各合作方分别直付。',
         },
       ],
@@ -342,15 +315,13 @@ export const CONTENT = {
         {
           code: 'KL',
           city: '吉隆坡',
-          country: '马来西亚',
           status: '每周四',
-          note: 'Life Journey 主站点',
+          note: 'Life Journey',
           state: 'home',
         },
         {
           code: 'MDN',
           city: '棉兰',
-          country: '印度尼西亚',
           status: '下一站上线',
           note: '即将开放',
           state: 'next',
@@ -358,7 +329,6 @@ export const CONTENT = {
         {
           code: 'DPS',
           city: '巴厘岛',
-          country: '印度尼西亚',
           status: '合作站点',
           note: '待公布',
           state: 'planned',
@@ -366,7 +336,6 @@ export const CONTENT = {
         {
           code: 'BKK',
           city: '曼谷',
-          country: '泰国',
           status: '合作站点',
           note: '待公布',
           state: 'planned',
@@ -374,7 +343,6 @@ export const CONTENT = {
         {
           code: 'CNX',
           city: '清迈',
-          country: '泰国',
           status: '合作站点',
           note: '待公布',
           state: 'planned',
@@ -384,28 +352,23 @@ export const CONTENT = {
     showdowns: {
       id: 'showdowns',
       heading: '近期俱乐部周赛',
-      appLinkLabel: '打开实时计分板',
+      appLinkLabel: '实时计分板',
       appUrl: '/',
-      columns: {
-        city: '城市',
-        session: '赛站',
-        format: '赛制',
-        status: '状态',
-        action: '操作',
-      },
       rows: [
         {
           id: 'kl-weekly',
           city: '吉隆坡',
+          presetCity: 'Kuala Lumpur',
           session: 'Pickle Pass × Life Journey',
           format: '金、银、铜实力分组',
-          status: '每周四开打',
+          status: '每周四',
           actionLabel: '预约席位',
           mode: 'player',
         },
         {
           id: 'mdn-launch',
           city: '棉兰',
+          presetCity: 'Medan',
           session: '棉兰俱乐部对抗赛',
           format: '混双循环赛',
           status: '下一站上线',
@@ -415,6 +378,7 @@ export const CONTENT = {
         {
           id: 'sea-open',
           city: '巴厘岛、曼谷、清迈',
+          presetCity: 'Bali',
           session: '合作俱乐部交流赛',
           format: '冠军通行证免费踢馆',
           status: '排期待公布',
@@ -473,7 +437,7 @@ export const CONTENT = {
         partner: '俱乐部合作或企业杯',
       },
       player: {
-        title: '报名周赛',
+        title: '预约席位',
         intro: '通过 WhatsApp 发送您的信息以确认分组席位。',
         nameLabel: '姓名',
         namePlaceholder: '请输入姓名',
@@ -492,7 +456,7 @@ export const CONTENT = {
           ].join('\n'),
       },
       partner: {
-        title: '俱乐部合作 / 企业杯',
+        title: '商务合作',
         intro: '请填写您的俱乐部、酒店或企业活动信息。',
         nameLabel: '联系人',
         namePlaceholder: '请输入姓名',

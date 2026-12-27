@@ -1,136 +1,154 @@
 /* Pickle Pass Asia Design Tokens
- * Direction: Apple Watch Ultra Hybrid Keynote (Cinema Dark Bookends + Crisp White/Silver Chapters)
- * Max 2 Google Font families: 'Barlow Condensed' (700) + 'Public Sans' (400, 600)
+ * Direction: Apple.com Marcom Interactive (Watch Ultra Launch Aesthetic)
+ * Native SF Pro on Apple devices + 'DM Sans' (400, 600, 700) fallback for Windows/Android
  * Google Fonts link for index.html:
- * https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&family=Public+Sans:wght@400;600&display=swap
+ * https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600;700&display=swap
  *
  * Pure :root token block. styles.css imports this file after its Hallmark stamp.
  */
 
 :root {
-  /* Cinema dark bookends (hero base, closing keynote band, footer) */
-  --color-obsidian: #080c12;
-  --color-navy: #0a2137;
-  --color-navy-hover: #122e4a;
-  --color-dark-ink: #f8fafd;
-  --color-dark-ink-2: #d6e2ee;
-  --color-dark-muted: #c4d2e0;
-  --color-dark-rule: rgba(255, 255, 255, 0.14);
-  --color-dark-rule-strong: rgba(255, 255, 255, 0.34);
-
-  /* Editorial product chapters (Apple white + Apple silver, subtly tinted) */
+  /* Surfaces (subtly tinted pure Apple white, Apple silver, matte obsidian, court navy) */
   --color-white: #fefeff;
   --color-silver: #f5f5f7;
+  --color-obsidian: #0a0d12;
+  --color-navy: #0a2137;
+  --color-navy-hover: #122e4a;
+
+  /* Light-surface inks (WCAG AA verified on white & silver) */
   --color-ink: #1d1d1f;
-  --color-ink-2: #3a3a3d;
-  --color-muted: #515154;
-  --color-rule: rgba(29, 29, 31, 0.10);
-  --color-rule-strong: rgba(29, 29, 31, 0.24);
-  --color-nav-frosted: rgba(254, 254, 255, 0.84);
+  --color-ink-2: #515154;
+  --color-muted: #6e6e73;
 
-  /* International / court orange primary accent and cobalt secondary (WCAG AA verified) */
-  --color-accent: #ef652e;
-  --color-accent-hover: #f77f4f;
-  --color-accent-ink: #0a2137;
+  /* Dark-surface inks (hue-tinted, never dull gray) */
+  --color-dark-ink: #f8fafd;
+  --color-dark-ink-2: #d2d2d7;
+  --color-dark-muted: #a1a1a6;
+  --color-navy-ink-2: #d6e2ee;
+
+  /* Deep International Orange primary accent & Apple link blue (all >= 4.66:1 WCAG AA) */
+  --color-accent: #c83a00;
+  --color-accent-hover: #a83508;
+  --color-accent-ink: #fefeff;
+  --color-accent-text: #b83b0a;
   --color-accent-on-dark: #ff8a5b;
-  --color-accent-text: #b84214;
-  --color-accent-tint: #fdeee7;
+  --color-accent-tint: #fdf0eb;
 
-  --color-cobalt: #1d5fd6;
-  --color-cobalt-ink: #134a9e;
+  --color-link: #0066cc;
+  --color-focus: #0071e3;
+  --color-focus-dark: #ff8a5b;
+
   --color-cobalt-tint: #eaf1fd;
+  --color-cobalt-ink: #134a9e;
   --color-neutral-tint: #eceef2;
+  --color-neutral-ink: #3a3a3d;
 
   /* Feedback states */
   --color-error: #b91c1c;
   --color-success-ink: #15803d;
-  --color-success-tint: #eaf8ee;
 
-  /* Directional hero scrim (< 0.80 alpha to keep golden-hour rally vivid) */
-  --color-hero-scrim-start: rgba(8, 12, 18, 0.78);
-  --color-hero-scrim-mid: rgba(8, 12, 18, 0.28);
-  --color-hero-scrim-end: rgba(8, 12, 18, 0.06);
-  --color-video-ctrl-bg: rgba(8, 12, 18, 0.74);
-  --color-video-ctrl-hover: rgba(18, 46, 74, 0.90);
-  --color-backdrop: rgba(8, 12, 18, 0.68);
+  /* Frosted chrome, hairlines, and bottom-up cinema vignettes (<= 0.82 alpha) */
+  --color-nav-bg: rgba(254, 254, 255, 0.78);
+  --color-rule: rgba(29, 29, 31, 0.09);
+  --color-rule-strong: rgba(29, 29, 31, 0.18);
+  --color-dark-rule: rgba(255, 255, 255, 0.16);
+  --color-dark-rule-strong: rgba(255, 255, 255, 0.36);
 
-  /* Focus rings */
-  --color-focus: #1d5fd6;
-  --color-focus-dark: #ff8a5b;
+  --color-hero-vig-mid: rgba(10, 13, 18, 0.34);
+  --color-hero-vig-end: rgba(10, 13, 18, 0.80);
+  --color-hero-vig-mobile-mid: rgba(10, 13, 18, 0.46);
+  --color-hero-vig-mobile-end: rgba(10, 13, 18, 0.82);
 
-  /* Neutral offset shadow (dialog only) */
-  --shadow-dialog: 0 28px 64px -16px rgba(8, 12, 18, 0.36);
+  --color-glass-btn-bg: rgba(255, 255, 255, 0.08);
+  --color-glass-btn-hover: rgba(255, 255, 255, 0.18);
+  --color-glass-btn-border: rgba(255, 255, 255, 0.54);
 
-  /* Typography (2 families, 3 weights total: 400, 600, 700) */
-  --font-display: 'Barlow Condensed', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  --font-body: 'Public Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --color-checkbox-border: rgba(29, 29, 31, 0.28);
+  --color-tile-cue: rgba(29, 29, 31, 0.34);
+  --color-tile-cue-dark: rgba(255, 255, 255, 0.54);
+
+  --color-video-ctrl-bg: rgba(10, 13, 18, 0.56);
+  --color-video-ctrl-hover: rgba(10, 13, 18, 0.78);
+  --color-video-ctrl-border: rgba(255, 255, 255, 0.26);
+
+  --color-backdrop: rgba(10, 13, 18, 0.56);
+
+  /* Neutral shadows (segmented switcher thumb and Apple sheet dialog only) */
+  --shadow-thumb: 0 2px 8px rgba(10, 13, 18, 0.10);
+  --shadow-dialog: 0 32px 64px -16px rgba(10, 13, 18, 0.28);
+
+  /* Typography (native SF Pro on Apple + DM Sans fallback, 3 weights total: 400, 600, 700) */
+  --font-display: 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'DM Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-body: 'SF Pro Text', -apple-system, BlinkMacSystemFont, 'DM Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --weight-regular: 400;
   --weight-semibold: 600;
   --weight-bold: 700;
 
-  /* Type scale (display < 6rem; body >= 16px) */
+  /* Type scale */
   --text-xs: 0.75rem;
-  --text-sm: 0.875rem;
+  --text-sm: 0.8125rem;
+  --text-ui: 0.875rem;
   --text-base: 1rem;
-  --text-md: 1.125rem;
-  --text-lg: 1.25rem;
-  --text-title: clamp(1.375rem, 1.8vw, 1.75rem);
-  --text-section: clamp(2.5rem, 4.5vw, 3.75rem);
-  --text-hero: clamp(3.25rem, 6.2vw, 5.5rem);
+  --text-lead: clamp(1.125rem, 1.8vw, 1.375rem);
+  --text-item: clamp(1.25rem, 1.6vw, 1.5rem);
+  --text-section: clamp(2.125rem, 4vw, 3.5rem);
+  --text-hero: clamp(2.75rem, 6vw, 4.75rem);
 
-  /* Leading, measure, tracking */
-  --leading-hero: 1.02;
-  --leading-display: 1.04;
-  --leading-tight: 1.18;
+  /* Leading, tracking (within -0.04em floor), and measure */
+  --leading-hero: 1.04;
+  --leading-display: 1.08;
+  --leading-tight: 1.22;
+  --leading-lead: 1.45;
   --leading-body: 1.55;
-  --measure-prose: 62ch;
-  --measure-lede: 46ch;
-  --tracking-hero: -0.02em;
-  --tracking-display: -0.015em;
+  --tracking-hero: -0.035em;
+  --tracking-display: -0.03em;
+  --tracking-title: -0.015em;
   --tracking-none: 0;
+  --measure-prose: 62ch;
+  --measure-lede: 48ch;
 
   /* Spacing scale */
   --space-3xs: 0.25rem;
   --space-2xs: 0.5rem;
   --space-xs: 0.75rem;
   --space-sm: 1rem;
-  --space-md: 1.5rem;
-  --space-lg: 2rem;
-  --space-xl: 3rem;
-  --space-2xl: 4.5rem;
-  --space-3xl: 6rem;
+  --space-md: 1.25rem;
+  --space-lg: 1.75rem;
+  --space-xl: 2.5rem;
+  --space-2xl: 4rem;
+  --space-3xl: 5.5rem;
   --space-4xl: 7.5rem;
 
-  /* Layout and chrome heights */
-  --container-max: 1400px;
-  --showcase-max: 980px;
-  --gutter: clamp(1rem, 3.5vw, 3rem);
-  --gap-columns: 2rem;
-  --strip-height: 2.25rem;
-  --nav-height: 4.25rem;
-  --banner-height: calc(var(--strip-height) + var(--nav-height));
+  /* Layout & chrome dimensions */
+  --container-max: 1120px;
+  --gutter: clamp(1rem, 3.5vw, 2.5rem);
+  --gap-columns: clamp(1.5rem, 3vw, 2.5rem);
+  --nav-height: 3.25rem;
   --control-height: 3rem;
-  --control-height-sm: 2.75rem;
+  --control-height-sm: 2.5rem;
+  --nav-cta-height: 2.125rem;
+  --video-ctrl-size: 2.5rem;
+  --dialog-close-size: 2.25rem;
 
-  /* Radii (consistent per nesting role) */
+  /* Radii (Apple hardware geometry) */
   --radius-none: 0;
-  --radius-tile: 0.375rem;
-  --radius-input: 0.375rem;
-  --radius-card: 0.75rem;
-  --radius-media: 1.125rem;
+  --radius-input: 0.75rem;
+  --radius-tile: 1.25rem;
+  --radius-dialog: 1.5rem;
+  --radius-showcase: 1.75rem;
   --radius-pill: 9999px;
 
-  /* Focus ring geometry */
+  /* Focus ring */
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
 
   /* Motion (single exponential ease-out) */
-  --dur-micro: 120ms;
-  --dur-short: 220ms;
-  --dur-long: 420ms;
+  --dur-micro: 140ms;
+  --dur-short: 240ms;
+  --dur-long: 480ms;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 
-  /* Stacking layers */
+  /* Z-index layers */
   --z-base: 1;
   --z-sticky: 20;
   --z-sticky-nav: 40;
