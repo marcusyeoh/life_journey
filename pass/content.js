@@ -57,7 +57,7 @@ export const CONTENT = {
       id: 'passport',
       heading: 'Winner’s Passport',
       lead: 'Win once. Play free across five Asian cities.',
-      imageAlt: 'Forest-green pebble-leather passport sleeve with debossed diamond-court emblem and brushed dark-titanium pass card accented in warm peach-sand, resting beside a matte carbon-fiber paddle edge and optic-yellow perforated pickleball on honed limestone',
+      imageAlt: 'Forest-green pebble-leather passport sleeve with debossed diamond-court emblem and brushed dark-titanium pass card accented in warm peach-sand, resting beside a matte carbon-fiber paddle edge and bright optic volt-yellow-green 48-hole outdoor pickleball on honed limestone',
       promises: [
         {
           title: 'Weekly club showdowns',
@@ -77,7 +77,7 @@ export const CONTENT = {
       id: 'community',
       heading: 'Weekly Club Showdowns',
       body: 'KL Home Series: Pickle Pass × Life Journey, every Thursday.',
-      imageAlt: 'Two Southeast Asian pickleball players sharing a candid laugh walking beside the net after a point on a sunlit blue outdoor court with timber louvers and tropical palms',
+      imageAlt: 'Two Southeast Asian pickleball players in tailored ivory ribbed tank with pleated court skirt and forest-green knit polo with navy shorts walking beside the net after a point at a tropical concrete-and-teak private racquet club',
       hubs: [
         {
           code: 'KL',
