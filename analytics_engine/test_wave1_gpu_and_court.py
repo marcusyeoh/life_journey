@@ -394,6 +394,173 @@ class Wave1GpuAndCourtTests(unittest.TestCase):
         self.assertEqual(summary["n_upright"], 0)
         self.assertFalse(summary["pose_dead"])
 
+    def test_ball_tracker_blacklists_static_banner_hotspot_and_picks_real_ball(self) -> None:
+        diag_corners = [[0.29, 0.26], [0.50, 0.24], [0.92, 0.65], [0.34, 0.91]]
+        _kps, diag_H = CourtDetectorONNX.from_manual_corners(diag_corners, 1280, 720)
+        inv_H = np.linalg.inv(diag_H)
+
+        def _img_pt_for_canon(cx: float, cy: float) -> tuple:
+            pt = np.array([[[cx, cy]]], dtype=np.float32)
+            out = cv2.perspectiveTransform(pt, inv_H)[0][0]
+            return float(out[0]), float(out[1])
+
+        def _make_ball_output(dets: list, blob_scale: float, blob_pad: tuple) -> np.ndarray:
+            out = np.zeros((1, 5, 33600), dtype=np.float32)
+            pad_x, pad_y = blob_pad
+            for idx, (ix, iy, conf) in enumerate(dets):
+                out[0, 0, idx] = ix * blob_scale + pad_x
+                out[0, 1, idx] = iy * blob_scale + pad_y
+                out[0, 2, idx] = 14.0 * blob_scale
+                out[0, 3, idx] = 14.0 * blob_scale
+                out[0, 4, idx] = conf
+            return out
+
+        next_dets = []
+
+        class _FakeBallSession:
+            def get_inputs(self):
+                return [_FakeInput([1, 3, 1280, 1280])]
+
+            def get_providers(self):
+                return ["CPUExecutionProvider"]
+
+            def run(self, _outputs, _feeds):
+                return [_make_ball_output(next_dets, scale, pad)]
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        blob, scale, pad, orig_size = prepare_blob(frame, new_shape=(1280, 1280))
+        orig_create = onnx_detectors.create_ort_session
+        try:
+            onnx_detectors.create_ort_session = lambda _path: _FakeBallSession()
+            tracker = BallTrackerONNX("fake_1280.onnx", conf=0.15)
+            # Feed 52 frames with high-conf (0.85) static banner dot at (930, 6) + moving real ball (0.45)
+            chosen_after = None
+            for f_idx in range(55):
+                real_x, real_y = _img_pt_for_canon(200.0, 200.0 + (f_idx % 20) * 25.0)
+                # Static banner at (930, 6) + moving real ball on court
+                next_dets = [(930.0 + (f_idx % 3) - 1.0, 6.0, 0.85), (real_x, real_y, 0.45)]
+                box = tracker.detect_preprocessed(blob, scale, pad, orig_size, H=diag_H)
+                if f_idx == 54:
+                    chosen_after = (box, real_x, real_y)
+            self.assertGreaterEqual(len(tracker._static_blacklist), 1)
+            self.assertIsNotNone(chosen_after[0])
+            cx_chosen = 0.5 * (chosen_after[0][0] + chosen_after[0][2])
+            cy_chosen = 0.5 * (chosen_after[0][1] + chosen_after[0][3])
+            self.assertAlmostEqual(cx_chosen, chosen_after[1], delta=15.0)
+            self.assertAlmostEqual(cy_chosen, chosen_after[2], delta=15.0)
+        finally:
+            onnx_detectors.create_ort_session = orig_create
+
+    def test_ball_tracker_court_roi_zoom_maps_bbox_to_full_frame(self) -> None:
+        # Wide frame (1280x720) where court sits in center (~35% area) -> Court-ROI zoom activates
+        wide_corners = [[0.41, 0.25], [0.59, 0.25], [0.72, 0.78], [0.28, 0.78]]
+        _kps, wide_H = CourtDetectorONNX.from_manual_corners(wide_corners, 1280, 720)
+        roi = BallTrackerONNX._compute_court_roi(wide_H, 1280, 720)
+        self.assertIsNotNone(roi)
+        rx1, ry1, rx2, ry2 = roi
+        self.assertGreater(rx1, 100)
+        self.assertLess((rx2 - rx1) * (ry2 - ry1), 0.78 * 1280 * 720)
+
+        # Place fake ball at full-frame (640, 360) -> inside crop at (640 - rx1, 360 - ry1)
+        crop_w, crop_h = rx2 - rx1, ry2 - ry1
+        _, crop_scale, crop_pad, _ = prepare_blob(np.zeros((crop_h, crop_w, 3), dtype=np.uint8), new_shape=(640, 640))
+
+        class _FakeRoiSession:
+            def get_inputs(self):
+                return [_FakeInput([1, 3, 640, 640])]
+
+            def get_providers(self):
+                return ["CPUExecutionProvider"]
+
+            def run(self, _outputs, _feeds):
+                out = np.zeros((1, 5, 8400), dtype=np.float32)
+                bx = (640.0 - rx1) * crop_scale + crop_pad[0]
+                by = (360.0 - ry1) * crop_scale + crop_pad[1]
+                out[0, :, 0] = [bx, by, 14.0 * crop_scale, 14.0 * crop_scale, 0.80]
+                return [out]
+
+        orig_create = onnx_detectors.create_ort_session
+        try:
+            onnx_detectors.create_ort_session = lambda _path: _FakeRoiSession()
+            tracker = BallTrackerONNX("fake_640.onnx", conf=0.15)
+            frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+            bbox, proj = tracker.process_and_project(frame, wide_H)
+            self.assertIsNotNone(bbox)
+            self.assertIsNotNone(proj)
+            cx = 0.5 * (bbox[0] + bbox[2])
+            cy = 0.5 * (bbox[1] + bbox[3])
+            self.assertAlmostEqual(cx, 640.0, delta=4.0)
+            self.assertAlmostEqual(cy, 360.0, delta=4.0)
+        finally:
+            onnx_detectors.create_ort_session = orig_create
+
+    def test_ball_tracker_trajectory_continuity_prefers_in_flight_ball_over_distractor(self) -> None:
+        corners = [[0.25, 0.25], [0.75, 0.25], [0.90, 0.90], [0.10, 0.90]]
+        _kps, real_H = CourtDetectorONNX.from_manual_corners(corners, 1280, 720)
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        blob, scale, pad, orig_size = prepare_blob(frame, new_shape=(640, 640))
+        next_dets = []
+
+        class _FakeTrajSession:
+            def get_inputs(self):
+                return [_FakeInput([1, 3, 640, 640])]
+
+            def get_providers(self):
+                return ["CPUExecutionProvider"]
+
+            def run(self, _outputs, _feeds):
+                out = np.zeros((1, 5, 8400), dtype=np.float32)
+                for idx, (ix, iy, conf) in enumerate(next_dets):
+                    out[0, :, idx] = [ix * scale + pad[0], iy * scale + pad[1], 14.0 * scale, 14.0 * scale, conf]
+                return [out]
+
+        orig_create = onnx_detectors.create_ort_session
+        try:
+            onnx_detectors.create_ort_session = lambda _path: _FakeTrajSession()
+            tracker = BallTrackerONNX("fake_640.onnx", conf=0.15)
+            # Frame 1 & 2: ball flying steadily left-to-right across mid-court
+            next_dets = [(520.0, 420.0, 0.50)]
+            tracker.detect_preprocessed(blob, scale, pad, orig_size, H=real_H)
+            next_dets = [(545.0, 420.0, 0.50)]
+            tracker.detect_preprocessed(blob, scale, pad, orig_size, H=real_H)
+            # Frame 3: continuing ball at (570, 420, conf=0.35) vs far-away higher-conf distractor (860, 260, conf=0.48)
+            next_dets = [(860.0, 260.0, 0.48), (570.0, 420.0, 0.35)]
+            box = tracker.detect_preprocessed(blob, scale, pad, orig_size, H=real_H)
+            self.assertIsNotNone(box)
+            cx = 0.5 * (box[0] + box[2])
+            self.assertAlmostEqual(cx, 570.0, delta=6.0)
+        finally:
+            onnx_detectors.create_ort_session = orig_create
+
+    def test_pose_tracker_detects_near_player_turned_away_and_caps_adjacent_court(self) -> None:
+        corners = [[0.25, 0.25], [0.75, 0.25], [0.90, 0.90], [0.10, 0.90]]
+        _kps, real_H = CourtDetectorONNX.from_manual_corners(corners, 1280, 720)
+
+        def _make_near(cx: float, fy: float, facing_cam: bool) -> dict:
+            kps = np.zeros((17, 3), dtype=np.float32)
+            kps[0] = [cx, fy - 135, 0.90 if facing_cam else 0.05]
+            # Facing camera -> left shoulder (5) is on image-RIGHT of right shoulder (6)
+            if facing_cam:
+                kps[5] = [cx + 22, fy - 115, 0.95]
+                kps[6] = [cx - 22, fy - 115, 0.95]
+            else:
+                kps[5] = [cx - 22, fy - 115, 0.95]
+                kps[6] = [cx + 22, fy - 115, 0.95]
+            kps[11] = [cx - 14, fy - 65, 0.95]
+            kps[12] = [cx + 14, fy - 65, 0.95]
+            kps[13] = [cx - 14, fy - 32, 0.95]
+            kps[14] = [cx + 14, fy - 32, 0.95]
+            kps[15] = [cx - 10, fy, 0.95]
+            kps[16] = [cx + 10, fy, 0.95]
+            return {"conf": 0.9, "box": [cx - 30, fy - 140, cx + 30, fy], "kps": kps}
+
+        # Two near players turned away facing camera + 1 extra sideline player -> capped to 2 and flagged turned_away
+        dets = [_make_near(520.0, 600.0, True), _make_near(740.0, 600.0, True), _make_near(1160.0, 600.0, False)]
+        summary, _ = PlayerPoseTrackerONNX.summarize_poses_on_court(dets, real_H, 5.0)
+        self.assertEqual(summary["n_players"], 2)
+        self.assertEqual(summary["n_turned_away"], 2)
+        self.assertTrue(summary["pose_turned_away"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

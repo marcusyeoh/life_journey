@@ -843,6 +843,8 @@ def fuse_rally_activity(
     pose_athletic_mask = np.zeros(n_bins, dtype=bool)
     pose_engaged_mask = np.zeros(n_bins, dtype=bool)
     pose_dead_mask = np.zeros(n_bins, dtype=bool)
+    pose_turned_away_mask = np.zeros(n_bins, dtype=bool)
+    pose_observed_mask = np.zeros(n_bins, dtype=bool)
     has_pose_signal = bool(pose_timeline)
     has_pose_used = False
     if pose_timeline:
@@ -855,6 +857,8 @@ def fuse_rally_activity(
             n_pl = int(pf.get("n_players", 0) or 0)
             n_ath = int(pf.get("n_athletic", 0) or 0)
             n_up = int(pf.get("n_upright", 0) or 0)
+            if n_pl > 0:
+                _mark_interval(pose_observed_mask, max(0.0, tp - 0.35), min(dur_limit, tp + 0.35), step)
             if n_ath >= 1:
                 _mark_interval(pose_athletic_mask, max(0.0, tp - 0.18), min(dur_limit, tp + 0.18), step)
                 _mark_interval(pose_engaged_mask, max(0.0, tp - 0.25), min(dur_limit, tp + 0.25), step)
@@ -862,6 +866,8 @@ def fuse_rally_activity(
                 _mark_interval(pose_engaged_mask, max(0.0, tp - 0.25), min(dur_limit, tp + 0.25), step)
             elif pf.get("pose_dead") and n_pl > 0:
                 _mark_interval(pose_dead_mask, max(0.0, tp - 0.25), min(dur_limit, tp + 0.25), step)
+            if pf.get("pose_turned_away") and n_ath == 0:
+                _mark_interval(pose_turned_away_mask, max(0.0, tp - 0.25), min(dur_limit, tp + 0.25), step)
 
     audio_hit_rate = float(len(hits)) / max(dur_limit, 1.0)
     ball_reliable_prelim = bool(rally_events) and (
@@ -895,6 +901,22 @@ def fuse_rally_activity(
             if (e_idle - s_idle) >= 1.6:
                 _mark_interval(idle_dead_mask, s_idle + 0.4, e_idle, step)
 
+    # Conservative back-turned-to-net walk-back mask (>= 0.8s facing camera w/o athletic pose, tight pop, or kitchen)
+    tight_audio_mask = np.zeros(n_bins, dtype=bool)
+    for h in active_hits:
+        _mark_interval(tight_audio_mask, max(0.0, h - 0.25), min(dur_limit, h + 0.25), step)
+    turned_away_dead_mask = np.zeros(n_bins, dtype=bool)
+    if np.any(pose_turned_away_mask):
+        ta_cand = (
+            pose_turned_away_mask
+            & (~pose_athletic_mask)
+            & (~tight_audio_mask)
+        )
+        if np.any(ta_cand):
+            for s_ta, e_ta in _mask_to_intervals(ta_cand, step, dur_limit):
+                if (e_ta - s_ta) >= 0.8:
+                    _mark_interval(turned_away_dead_mask, s_ta, e_ta, step)
+
     alive_score = (
         40.0 * ball_in_play_mask.astype(np.float32)
         + 35.0 * audio_pop_mask.astype(np.float32)
@@ -920,6 +942,14 @@ def fuse_rally_activity(
         has_point_over_signal = True
 
     has_player_mask = bool(np.any(player_mask))
+    confirmed_dead_tail_mask = np.zeros(n_bins, dtype=bool)
+    non_live_player_mask = (
+        formation_break_mask
+        | retreat_dead_mask
+        | idle_dead_mask
+        | point_over_bounce_mask
+        | turned_away_dead_mask
+    )
 
     # 1a) Ball trajectory rally anchors (drops dead-time tosses & trims confirmed dead tails)
     for ev in rally_events or []:
@@ -959,8 +989,68 @@ def fuse_rally_activity(
             if dead_tail >= 15:
                 trimmed_end = (b1 - dead_tail + 1) * step
                 e = max(s + 0.3, min(e, trimmed_end))
+
+            orig_e = e
+            if (e - s) >= 4.0:
+                # Check A — Confirmed double-bounce / out-bounce tail
+                for t_ov in over_bounce_times:
+                    if not ((s + 1.0) <= t_ov <= (e - 1.5)):
+                        continue
+                    hits_after = [h for h in hits if (t_ov + 0.4) <= h <= (e + 0.1)]
+                    no_live_after = len(hits_after) == 0 or (
+                        (e - t_ov) >= 3.0
+                        and len(hits_after) <= 1
+                        and not any(
+                            0.0 < (hits_after[k] - hits_after[k - 1]) <= 2.2
+                            for k in range(1, len(hits_after))
+                        )
+                    )
+                    if not no_live_after:
+                        continue
+                    b_ov0 = max(b0, min(b1, int(math.floor((t_ov + 0.5) / step))))
+                    if (
+                        float(np.mean(kitchen_mask[b_ov0 : b1 + 1])) < 0.20
+                        and float(np.mean(non_live_player_mask[b_ov0 : b1 + 1])) >= 0.45
+                    ):
+                        e = max(s + 0.3, min(e, t_ov + 0.5))
+                        has_point_over_signal = True
+                        break
+
+                # Check B — Silent dead-ball toss-back / walking-back tail
+                rally_hits = [h for h in hits if (s - 0.3) <= h <= (orig_e + 0.2)]
+                ext_hits = [h for h in hits if (s - 0.5) <= h <= (orig_e + 0.5)]
+                if len(rally_hits) >= 3:
+                    live_rally_hits = [
+                        h for h in rally_hits if any(0.0 < abs(h - o) <= 2.6 for o in ext_hits)
+                    ]
+                    if len(live_rally_hits) >= 2:
+                        t_last_live = live_rally_hits[-1]
+                        if (e - t_last_live) >= 3.4:
+                            b_sil0 = max(b0, min(b1, int(math.floor((t_last_live + 1.2) / step))))
+                            b_sil1 = max(b_sil0, min(b1, int(math.ceil(orig_e / step)) - 1))
+                            if float(np.mean(kitchen_mask[b_sil0 : b_sil1 + 1])) < 0.20:
+                                has_ov_in_tail = any(
+                                    t_last_live <= t_ov <= orig_e for t_ov in over_bounce_times
+                                )
+                                pose_quiet = (not has_pose_signal) or (
+                                    float(np.mean(pose_athletic_mask[b_sil0 : b_sil1 + 1])) < 0.25
+                                )
+                                vis_dead_tail = has_ov_in_tail or (
+                                    float(np.mean(non_live_player_mask[b_sil0 : b_sil1 + 1])) >= 0.40
+                                    and pose_quiet
+                                )
+                                if vis_dead_tail:
+                                    e = max(s + 0.3, min(e, t_last_live + 1.5))
+                                    has_point_over_signal = True
+
+            if e < orig_e - 0.5:
+                _mark_interval(confirmed_dead_tail_mask, e + 0.1, orig_e, step)
         _mark_interval(anchor_mask, s, e, step)
         has_ball_signal = True
+
+    if np.any(confirmed_dead_tail_mask):
+        point_over_mask = point_over_mask | confirmed_dead_tail_mask
+        has_point_over_signal = True
 
     ball_anchor_mask = anchor_mask.copy()
     visual_evidence_mask = ball_anchor_mask | ball_in_play_mask | in_bounce_mask
@@ -976,7 +1066,7 @@ def fuse_rally_activity(
         # Path 1 — High-Recall Direct Mode + PB Vision Pose Protection & Static Floor-Ball Splitting.
         pose_athletic_active = pose_athletic_mask & (~point_over_mask)
         dead_lull_mask = (
-            low_activity_mask
+            (low_activity_mask | turned_away_dead_mask)
             & (~player_mask)
             & (~kitchen_mask)
             & (~pose_athletic_active if has_pose_signal else np.ones(n_bins, dtype=bool))
@@ -1116,7 +1206,7 @@ def fuse_rally_activity(
         # Static floor-ball & serve-prep suppression: ignore bounces & fast ball dots inside confirmed dead lulls
         def _in_dead_lull(t_val: float) -> bool:
             bi = max(0, min(n_bins - 1, int(round(t_val / step))))
-            if single_side_dead_mask[bi]:
+            if single_side_dead_mask[bi] or confirmed_dead_tail_mask[bi]:
                 return True
             if not has_frame_obs:
                 return False
@@ -1126,12 +1216,27 @@ def fuse_rally_activity(
         eff_fast_balls = [bt for bt in fast_ball_times if not _in_dead_lull(bt)]
 
         def _has_net_flip_in(ls: float, le: float) -> bool:
-            sides_in = [
-                ("far" if ym < 6.35 else "near")
-                for tb, _, ym in in_court_ball
-                if ls <= tb <= le and (ym < 6.35 or ym > 7.05)
-            ]
-            return any(sides_in[k] != sides_in[k - 1] for k in range(1, len(sides_in)))
+            prev_side: Optional[str] = None
+            prev_tb: Optional[float] = None
+            prev_ym: Optional[float] = None
+            for tb, _, ym in in_court_ball:
+                if not (ls <= tb <= le and (-2.5 <= ym <= 15.0) and (ym < 6.35 or ym > 7.05)):
+                    continue
+                cur_side = "far" if ym < 6.35 else "near"
+                if prev_side is not None and prev_tb is not None and prev_ym is not None:
+                    dt_s = tb - prev_tb
+                    if dt_s > 0.0 and abs(ym - prev_ym) / dt_s > 45.0:
+                        # Skip impossible teleport jumps (e.g. player hand -> far neon shirt)
+                        prev_side = cur_side
+                        prev_tb = tb
+                        prev_ym = ym
+                        continue
+                    if cur_side != prev_side:
+                        return True
+                prev_side = cur_side
+                prev_tb = tb
+                prev_ym = ym
+            return False
 
         def _is_orphan_single_side_stub(st0: float, st1: float) -> bool:
             if (st1 - st0) >= 1.8:
@@ -1171,6 +1276,7 @@ def fuse_rally_activity(
             min_blob_dur: float,
             min_run_dur: float,
             edge_pad: float,
+            allow_net_flip: bool = False,
         ) -> List[Tuple[float, float]]:
             if (seg_e - seg_s) < min_blob_dur:
                 return [(seg_s, seg_e)]
@@ -1191,7 +1297,7 @@ def fuse_rally_activity(
                     if run_dur >= min_run_dur:
                         ls = run_b0 * step
                         le = b * step
-                        if not _has_net_flip_in(ls, le):
+                        if allow_net_flip or not _has_net_flip_in(ls, le):
                             if ls - cur_start >= 0.5:
                                 pieces.append((cur_start, ls))
                             cur_start = le
@@ -1199,6 +1305,52 @@ def fuse_rally_activity(
             if seg_e - cur_start >= 0.5:
                 pieces.append((cur_start, seg_e))
             return pieces
+
+        # Build turned-away walk-back split mask (extends up to +4.5s until live pop cadence or kitchen)
+        live_pop_cadence_mask = np.zeros(n_bins, dtype=bool)
+        for k in range(1, len(hits)):
+            if 0.0 < (hits[k] - hits[k - 1]) <= 1.2:
+                _mark_interval(
+                    live_pop_cadence_mask,
+                    max(0.0, hits[k - 1] - 0.2),
+                    min(dur_limit, hits[k] + 0.2),
+                    step,
+                )
+
+        turned_away_split_mask = turned_away_dead_mask.copy()
+        if np.any(turned_away_dead_mask):
+            for ts_ta, te_ta in _mask_to_intervals(turned_away_dead_mask, step, dur_limit):
+                if (te_ta - ts_ta) < 0.9:
+                    continue
+                b_ext0 = max(0, min(n_bins - 1, int(math.floor(te_ta / step))))
+                b_ext_lim = min(n_bins - 1, int(math.floor(min(dur_limit, te_ta + 4.5) / step)))
+                for b in range(b_ext0, b_ext_lim + 1):
+                    if (not live_pop_cadence_mask[b]) and (not kitchen_mask[b]):
+                        turned_away_split_mask[b] = True
+                    else:
+                        break
+
+        # Build zero-athletic lull mask (>=3.2s where pose observed players with 0 athletic stance and no live pop cadence)
+        zero_athletic_lull_mask = np.zeros(n_bins, dtype=bool)
+        if has_pose_signal and np.any(pose_observed_mask):
+            za_cand = pose_observed_mask & (~pose_athletic_mask)
+            for zs, ze in _mask_to_intervals(za_cand, step, dur_limit):
+                if (ze - zs) < 3.2:
+                    continue
+                z_lo, z_hi = zs + 0.2, ze - 0.2
+                z_hits = [h for h in hits if z_lo <= h <= z_hi]
+                has_live_cadence = any(
+                    0.0 < (z_hits[k] - z_hits[k - 1]) <= 1.1 for k in range(1, len(z_hits))
+                )
+                if not has_live_cadence:
+                    _mark_interval(zero_athletic_lull_mask, z_lo, z_hi, step)
+
+        split_dead_barrier = turned_away_split_mask | zero_athletic_lull_mask
+        if np.any(split_dead_barrier):
+            point_over_mask = point_over_mask | split_dead_barrier
+            dead_ball_or_lull_mask = dead_ball_or_lull_mask | split_dead_barrier
+            eff_in_bounces = [tb for tb in in_bounce_times if not _in_dead_lull(tb)]
+            eff_fast_balls = [bt for bt in fast_ball_times if not _in_dead_lull(bt)]
 
         # Internal Dead-Pause Splitter: strip/split single-side serve-prep ball-bouncing & dead lulls
         raw_base_intervals = _mask_to_intervals(ball_anchor_mask, step, dur_limit)
@@ -1227,7 +1379,48 @@ def fuse_rally_activity(
             if len(ss_pieces) > 1:
                 modified_by_ss = True
 
+            ta_pieces: List[Tuple[float, float]] = []
             for ps, pe in ss_pieces:
+                if np.any(turned_away_split_mask):
+                    sub = _split_interval_on_mask(
+                        ps, pe, turned_away_split_mask, min_blob_dur=6.0, min_run_dur=1.0, edge_pad=0.5, allow_net_flip=True
+                    )
+                    if len(sub) > 1:
+                        modified_by_ss = True
+                    ta_pieces.extend(sub)
+                else:
+                    ta_pieces.append((ps, pe))
+
+            za_pieces: List[Tuple[float, float]] = []
+            for ps, pe in ta_pieces:
+                if np.any(zero_athletic_lull_mask):
+                    sub = _split_interval_on_mask(
+                        ps, pe, zero_athletic_lull_mask, min_blob_dur=8.0, min_run_dur=3.0, edge_pad=0.5, allow_net_flip=True
+                    )
+                    if len(sub) > 1:
+                        modified_by_ss = True
+                    za_pieces.extend(sub)
+                else:
+                    za_pieces.append((ps, pe))
+
+            pose_dead_split_mask = (
+                pose_dead_mask & (~audio_pop_mask) & (~kitchen_mask) & (~pose_athletic_active)
+                if has_pose_signal
+                else np.zeros(n_bins, dtype=bool)
+            )
+            pose_pieces: List[Tuple[float, float]] = []
+            for ps, pe in za_pieces:
+                if np.any(pose_dead_split_mask):
+                    sub = _split_interval_on_mask(
+                        ps, pe, pose_dead_split_mask, min_blob_dur=6.0, min_run_dur=1.4, edge_pad=0.5, allow_net_flip=False
+                    )
+                    if len(sub) > 1:
+                        modified_by_ss = True
+                    pose_pieces.extend(sub)
+                else:
+                    pose_pieces.append((ps, pe))
+
+            for ps, pe in pose_pieces:
                 if has_frame_obs:
                     lull_pieces = _split_interval_on_mask(
                         ps, pe, dead_lull_mask, min_blob_dur=12.0, min_run_dur=2.2, edge_pad=2.0
@@ -1356,6 +1549,8 @@ def fuse_rally_activity(
                 | idle_dead_mask
                 | single_side_dead_mask
                 | pose_dead_mask
+                | turned_away_dead_mask
+                | confirmed_dead_tail_mask
             )
             blackout_cand = (
                 (~ball_anchor_mask)
@@ -1406,9 +1601,85 @@ def fuse_rally_activity(
                     has_player_signal = True
                     has_audio_signal = True
 
+            # Conservative clip-start & strong-athletic missed-rally recovery
+            extra_recovered = False
+            if dur_limit >= 5.0:
+                b_init_chk = min(n_bins - 1, int(math.floor(2.0 / step)))
+                b_init_15 = max(1, min(n_bins, int(1.5 / step)))
+                if (
+                    not bool(np.any(ball_anchor_mask[: b_init_chk + 1]))
+                    and float(np.mean(pose_athletic_mask[:b_init_15])) >= 0.55
+                    and not bool(np.any(turned_away_dead_mask[:b_init_15]))
+                ):
+                    b_last = 0
+                    for b in range(min(n_bins, int(2.5 / step))):
+                        if turned_away_dead_mask[b]:
+                            break
+                        if pose_athletic_mask[b]:
+                            b_last = b
+                    if (b_last + 1) * step >= 1.0:
+                        direct_intervals.append((0.0, min(dur_limit, (b_last + 1) * step)))
+                        extra_recovered = True
+
+            hard_dead_ath = (
+                point_over_bounce_mask
+                | retreat_dead_mask
+                | speech_mask
+                | single_side_dead_mask
+                | pose_dead_mask
+                | turned_away_dead_mask
+                | confirmed_dead_tail_mask
+            )
+            ath_unanch = (~ball_anchor_mask) & (~hard_dead_ath) & pose_athletic_mask
+            if np.any(ath_unanch):
+                ath_bridged = ath_unanch.copy()
+                gap_a = 0
+                in_a = False
+                for b in range(n_bins):
+                    if ath_unanch[b]:
+                        if in_a and 0 < gap_a <= 4:
+                            ath_bridged[b - gap_a : b] = True
+                        in_a = True
+                        gap_a = 0
+                    elif in_a:
+                        gap_a += 1
+                for as_, ae in _mask_to_intervals(ath_bridged, step, dur_limit):
+                    if (ae - as_) < 2.0:
+                        continue
+                    if any(min(ae, ie) - max(as_, is_) > 0.2 for is_, ie in direct_intervals):
+                        continue
+                    b0_a = max(0, min(n_bins - 1, int(math.floor(as_ / step))))
+                    b1_a = max(b0_a, min(n_bins - 1, int(math.ceil(ae / step)) - 1))
+                    if (
+                        bool(np.any(single_side_dead_mask[b0_a : b1_a + 1]))
+                        or float(np.mean(pose_dead_mask[b0_a : b1_a + 1])) >= 0.25
+                        or float(np.mean(turned_away_dead_mask[b0_a : b1_a + 1])) >= 0.15
+                    ):
+                        continue
+                    if float(np.mean(pose_athletic_mask[b0_a : b1_a + 1])) < 0.70:
+                        continue
+                    hits_a = sorted(h for h in hits if (as_ - 0.5) <= h <= (ae + 0.5))
+                    if len(hits_a) < 2 or not any(
+                        (hits_a[k] - hits_a[k - 1]) <= 1.6 for k in range(1, len(hits_a))
+                    ):
+                        continue
+                    direct_intervals.append((as_, ae))
+                    extra_recovered = True
+                    has_audio_signal = True
+            if extra_recovered:
+                direct_intervals.sort(key=lambda iv: iv[0])
+                has_pose_used = True
+                has_player_signal = True
+
         dead_state_mask = formation_break_mask | idle_dead_mask | retreat_dead_mask
         hard_dead_merge = (
-            point_over_bounce_mask | retreat_dead_mask | idle_dead_mask | single_side_dead_mask
+            point_over_bounce_mask
+            | retreat_dead_mask
+            | idle_dead_mask
+            | single_side_dead_mask
+            | turned_away_dead_mask
+            | split_dead_barrier
+            | confirmed_dead_tail_mask
         )
         merged_intervals: List[Tuple[float, float]] = []
         for s_iv, e_iv in direct_intervals:
@@ -1438,7 +1709,7 @@ def fuse_rally_activity(
     else:
         # Path 2 — Low-Recall / Audio-Fallback Mode (sparse 640px outdoor/diagonal < 12% recall)
         def _mark_audio_cluster_fallback(cluster_hits: List[float]) -> None:
-            nonlocal has_audio_signal
+            nonlocal has_audio_signal, has_pose_used
             if len(cluster_hits) < 2:
                 return
             c_start, c_end = cluster_hits[0], cluster_hits[-1]
@@ -1448,27 +1719,62 @@ def fuse_rally_activity(
                 _mark_interval(anchor_mask, c_start, c_end, step)
                 has_audio_signal = True
                 return
+            pose_engaged_here = has_pose_signal and float(np.mean(pose_athletic_mask[b0 : b1 + 1])) >= 0.50
             if has_frame_obs:
                 min_hits = 2 if (ball_detected_pct is not None and float(ball_detected_pct) < 20.0) else 3
                 if len(cluster_hits) < min_hits:
                     return
-                if float(np.mean(point_over_mask[b0 : b1 + 1])) >= 0.25:
+                if float(np.mean(point_over_mask[b0 : b1 + 1])) >= 0.25 and not pose_engaged_here:
                     return
                 if has_player_mask:
-                    if float(np.mean(player_mask[b0 : b1 + 1])) < 0.40:
+                    if float(np.mean(player_mask[b0 : b1 + 1])) < 0.40 and not pose_engaged_here:
                         return
-                elif float(np.mean(frame_observed_mask[b0 : b1 + 1])) >= 0.50:
+                elif float(np.mean(frame_observed_mask[b0 : b1 + 1])) >= 0.50 and not pose_engaged_here:
                     return
             else:
                 if float(np.mean(point_over_mask[b0 : b1 + 1])) >= 0.40:
                     return
+            if pose_engaged_here:
+                # Extend up to +3.0s while athletic pose continues cleanly without dead barrier
+                b_ext = b1
+                b_lim = min(n_bins - 1, int(math.floor(min(dur_limit, c_end + 3.0) / step)))
+                for b in range(b1 + 1, b_lim + 1):
+                    if pose_athletic_mask[b] and not turned_away_dead_mask[b]:
+                        b_ext = b
+                    else:
+                        break
+                c_end = max(c_end, min(dur_limit, (b_ext + 1) * step))
+                has_pose_used = True
             _mark_interval(anchor_mask, c_start, c_end, step)
             has_audio_signal = True
 
+        # Clip-start mid-rally pose recovery (when video starts mid-point at t=0 with strong athletic pose)
+        if has_pose_signal and dur_limit >= 5.0:
+            b_init_end = min(n_bins - 1, int(math.floor(2.0 / step)))
+            if (
+                not bool(np.any(anchor_mask[: b_init_end + 1]))
+                and float(np.mean(pose_athletic_mask[: min(n_bins, int(1.5 / step))])) >= 0.50
+            ):
+                b_last_ath = 0
+                for b in range(min(n_bins, int(3.0 / step))):
+                    if pose_athletic_mask[b] and not turned_away_dead_mask[b]:
+                        b_last_ath = b
+                if b_last_ath >= int(1.0 / step):
+                    _mark_interval(anchor_mask, 0.0, min(dur_limit, (b_last_ath + 1) * step), step)
+                    has_pose_used = True
+
         if len(active_hits) >= 2:
+            cluster_dead_barrier = turned_away_dead_mask | pose_dead_mask | point_over_mask
             cluster: List[float] = [active_hits[0]]
             for h in active_hits[1:]:
-                if (h - cluster[-1]) <= 3.2:
+                gap_h = h - cluster[-1]
+                blocked_h = False
+                if gap_h > 1.8:
+                    bp0 = max(0, min(n_bins - 1, int(math.floor(cluster[-1] / step))))
+                    bp1 = max(bp0, min(n_bins - 1, int(math.ceil(h / step)) - 1))
+                    if bool(np.any(cluster_dead_barrier[bp0 : bp1 + 1])):
+                        blocked_h = True
+                if gap_h <= 3.2 and not blocked_h:
                     cluster.append(h)
                 else:
                     _mark_audio_cluster_fallback(cluster)

@@ -25,7 +25,7 @@
 
   <!-- Design System & Studio CSS -->
   <link rel="stylesheet" href="index.css?v=2.57">
-  <link rel="stylesheet" href="analytics.css?v=3.7">
+  <link rel="stylesheet" href="analytics.css?v=3.8">
 
   <script>
     // Initialize theme based on preference, defaulting to light mode (daylight)
@@ -92,8 +92,51 @@
           <p class="label-caps section-kicker">STEP 1 · FOOTAGE &amp; PRESETS</p>
           <h3 class="section-title">Upload Match Video</h3>
         </div>
-        <span class="limits-pill" id="upload-limits-pill">MP4 / MOV / WebM · ≤ 2 GB (Auto-Downsize) · ≤ 5 min</span>
+        <span class="limits-pill" id="upload-limits-pill">MP4 / MOV / WebM · ≤ 4 GB (Auto-Downsize) · ≤ 15 min</span>
       </div>
+
+      <details class="recording-tips-disclosure" id="recording-tips-disclosure">
+        <summary class="recording-tips-summary">
+          <span class="recording-tips-summary-left">
+            <span class="material-symbols-outlined" aria-hidden="true">videocam</span>
+            <span class="recording-tips-label">Best Recording Tips for Accurate Cuts</span>
+          </span>
+          <span class="recording-tips-summary-right">
+            <span class="recording-tips-pill">4 quick tips</span>
+            <span class="material-symbols-outlined recording-tips-chevron" aria-hidden="true">expand_more</span>
+          </span>
+        </summary>
+        <div class="recording-tips-grid">
+          <div class="recording-tip-item">
+            <span class="material-symbols-outlined" aria-hidden="true">videocam</span>
+            <div>
+              <div class="recording-tip-title">Fixed Baseline Mount</div>
+              <div class="recording-tip-desc">Place your phone on a tripod or fence behind one baseline (1.5–2.5 m high) with all 4 court corners in frame.</div>
+            </div>
+          </div>
+          <div class="recording-tip-item">
+            <span class="material-symbols-outlined" aria-hidden="true">straighten</span>
+            <div>
+              <div class="recording-tip-title">Lock 4 Corners Once</div>
+              <div class="recording-tip-desc">Pin outer court lines accurately in Step 2 and use <strong>Saved Courts</strong> for repeat venues.</div>
+            </div>
+          </div>
+          <div class="recording-tip-item">
+            <span class="material-symbols-outlined" aria-hidden="true">volume_up</span>
+            <div>
+              <div class="recording-tip-title">Keep Original Sound</div>
+              <div class="recording-tip-desc">Don&apos;t mute or overlay music — sharp paddle pops help separate live rallies from dead walks.</div>
+            </div>
+          </div>
+          <div class="recording-tip-item">
+            <span class="material-symbols-outlined" aria-hidden="true">hd</span>
+            <div>
+              <div class="recording-tip-title">Original Phone File</div>
+              <div class="recording-tip-desc">720p/1080p MP4 or MOV tracks the ball sharpest; WhatsApp-compressed clips still work.</div>
+            </div>
+          </div>
+        </div>
+      </details>
 
       <div class="upload-config-grid">
         <!-- Left: Dropzone + File Preview -->
@@ -543,6 +586,11 @@
 
         <div class="video-player-frame">
           <video id="result-video" controls playsinline preload="metadata"></video>
+        </div>
+
+        <div id="result-quality-tip" class="result-quality-tip view-hidden" role="status">
+          <span class="material-symbols-outlined" aria-hidden="true">tips_and_updates</span>
+          <div id="result-quality-tip-text" class="result-quality-tip-text"></div>
         </div>
       </div>
 
@@ -1113,7 +1161,7 @@
 
   <script src="analytics-compress.js?v=1.1"></script>
   <script src="analytics-court-detect.js?v=1.0"></script>
-  <script src="analytics.js?v=4.2"></script>
+  <script src="analytics.js?v=4.3"></script>
 </body>
 
 </html>

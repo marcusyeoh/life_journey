@@ -1458,6 +1458,208 @@ class TestHighlightReelAndRallySegmentation(unittest.TestCase):
         self.assertEqual(len(fused), 2, f"Far-side overhead volley rally must not be dropped: {fused}")
         self.assertGreaterEqual(fused[1]["end_sec"], 32.8)
 
+    def test_static_background_ball_banner_suppressed_in_trajectory_analyzer(self) -> None:
+        """Static banner false-positive at (930, 5) over >10s is stripped and rallies split cleanly."""
+        from trajectory_analytics import BallTrajectoryAnalyzer, FrameRecord
+        import numpy as np
+
+        fps = 24.0
+        n_frames = 360  # 15.0s
+        records = []
+        for i in range(n_frames):
+            t_v = i / fps
+            if 1.0 <= t_v <= 4.5:
+                # Real rally #1 crossing the court
+                phase = (t_v - 1.0) % 1.4
+                cy = 120.0 + (phase / 0.7) * 640.0 if phase < 0.7 else 760.0 - ((phase - 0.7) / 0.7) * 640.0
+                bbox = [520.0, 260.0 + cy * 0.25, 534.0, 274.0 + cy * 0.25]
+                canon = (200.0, cy)
+            elif 10.5 <= t_v <= 14.0:
+                # Real rally #2 crossing the court
+                phase = (t_v - 10.5) % 1.4
+                cy = 120.0 + (phase / 0.7) * 640.0 if phase < 0.7 else 760.0 - ((phase - 0.7) / 0.7) * 640.0
+                bbox = [540.0, 260.0 + cy * 0.25, 554.0, 274.0 + cy * 0.25]
+                canon = (210.0, cy)
+            else:
+                # Dead time: detector snaps to static wall banner logo at (930, 5)
+                jx = (i % 3) - 1.0
+                bbox = [923.0 + jx, 0.0, 937.0 + jx, 10.0]
+                canon = (220.0, 80.0)
+            records.append(
+                FrameRecord(
+                    raw_idx=i,
+                    processed_idx=i,
+                    time_sec=t_v,
+                    keypoints=None,
+                    canvas_kpts=None,
+                    players=[],
+                    players_canon=[],
+                    ball_bbox=bbox,
+                    ball_canon=canon,
+                )
+            )
+
+        analyzer = BallTrajectoryAnalyzer(processed_fps=fps)
+        res = analyzer.analyze(records, detect_bounces=True)
+        # Banner detections around (930, 5) must be completely stripped
+        banner_remaining = sum(
+            1
+            for p in analyzer.points
+            if p.image is not None and math.hypot(p.image[0] - 930.0, p.image[1] - 5.0) <= 24.0
+        )
+        self.assertEqual(banner_remaining, 0, "Static banner false positives must be stripped")
+        self.assertEqual(len(res["rallies_events"]), 2, f"Expected 2 cleanly separated rallies: {res['rallies_events']}")
+        self.assertLessEqual(res["rallies_events"][0]["end_sec"], 5.0)
+        self.assertGreaterEqual(res["rallies_events"][1]["start_sec"], 10.0)
+
+    def test_dead_ball_toss_back_double_bounce_tail_is_trimmed_and_splits_rallies(self) -> None:
+        """Double-bounce + audio silence + dead toss-back trims tail and keeps next rally separate."""
+        rally_events = [
+            {
+                "index": 1,
+                "start_sec": 49.5,
+                "end_sec": 59.7,
+                "duration_sec": 10.2,
+                "bounces": 5,
+                "net_crossings": 5,
+                "shots": 7,
+            },
+            {
+                "index": 2,
+                "start_sec": 63.4,
+                "end_sec": 72.0,
+                "duration_sec": 8.6,
+                "bounces": 6,
+                "net_crossings": 6,
+                "shots": 8,
+            },
+        ]
+        bounces = [
+            {"time_sec": 55.9, "side": "near", "in_bounds": True},
+            {"time_sec": 56.6, "side": "near", "in_bounds": True},
+        ]
+        audio_hits = [
+            49.2, 49.6, 50.0, 51.2, 51.7, 52.0,
+            56.3,  # isolated dead-ball pickup tap
+            63.1, 64.2, 64.9, 65.6, 66.0, 67.1, 67.8, 69.0, 70.4, 72.0,
+        ]
+        ball_points = [
+            BallPoint(495, 49.5, None, None, (3.2, 2.0), None),
+            BallPoint(510, 51.0, None, None, (3.0, 9.5), None),
+            BallPoint(520, 52.0, None, None, (3.1, 4.0), None),
+            BallPoint(594, 59.4, None, None, (2.1, 13.5), None),
+            BallPoint(597, 59.7, None, None, (1.5, 10.6), None),
+            BallPoint(634, 63.4, None, None, (3.5, 2.5), None),
+            BallPoint(660, 66.0, None, None, (3.0, 9.5), None),
+            BallPoint(710, 71.0, None, None, (3.2, 3.5), None),
+        ]
+        frame_assignments = {}
+        for idx in range(480, 730, 2):
+            t_s = idx / 10.0
+            if 55.0 <= t_s <= 62.5:
+                # Players walking back / standing behind baseline during dead pause
+                frame_assignments[idx] = [
+                    {"id": 1, "side": "near", "court_m": (2.2, 13.8), "speed_ms": 0.4, "time_sec": t_s},
+                    {"id": 2, "side": "near", "court_m": (4.0, 14.0), "speed_ms": 0.3, "time_sec": t_s},
+                    {"id": 3, "side": "far", "court_m": (2.5, 4.4), "speed_ms": 0.3, "time_sec": t_s},
+                ]
+            else:
+                frame_assignments[idx] = [
+                    {"id": 1, "side": "near", "court_m": (2.2, 9.5), "speed_ms": 2.4, "time_sec": t_s},
+                    {"id": 2, "side": "near", "court_m": (4.0, 9.8), "speed_ms": 2.0, "time_sec": t_s},
+                    {"id": 3, "side": "far", "court_m": (2.5, 3.8), "speed_ms": 2.1, "time_sec": t_s},
+                ]
+
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=80.0,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            audio_hit_times=audio_hits,
+            ball_detected_pct=30.0,
+            bounces=bounces,
+        )
+        self.assertEqual(len(fused), 2, f"Expected 2 cleanly split rallies: {fused}")
+        self.assertLessEqual(fused[0]["end_sec"], 54.5)
+        self.assertGreaterEqual(fused[1]["start_sec"], 63.0)
+
+        segs, _ = build_highlight_segments(
+            fused, duration_sec=80.0, pre_pad=1.0, post_pad=1.3, merge_gap=1.4, source_rallies=rally_events
+        )
+        self.assertEqual(len(segs), 2, f"Expected 2 separate highlight clips: {segs}")
+        self.assertGreaterEqual(segs[1]["start_sec"] - segs[0]["end_sec"], 6.0)
+
+    def test_live_lob_retreat_with_continuous_audio_is_not_trimmed(self) -> None:
+        """Deep lob retreat behind baseline with continuous paddle pops must stay intact."""
+        rally_events = [
+            {
+                "index": 1,
+                "start_sec": 78.7,
+                "end_sec": 93.1,
+                "duration_sec": 14.4,
+                "bounces": 8,
+                "net_crossings": 9,
+                "shots": 14,
+            }
+        ]
+        audio_hits = [
+            78.7, 79.5, 79.8, 80.9, 81.2, 81.8, 82.3, 82.8, 83.6, 84.2,
+            84.7, 85.1, 85.7, 86.6, 87.2, 88.1, 89.1, 89.9, 90.9, 91.9, 92.8,
+        ]
+        ball_points = [
+            BallPoint(790, 79.0, None, None, (3.0, 2.0), None),
+            BallPoint(830, 83.0, None, None, (3.2, 10.0), None),
+            BallPoint(860, 86.0, None, None, (3.1, 1.5), None),
+            BallPoint(900, 90.0, None, None, (3.3, 9.2), None),
+            BallPoint(930, 93.0, None, None, (3.0, 3.0), None),
+        ]
+        frame_assignments = {}
+        for idx in range(780, 940, 2):
+            t_s = idx / 10.0
+            near_y = 14.2 if 84.0 <= t_s <= 88.0 else 10.5
+            frame_assignments[idx] = [
+                {"id": 1, "side": "near", "court_m": (2.4, near_y), "speed_ms": 2.9, "time_sec": t_s},
+                {"id": 2, "side": "near", "court_m": (4.0, near_y), "speed_ms": 2.5, "time_sec": t_s},
+                {"id": 3, "side": "far", "court_m": (2.6, 3.5), "speed_ms": 2.4, "time_sec": t_s},
+            ]
+
+        fused, _ = fuse_rally_activity(
+            rally_events=rally_events,
+            duration_sec=98.0,
+            ball_points=ball_points,
+            frame_assignments=frame_assignments,
+            audio_hit_times=audio_hits,
+            ball_detected_pct=30.0,
+        )
+        self.assertEqual(len(fused), 1)
+        self.assertGreaterEqual(fused[0]["end_sec"], 92.8)
+
+    def test_player_movement_tracker_rejects_adjacent_court_players_at_1_5m_outside(self) -> None:
+        """Adjacent-court players standing 1.5m outside sideline must be rejected."""
+        from trajectory_analytics import FrameRecord, MultiPlayerMovementTracker, meters_to_canonical
+
+        adj_canon = meters_to_canonical((-1.5, 4.0))
+        in_canon = meters_to_canonical((2.8, 4.0))
+        recs = [
+            FrameRecord(
+                raw_idx=i,
+                processed_idx=i,
+                time_sec=i / 15.0,
+                keypoints=None,
+                canvas_kpts=None,
+                players=[[10, 10, 40, 90], [200, 10, 240, 90]],
+                players_canon=[adj_canon, in_canon],
+                ball_bbox=None,
+                ball_canon=None,
+            )
+            for i in range(5)
+        ]
+        tracker = MultiPlayerMovementTracker(processed_fps=15.0)
+        tracker.track(recs)
+        for plist in tracker.frame_assignments.values():
+            self.assertEqual(len(plist), 1, f"Adjacent-court player at xm=-1.5m must be filtered: {plist}")
+            self.assertGreaterEqual(plist[0]["court_m"][0], -1.15)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
