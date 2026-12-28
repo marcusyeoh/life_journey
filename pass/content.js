@@ -47,7 +47,7 @@ export const CONTENT = {
       subtitle: 'Win free play across five cities at weekly club showdowns.',
       primaryCta: 'Join a Showdown',
       secondaryCta: 'Partner Your Club',
-      imageAlt: 'Southeast Asian pickleball player in a tailored ivory ribbed tank and pleated court skirt poised in a focused receiving ready stance with a matte carbon paddle at a concrete-and-teak tropical racquet club',
+      imageAlt: 'Southeast Asian pickleball player in a relaxed standing ready pose wearing a tailored ivory ribbed tank, pleated ivory court skirt, slim gold watch, white ribbed crew socks, and white court sneakers with a matte carbon paddle at a concrete-and-teak tropical racquet club',
       videoControls: {
         pause: 'Pause background video',
         play: 'Play background video',
