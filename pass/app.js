@@ -1,10 +1,8 @@
 import { SITE_CONFIG, CONTENT } from './content.js';
 
-const STORAGE_KEY = 'picklepass-lang';
-const VALID_LANGS = new Set(SITE_CONFIG.supportedLangs);
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const COPY = CONTENT.en;
 
-let currentLang = getInitialLang();
 let activeTab = 'player';
 let lastTrigger = null;
 
@@ -12,18 +10,6 @@ let lastTrigger = null;
 let videoUserPaused = false;
 let videoReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 let videoInView = true;
-
-function getInitialLang() {
-  try {
-    const saved = window.localStorage.getItem(STORAGE_KEY);
-    if (saved && VALID_LANGS.has(saved)) {
-      return saved;
-    }
-  } catch {
-    // Ignore storage errors in restricted browsing modes.
-  }
-  return SITE_CONFIG.defaultLang;
-}
 
 function getValueByPath(obj, path) {
   return path.split('.').reduce((acc, part) => (acc ? acc[part] : undefined), obj);
@@ -38,7 +24,7 @@ function buildWhatsAppUrl(message) {
 function renderVideoButtonState() {
   const toggleBtn = document.getElementById('hero-video-toggle');
   const iconSvg = document.getElementById('hero-video-icon');
-  const copy = CONTENT[currentLang]?.hero?.videoControls;
+  const copy = COPY.hero?.videoControls;
   if (!toggleBtn || !iconSvg || !copy) return;
 
   const isPaused = videoUserPaused || videoReducedMotion;
@@ -153,16 +139,6 @@ function renderNav(copy) {
       a.textContent = link.label;
       li.appendChild(a);
       footerList.appendChild(li);
-    });
-  }
-
-  const toggleGroup = document.getElementById('lang-toggle');
-  if (toggleGroup) {
-    toggleGroup.setAttribute('aria-label', copy.nav.langToggle.ariaLabel);
-    toggleGroup.querySelectorAll('[data-lang]').forEach((btn) => {
-      const lang = btn.getAttribute('data-lang');
-      btn.textContent = lang === 'zh' ? copy.nav.langToggle.zhLabel : copy.nav.langToggle.enLabel;
-      btn.setAttribute('aria-pressed', String(lang === currentLang));
     });
   }
 }
@@ -388,17 +364,16 @@ function renderModalCopy(copy) {
   updateDialogTitle(copy);
 }
 
-function updateDialogTitle(copy = CONTENT[currentLang]) {
+function updateDialogTitle(copy = COPY) {
   const titleEl = document.getElementById('dialog-title');
   if (!titleEl) return;
   titleEl.textContent = activeTab === 'partner' ? copy.modal.partner.title : copy.modal.player.title;
 }
 
-function applyLanguage(lang) {
-  currentLang = VALID_LANGS.has(lang) ? lang : SITE_CONFIG.defaultLang;
-  const copy = CONTENT[currentLang];
+function hydrateContent() {
+  const copy = COPY;
 
-  document.documentElement.lang = currentLang === 'zh' ? 'zh-Hans' : 'en';
+  document.documentElement.lang = 'en';
   document.title = copy.meta.title;
 
   const metaDesc = document.querySelector('meta[name="description"]');
@@ -425,12 +400,6 @@ function applyLanguage(lang) {
   renderStayHighlights(copy);
   renderModalCopy(copy);
   renderVideoButtonState();
-
-  try {
-    window.localStorage.setItem(STORAGE_KEY, currentLang);
-  } catch {
-    // Ignore storage errors.
-  }
 }
 
 function setActiveTab(tabName) {
@@ -592,7 +561,7 @@ function initDialog() {
     link.href = url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    link.textContent = CONTENT[currentLang].modal[activeTab].submitLabel;
+    link.textContent = COPY.modal[activeTab].submitLabel;
     container.appendChild(link);
   };
 
@@ -607,7 +576,7 @@ function initDialog() {
   if (formPlayer) {
     formPlayer.addEventListener('submit', (event) => {
       event.preventDefault();
-      const copy = CONTENT[currentLang];
+      const copy = COPY;
       const nameInput = document.getElementById('player-name');
       const cityInput = document.getElementById('player-city');
       const duprInput = document.getElementById('player-dupr');
@@ -642,7 +611,7 @@ function initDialog() {
   if (formPartner) {
     formPartner.addEventListener('submit', (event) => {
       event.preventDefault();
-      const copy = CONTENT[currentLang];
+      const copy = COPY;
       const nameInput = document.getElementById('partner-name');
       const orgInput = document.getElementById('partner-org');
       const cityInput = document.getElementById('partner-city');
@@ -689,21 +658,6 @@ function initDialog() {
   }
 }
 
-function initLanguageToggle() {
-  const toggleGroup = document.getElementById('lang-toggle');
-  if (!toggleGroup) return;
-
-  toggleGroup.addEventListener('click', (event) => {
-    const btn = event.target.closest('[data-lang]');
-    if (!btn) return;
-    const lang = btn.getAttribute('data-lang');
-    if (lang && lang !== currentLang) {
-      applyLanguage(lang);
-    }
-  });
-}
-
-applyLanguage(currentLang);
-initLanguageToggle();
+hydrateContent();
 initHeroVideo();
 initDialog();
