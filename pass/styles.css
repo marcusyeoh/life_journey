@@ -450,7 +450,7 @@ ol {
 }
 
 .showcase-media--rally {
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 4 / 3;
 }
 
 .showcase-media--cinema {
@@ -469,7 +469,7 @@ ol {
 }
 
 .showcase-media__img--rally {
-  object-position: 50% 72%;
+  object-position: 50% 50%;
 }
 
 .showcase-media__img--stay {
