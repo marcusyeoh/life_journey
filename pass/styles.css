@@ -1,5 +1,5 @@
-/* Hallmark · v2.0.0 | theme: custom-apple-marcom | genre: editorial | job: join | hero: poster | nav: edge-aligned | footer: minimal */
-/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · weakest: R, whisper-quiet frosted nav, bottom-anchored cinema video hero with circular pause control, monumental titanium passport reveal, interactive five-city circuit, editorial event list, infinity sky-pool showcase, matte obsidian close, and Apple sheet modal; cut black ticker bar, condensed poster font, dark table header, navy dialog bar, eyebrows, and numbered columns */
+/* Hallmark · v2.0.0 | theme: custom-apple-heritage-forest | genre: editorial | job: join | hero: poster | nav: edge-aligned | footer: minimal */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · weakest: R, whisper-quiet frosted nav, bottom-anchored deep-forest cinema video hero with Warm Sand primary CTA and circular pause control, forest-green leather passport reveal with optic-yellow ball, interactive five-city circuit, editorial event list, infinity sky-pool showcase, deep-forest close, and Apple sheet modal; cut orange accents, black ticker bar, dark table header, eyebrows, and numbered columns */
 
 @import './tokens.css';
 
@@ -149,6 +149,24 @@ ol {
   border-color: var(--color-accent-hover);
 }
 
+.hero .btn--primary,
+.closing-band .btn--primary {
+  background-color: var(--color-sand);
+  border-color: var(--color-sand);
+  color: var(--color-obsidian);
+}
+
+.hero .btn--primary:hover,
+.closing-band .btn--primary:hover {
+  background-color: var(--color-sand-hover);
+  border-color: var(--color-sand-hover);
+}
+
+.hero .btn--primary:focus-visible,
+.closing-band .btn--primary:focus-visible {
+  outline-color: var(--color-focus-dark);
+}
+
 .btn--glass {
   background-color: var(--color-glass-btn-bg);
   border-color: var(--color-glass-btn-border);
@@ -215,7 +233,7 @@ ol {
 }
 
 .wordmark__mark {
-  color: var(--color-accent-text);
+  color: var(--color-accent);
   flex-shrink: 0;
 }
 
@@ -565,22 +583,26 @@ ol {
 }
 
 .circuit-tile--home {
-  background-color: var(--color-navy);
+  background-color: var(--color-accent);
   color: var(--color-dark-ink);
 }
 
 .circuit-tile--home:hover {
-  background-color: var(--color-navy-hover);
+  background-color: var(--color-accent-hover);
 }
 
 .circuit-tile--home:focus-visible {
-  outline-color: var(--color-focus-dark);
+  outline-color: var(--color-focus-tile);
   outline-offset: -3px;
 }
 
 .circuit-tile--next {
-  background-color: var(--color-cobalt-tint);
+  background-color: var(--color-mist-tint);
   color: var(--color-ink);
+}
+
+.circuit-tile--next:hover {
+  background-color: var(--color-mist-tint-hover);
 }
 
 .circuit-tile__code {
@@ -614,7 +636,7 @@ ol {
 }
 
 .circuit-tile--next .circuit-tile__status {
-  color: var(--color-cobalt-ink);
+  color: var(--color-club-navy);
 }
 
 .circuit-tile__note {
@@ -623,7 +645,7 @@ ol {
 }
 
 .circuit-tile--home .circuit-tile__note {
-  color: var(--color-navy-ink-2);
+  color: var(--color-tile-ink-2);
 }
 
 .circuit-tile--next .circuit-tile__note {
@@ -654,6 +676,7 @@ ol {
 }
 
 .scoreboard-link:hover {
+  color: var(--color-club-navy-hover);
   text-decoration: underline;
   text-underline-offset: 4px;
 }
@@ -716,13 +739,13 @@ ol {
 }
 
 .status-pill--live {
-  background-color: var(--color-accent-tint);
-  color: var(--color-accent-text);
+  background-color: var(--color-sand);
+  color: var(--color-club-navy);
 }
 
 .status-pill--next {
-  background-color: var(--color-cobalt-tint);
-  color: var(--color-cobalt-ink);
+  background-color: var(--color-mist-tint);
+  color: var(--color-club-navy);
 }
 
 .status-pill--planned {
@@ -741,7 +764,7 @@ ol {
   text-wrap: pretty;
 }
 
-/* Matte obsidian closing keynote band */
+/* Deep-forest closing keynote band */
 .closing-band {
   background-color: var(--color-obsidian);
   color: var(--color-dark-ink);
@@ -865,7 +888,7 @@ ol {
   text-wrap: pretty;
 }
 
-/* Apple Sheet <dialog> (pure white 24px sheet, no navy bar, segmented control, soft-filled inputs) */
+/* Apple Sheet <dialog> (pure white 24px sheet, segmented control, soft-filled inputs) */
 dialog.apple-sheet {
   width: min(calc(100% - (2 * var(--space-md))), 34rem);
   max-height: calc(100dvh - (2 * var(--space-md)));
