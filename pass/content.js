@@ -9,7 +9,7 @@ export const SITE_CONFIG = {
   brand: 'Pickle Pass Asia',
   domain: 'picklepass.asia',
   klHomeSeries: 'Pickle Pass × Life Journey',
-  scoreboardUrl: '/',
+  scoreboardUrl: 'https://www.lifejourneypickleball.com/',
   /**
    * Leave empty until verified E.164 digits (no leading +) are supplied.
    * With empty string, https://wa.me/?text=... opens WhatsApp pre-filled so the sender selects the recipient.
@@ -120,7 +120,7 @@ export const CONTENT = {
       id: 'showdowns',
       heading: 'Upcoming Showdowns',
       appLinkLabel: 'Live Scoreboard',
-      appUrl: '/',
+      appUrl: 'https://www.lifejourneypickleball.com/',
       rows: [
         {
           id: 'kl-weekly',
