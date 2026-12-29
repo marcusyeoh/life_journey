@@ -97,6 +97,19 @@ ol {
   top: var(--space-sm);
 }
 
+/* Visually hidden text kept in the accessibility tree */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
 /* Wide-stage Apple container */
 .container {
   width: min(calc(100% - (2 * var(--gutter))), var(--container-max));
@@ -764,6 +777,207 @@ ol {
   text-wrap: pretty;
 }
 
+/* Simplified two-tier KL getaway pass cards (Heritage Racquet Club palette) */
+.pass-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-lg);
+  align-items: stretch;
+}
+
+.pass-card {
+  container-type: inline-size;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: var(--space-md);
+  padding: var(--space-xl);
+  border-radius: var(--radius-tile);
+  background-color: var(--color-silver);
+  color: var(--color-ink);
+}
+
+@supports (grid-template-rows: subgrid) {
+  .pass-grid {
+    grid-template-rows: repeat(3, auto);
+  }
+
+  .pass-card {
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+  }
+}
+
+.pass-card--featured {
+  background-color: var(--color-obsidian);
+  color: var(--color-dark-ink);
+}
+
+.pass-card__header {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-xs);
+}
+
+.status-pill--featured {
+  background-color: rgba(248, 209, 179, 0.16);
+  color: var(--color-sand);
+}
+
+.pass-card__title {
+  font-family: var(--font-display);
+  font-size: clamp(1.75rem, 2.6vw, 2.25rem);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-display);
+  letter-spacing: var(--tracking-display);
+  color: var(--color-ink);
+}
+
+.pass-card--featured .pass-card__title {
+  color: var(--color-dark-ink);
+}
+
+.pass-card__content {
+  display: grid;
+  align-content: start;
+  gap: var(--space-md);
+}
+
+.pass-price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 0.65rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pass-price__prefix {
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+  color: var(--color-muted);
+}
+
+.pass-card--featured .pass-price__prefix {
+  color: var(--color-tile-ink-2);
+}
+
+.pass-price__current {
+  font-family: var(--font-display);
+  font-size: clamp(2.125rem, 3.6vw, 3rem);
+  font-weight: var(--weight-bold);
+  line-height: 1;
+  letter-spacing: var(--tracking-display);
+  color: var(--color-ink);
+}
+
+.pass-card--featured .pass-price__current {
+  color: var(--color-dark-ink);
+}
+
+.pass-price__regular {
+  font-size: var(--text-lead);
+  font-weight: var(--weight-regular);
+  color: var(--color-muted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+.pass-card--featured .pass-price__regular {
+  color: var(--color-dark-muted);
+}
+
+.pass-price__note {
+  flex-basis: 100%;
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+
+.pass-card--featured .pass-price__note {
+  color: var(--color-tile-ink-2);
+}
+
+.pass-card__summary {
+  font-size: var(--text-base);
+  line-height: var(--leading-lead);
+  color: var(--color-ink-2);
+  text-wrap: pretty;
+}
+
+.pass-card--featured .pass-card__summary {
+  color: var(--color-dark-ink-2);
+}
+
+.pass-card__features {
+  display: grid;
+  gap: var(--space-xs);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--color-rule-strong);
+  font-size: var(--text-ui);
+  line-height: var(--leading-lead);
+  color: var(--color-ink);
+}
+
+.pass-card--featured .pass-card__features {
+  border-top-color: var(--color-dark-rule);
+  color: var(--color-dark-ink);
+}
+
+.pass-card__features li {
+  position: relative;
+  padding-inline-start: 1.35rem;
+}
+
+.pass-card__features li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.45em;
+  width: 0.75rem;
+  height: 0.75rem;
+  background-color: var(--color-accent);
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2 6.25L4.75 9L10 3' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  mask-repeat: no-repeat;
+  mask-size: contain;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2 6.25L4.75 9L10 3' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+}
+
+.pass-card--featured .pass-card__features li::before {
+  background-color: var(--color-sand);
+}
+
+.pass-card__footer {
+  margin-top: auto;
+  padding-top: var(--space-xs);
+}
+
+.pass-card__cta {
+  width: 100%;
+}
+
+.pass-card--featured .btn--primary {
+  background-color: var(--color-sand);
+  border-color: var(--color-sand);
+  color: var(--color-obsidian);
+}
+
+.pass-card--featured .btn--primary:hover {
+  background-color: var(--color-sand-hover);
+  border-color: var(--color-sand-hover);
+}
+
+.pass-card--featured .btn--primary:focus-visible {
+  outline-color: var(--color-focus-dark);
+}
+
+.perk-regular {
+  font-size: 0.8em;
+  font-weight: var(--weight-regular);
+  color: var(--color-muted);
+  text-decoration: line-through;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Deep-forest closing keynote band */
 .closing-band {
   background-color: var(--color-obsidian);
@@ -1033,12 +1247,19 @@ dialog.apple-sheet::backdrop {
 }
 
 select.field__control {
-  appearance: none;
-  padding-inline-end: var(--space-xl);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6l4 4 4-4' stroke='%23515154' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.875rem center;
-  background-size: 16px 16px;
+  padding-inline-end: var(--space-sm);
+}
+
+input[type='date'].field__control {
+  accent-color: var(--color-accent);
+  min-height: var(--control-height);
+  font-family: var(--font-body);
+  cursor: pointer;
+}
+
+input[type='date'].field__control::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.75;
 }
 
 .field__control::placeholder {
@@ -1154,6 +1375,27 @@ select.field__control {
   .spec-trio {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--space-lg);
+  }
+}
+
+@media (max-width: 52rem) {
+  .pass-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  @supports (grid-template-rows: subgrid) {
+    .pass-grid {
+      grid-template-rows: auto;
+    }
+
+    .pass-card {
+      grid-row: auto;
+      grid-template-rows: auto 1fr auto;
+    }
+  }
+
+  .pass-card {
+    padding: var(--space-lg);
   }
 }
 

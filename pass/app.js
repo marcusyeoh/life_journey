@@ -267,6 +267,9 @@ function renderShowdowns(copy) {
     btn.type = 'button';
     btn.setAttribute('data-open-dialog', row.mode || 'player');
     btn.setAttribute('data-city', row.presetCity || 'Kuala Lumpur');
+    if (row.presetPass) {
+      btn.setAttribute('data-pass', row.presetPass);
+    }
     btn.textContent = row.actionLabel;
     actionWrap.appendChild(btn);
 
@@ -297,6 +300,126 @@ function renderStayHighlights(copy) {
   });
 }
 
+function renderPackages(copy) {
+  const pkg = copy.packages;
+  if (!pkg) return;
+
+  const grid = document.getElementById('packages-grid');
+  if (grid) {
+    grid.innerHTML = '';
+
+    pkg.tiers.forEach((tier) => {
+      const article = document.createElement('article');
+      article.className = tier.featured ? 'pass-card pass-card--featured' : 'pass-card';
+
+      const header = document.createElement('header');
+      header.className = 'pass-card__header';
+
+      const badge = document.createElement('span');
+      badge.className = tier.featured
+        ? 'status-pill status-pill--featured'
+        : 'status-pill status-pill--live';
+      badge.textContent = tier.badge;
+
+      const title = document.createElement('h3');
+      title.className = 'pass-card__title';
+      title.textContent = tier.name;
+
+      header.append(badge, title);
+
+      const content = document.createElement('div');
+      content.className = 'pass-card__content';
+
+      const price = document.createElement('p');
+      price.className = 'pass-price';
+
+      const prefix = document.createElement('span');
+      prefix.className = 'pass-price__prefix';
+      prefix.textContent = tier.pricePrefix;
+
+      const current = document.createElement('span');
+      current.className = 'pass-price__current';
+      current.textContent = tier.price;
+
+      const regular = document.createElement('del');
+      regular.className = 'pass-price__regular';
+      const sr = document.createElement('span');
+      sr.className = 'visually-hidden';
+      sr.textContent = pkg.regularPriceSrPrefix;
+      regular.append(sr, document.createTextNode(tier.regularPrice));
+
+      const note = document.createElement('span');
+      note.className = 'pass-price__note';
+      note.textContent = tier.priceNote;
+
+      price.append(prefix, current, regular, note);
+
+      const summary = document.createElement('p');
+      summary.className = 'pass-card__summary';
+      summary.textContent = tier.summary;
+
+      const ul = document.createElement('ul');
+      ul.className = 'pass-card__features';
+      tier.features.forEach((feat) => {
+        const li = document.createElement('li');
+        li.textContent = feat;
+        ul.appendChild(li);
+      });
+
+      content.append(price, summary, ul);
+
+      const footer = document.createElement('footer');
+      footer.className = 'pass-card__footer';
+
+      const btn = document.createElement('button');
+      btn.className = tier.featured
+        ? 'btn btn--primary pass-card__cta'
+        : 'btn btn--secondary pass-card__cta';
+      btn.type = 'button';
+      btn.setAttribute('data-open-dialog', 'player');
+      btn.setAttribute('data-city', 'Kuala Lumpur');
+      btn.setAttribute('data-pass', tier.presetPass);
+      btn.textContent = tier.ctaLabel;
+
+      footer.appendChild(btn);
+      article.append(header, content, footer);
+      grid.appendChild(article);
+    });
+  }
+
+  const perksList = document.getElementById('packages-perks');
+  if (perksList) {
+    perksList.innerHTML = '';
+
+    pkg.perks.forEach((item) => {
+      const li = document.createElement('li');
+      li.className = 'spec-trio__item';
+
+      const h3 = document.createElement('h3');
+      h3.className = 'spec-trio__title';
+      h3.textContent = item.title;
+
+      if (item.regularPrice) {
+        h3.appendChild(document.createTextNode(' '));
+        const del = document.createElement('del');
+        del.className = 'perk-regular';
+        const sr = document.createElement('span');
+        sr.className = 'visually-hidden';
+        sr.textContent = pkg.regularPriceSrPrefix;
+        del.append(sr, document.createTextNode(item.regularPrice));
+        h3.appendChild(del);
+      }
+
+      const p = document.createElement('p');
+      p.className = 'spec-trio__body';
+      p.textContent = item.body;
+
+      li.append(h3, p);
+      perksList.appendChild(li);
+    });
+  }
+}
+
 function renderModalCopy(copy) {
   const closeBtn = document.querySelector('[data-close-dialog]');
   if (closeBtn) closeBtn.setAttribute('aria-label', copy.modal.closeLabel);
@@ -310,6 +433,47 @@ function renderModalCopy(copy) {
   if (playerName) playerName.placeholder = copy.modal.player.namePlaceholder;
   const playerDupr = document.getElementById('player-dupr');
   if (playerDupr) playerDupr.placeholder = copy.modal.player.duprPlaceholder;
+
+  const playerPass = document.getElementById('player-pass');
+  if (playerPass && Array.isArray(copy.modal.player.passOptions)) {
+    const selectedPass = playerPass.value;
+    playerPass.innerHTML = '';
+    copy.modal.player.passOptions.forEach((optData) => {
+      const opt = document.createElement('option');
+      opt.value = optData.value;
+      opt.textContent = optData.label;
+      if (optData.value === selectedPass) opt.selected = true;
+      playerPass.appendChild(opt);
+    });
+    if (playerPass.selectedIndex < 0 && playerPass.options.length > 0) {
+      playerPass.selectedIndex = 0;
+    }
+  }
+
+  const playerDuration = document.getElementById('player-duration');
+  if (playerDuration && Array.isArray(copy.modal.player.durationOptions)) {
+    const selectedDuration = playerDuration.value || '3D2N';
+    playerDuration.innerHTML = '';
+    copy.modal.player.durationOptions.forEach((optData) => {
+      const opt = document.createElement('option');
+      opt.value = optData.value;
+      opt.textContent = optData.label;
+      if (optData.value === selectedDuration) opt.selected = true;
+      playerDuration.appendChild(opt);
+    });
+    if (playerDuration.selectedIndex < 0 && playerDuration.options.length > 0) {
+      playerDuration.selectedIndex = 0;
+    }
+  }
+
+  const playerDate = document.getElementById('player-date');
+  if (playerDate) {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    playerDate.min = `${yyyy}-${mm}-${dd}`;
+  }
 
   const playerCity = document.getElementById('player-city');
   if (playerCity) {
@@ -398,6 +562,7 @@ function hydrateContent() {
   renderHubs(copy);
   renderShowdowns(copy);
   renderStayHighlights(copy);
+  renderPackages(copy);
   renderModalCopy(copy);
   renderVideoButtonState();
 }
@@ -452,6 +617,21 @@ function initDialog() {
     if (presetCity) {
       const citySelect = document.getElementById('player-city');
       if (citySelect) citySelect.value = presetCity;
+    }
+
+    const passSelect = document.getElementById('player-pass');
+    const durationSelect = document.getElementById('player-duration');
+    if (passSelect && mode === 'player') {
+      const presetPass = trigger.getAttribute('data-pass') || 'KL Play Pass (From RM 690)';
+      passSelect.value = presetPass;
+      if (passSelect.selectedIndex < 0 && passSelect.options.length > 0) {
+        passSelect.selectedIndex = 0;
+      }
+      if (durationSelect) {
+        durationSelect.value = presetPass === 'Weekly Club Showdown'
+          ? '1-Day Showdown / Custom'
+          : '3D2N';
+      }
     }
 
     const presetInquiry = trigger.getAttribute('data-inquiry-type');
@@ -572,15 +752,30 @@ function initDialog() {
     });
   }
 
+  const playerDateInput = document.getElementById('player-date');
+  if (playerDateInput) {
+    playerDateInput.addEventListener('click', () => {
+      if (typeof playerDateInput.showPicker === 'function') {
+        try {
+          playerDateInput.showPicker();
+        } catch {
+          // Fall back to native segment editing if picker cannot open.
+        }
+      }
+    });
+  }
+
   const formPlayer = document.getElementById('form-player');
   if (formPlayer) {
     formPlayer.addEventListener('submit', (event) => {
       event.preventDefault();
       const copy = COPY;
       const nameInput = document.getElementById('player-name');
+      const passInput = document.getElementById('player-pass');
+      const durationInput = document.getElementById('player-duration');
+      const dateInput = document.getElementById('player-date');
       const cityInput = document.getElementById('player-city');
       const duprInput = document.getElementById('player-dupr');
-      const stayInput = document.getElementById('player-stay');
       const help = document.getElementById('player-help');
 
       const name = nameInput.value.trim();
@@ -593,11 +788,19 @@ function initDialog() {
       }
 
       nameInput.removeAttribute('aria-invalid');
+      const selectedPass = passInput
+        ? (passInput.options[passInput.selectedIndex]?.textContent || passInput.value)
+        : '';
+      const selectedDuration = durationInput
+        ? (durationInput.options[durationInput.selectedIndex]?.textContent || durationInput.value)
+        : '';
       const message = copy.modal.player.messageTemplate({
         name,
+        pass: selectedPass,
+        duration: selectedDuration,
+        date: dateInput ? dateInput.value : '',
         city: cityInput.options[cityInput.selectedIndex]?.textContent || cityInput.value,
         dupr: duprInput.value.trim(),
-        wantsStay: stayInput.checked,
       });
       const url = buildWhatsAppUrl(message);
       help.classList.add('sheet-form__help--ok');
